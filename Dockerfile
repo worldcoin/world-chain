@@ -56,6 +56,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo chef cook --locked --profile ${PROFILE} --bin ${WORLD_CHAIN_BUILDER_BIN} --features ${FEATURES} --recipe-path recipe.json
 
 ARG VERGEN_GIT_SHA
+ARG WORLD_CHAIN_RELEASE_VERSION
 COPY . .
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -126,7 +127,9 @@ RUN case "$TARGETARCH" in amd64) machine=62 ;; arm64) machine=183 ;; *) exit 1 ;
     test "$(od -An -tx1 -N6 /usr/local/bin/$name | tr -d ' \n')" = 7f454c460201 && \
     test "$(od -An -tu2 -j18 -N2 /usr/local/bin/$name)" -eq "$machine" || \
     { echo "Invalid ELF for $TARGETARCH: $name" >&2; exit 1; }; \
-  done && world-chain --version && cast --version
+  done && cast --version
+RUN --mount=type=bind,source=scripts/verify-distribution-identity.sh,target=/tmp/verify-distribution-identity.sh \
+    sh /tmp/verify-distribution-identity.sh /usr/share/world-chain/distribution-inputs.json /usr/local/bin/world-chain
 EXPOSE 30303 30303/udp 9001 8545 8546
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/world-chain"]
@@ -159,8 +162,9 @@ COPY --from=qualified-payload --chmod=0755 /bin/world-chain /usr/local/bin/
 COPY --chmod=0755 scripts/build-eif.sh scripts/snapshot.sh /usr/local/bin/
 RUN case "$TARGETARCH" in amd64) machine=62 ;; arm64) machine=183 ;; *) exit 1 ;; esac && \
   test "$(od -An -tx1 -N6 /usr/local/bin/world-chain | tr -d ' \n')" = 7f454c460201 && \
-  test "$(od -An -tu2 -j18 -N2 /usr/local/bin/world-chain)" -eq "$machine" && \
-  world-chain --version
+  test "$(od -An -tu2 -j18 -N2 /usr/local/bin/world-chain)" -eq "$machine"
+RUN --mount=type=bind,source=scripts/verify-distribution-identity.sh,target=/tmp/verify-distribution-identity.sh \
+    sh /tmp/verify-distribution-identity.sh /usr/share/world-chain/distribution-inputs.json /usr/local/bin/world-chain
 EXPOSE 30303 30303/udp 9001 8545 8546
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/world-chain"]

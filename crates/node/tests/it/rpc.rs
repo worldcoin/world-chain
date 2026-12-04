@@ -14,9 +14,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use world_chain_node::{
     context::WorldChainDefaultContext,
-    version::{
-        WORLD_CHAIN_CLIENT_NAME, WORLD_CHAIN_CLIENT_VERSION, WORLD_CHAIN_CLIENT_VERSION_SHA,
-    },
+    version::{WORLD_CHAIN_CLIENT_NAME, WORLD_CHAIN_CLIENT_VERSION_SHA, version_metadata},
 };
 use world_chain_primitives::{
     evidence::{FlashblockEvidence, FlashblockEvidenceId},
@@ -115,9 +113,14 @@ async fn web3_client_version_reports_world_chain_build_identity() -> eyre::Resul
 
     let version = Web3ApiClient::client_version(&client).await?;
 
-    assert_eq!(version, WORLD_CHAIN_CLIENT_VERSION);
-    assert!(version.starts_with(&format!("{WORLD_CHAIN_CLIENT_NAME}/")));
-    assert!(version.contains(WORLD_CHAIN_CLIENT_VERSION_SHA));
+    let tag = option_env!("WORLD_CHAIN_RELEASE_VERSION")
+        .filter(|tag| !tag.is_empty())
+        .unwrap_or(concat!("v", env!("CARGO_PKG_VERSION")));
+    let target = version_metadata().vergen_cargo_target_triple;
+    assert_eq!(
+        version,
+        format!("{WORLD_CHAIN_CLIENT_NAME}/{tag}-{WORLD_CHAIN_CLIENT_VERSION_SHA}/{target}")
+    );
 
     Ok(())
 }
