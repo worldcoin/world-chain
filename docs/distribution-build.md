@@ -53,6 +53,40 @@ Repeat with `linux/amd64`. This checks the tools stage, not the final World Chai
 binary, `cast`, OP helpers or combined-image compatibility. Full runtime and
 native architecture qualification still use the final release artifacts.
 
+## Build identity and release tags
+
+Set `WORLD_CHAIN_RELEASE_VERSION` when building the execution binary for a release.
+Use the full tag from `bundle_version` in the distribution inputs, including the
+`v` prefix and any prerelease suffix. The tag must match the Cargo package
+version or extend it with a prerelease suffix. Local builds without a release
+tag use the Cargo package version.
+
+From the pinned World Chain checkout, build with the selected release tag and
+full source commit.
+
+```sh
+inputs=/path/to/distribution-inputs.json
+release_tag=$(jq -er '.bundle_version' "$inputs")
+source_commit=$(jq -er '.sources.world_chain' "$inputs")
+test "$(git rev-parse HEAD)" = "$source_commit" || exit 1
+WORLD_CHAIN_RELEASE_VERSION="$release_tag" VERGEN_GIT_SHA="$source_commit" \
+  cargo build --locked --profile maxperf --features jemalloc --bin world-chain
+```
+
+For the source-built Docker image, pass the same values through
+`--build-arg WORLD_CHAIN_RELEASE_VERSION=...` and `--build-arg VERGEN_GIT_SHA=...`.
+The World Chain and combined distribution targets check `world-chain --version`
+against the bundle tag and full source commit before accepting the payload.
+
+`web3_clientVersion` reports `world-chain/<tag>-<short-commit>/<target>`.
+The commit field is an abbreviated source commit. To identify a published bundle,
+match the running image's platform digest to the corresponding variant in the
+signed `release-manifest.json`. For a standalone binary, match its SHA-256
+against the executable entry for its platform. Multiple bundles can reuse one
+executable, so use the image digest or original archive checksum to distinguish
+them. Earlier prerelease builds can report the base Cargo version even when
+their images are published under an RC tag.
+
 ## Existing OP component recipes from our fork
 
 ### Go services from a source ZIP
