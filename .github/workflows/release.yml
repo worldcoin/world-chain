@@ -99,6 +99,7 @@ jobs:
     environment: release
     permissions:
       contents: write
+      id-token: write
     env:
       GH_TOKEN: ${{ github.token }}
       PREPARED_RELEASE_ID: ${{ inputs.prepared_release_id }}
@@ -106,12 +107,27 @@ jobs:
       INPUT_VERSION: ${{ inputs.version }}
       INPUT_REF: ${{ inputs.ref }}
       DOCUMENTATION_COMMIT: ${{ github.workflow_sha }}
+      PQC_SIGNING_ROLE_ARN: ${{ vars.RELEASE_PQC_ROLE_ARN }}
+      PQC_SIGNING_KEY_ARN: ${{ vars.RELEASE_PQC_KEY_ARN }}
+      PQC_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PQC_PUBLIC_KEY_SHA256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Validate post-quantum signing configuration
+        id: pqc
+        run: |
+          if [[ -z "$PQC_SIGNING_ROLE_ARN" && -z "$PQC_SIGNING_KEY_ARN" && -z "$PQC_PUBLIC_KEY_SHA256" ]]; then
+            echo "::warning::Post-quantum release signing is not configured in the release environment"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          elif [[ -z "$PQC_SIGNING_ROLE_ARN" || -z "$PQC_SIGNING_KEY_ARN" || ! "$PQC_PUBLIC_KEY_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Post-quantum release signing configuration is incomplete"
+            exit 1
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Resolve the reviewed source and changes
         run: |
           source_commit=$(git rev-parse --verify --end-of-options "${INPUT_REF}^{commit}")
@@ -134,11 +150,15 @@ jobs:
           git log --no-show-signature --pretty=format:'- %s' "$range" > prepared-changes.md
       - name: Verify every asset and published OCI binding
         timeout-minutes: 40
+        env:
+          PQC_ENABLED: ${{ steps.pqc.outputs.enabled }}
         run: |
+          pqc_args=()
+          if [[ "$PQC_ENABLED" == true ]]; then pqc_args+=(--pqc); fi
           python3 .github/scripts/distribution-prepared.py \
             --release-id "$PREPARED_RELEASE_ID" --manifest-sha256 "$PREPARED_MANIFEST_SHA256" \
             --version "$VERSION" --source-commit "$SOURCE_COMMIT" \
-            --output prepared --changes prepared-changes.md --documentation-commit "$DOCUMENTATION_COMMIT"
+            --output prepared --changes prepared-changes.md --documentation-commit "$DOCUMENTATION_COMMIT" "${pqc_args[@]}"
       - name: Sign verified assets with the established release identity
         env:
           GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
@@ -164,19 +184,43 @@ jobs:
               --passphrase-fd 0 --local-user "$fingerprint" --armor --detach-sign "prepared/$asset"
             gpg --batch --verify "prepared/$asset.asc" "prepared/$asset"
           done < prepared/release-files.txt
+      - name: Assume the post-quantum release signing role
+        if: steps.pqc.outputs.enabled == 'true'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ env.PQC_SIGNING_ROLE_ARN }}
+          role-duration-seconds: 900
+      - name: Sign release checksums with ML-DSA-65
+        if: steps.pqc.outputs.enabled == 'true'
+        timeout-minutes: 7
+        run: |
+          python3 .github/scripts/distribution-prepared.py --sign-pqc \
+            --release-id "$PREPARED_RELEASE_ID" --manifest-sha256 "$PREPARED_MANIFEST_SHA256" \
+            --version "$VERSION" --source-commit "$SOURCE_COMMIT" --output prepared
       - name: Attach signatures and approved-format notes to the draft
         timeout-minutes: 15
+        env:
+          PQC_ENABLED: ${{ steps.pqc.outputs.enabled }}
         run: |
           python3 .github/scripts/distribution-prepared.py --check-draft \
             --release-id "$PREPARED_RELEASE_ID" --manifest-sha256 "$PREPARED_MANIFEST_SHA256" \
             --version "$VERSION" --source-commit "$SOURCE_COMMIT" --output prepared
           signatures=()
           while IFS= read -r asset; do signatures+=("prepared/$asset.asc"); done < prepared/release-files.txt
+          pqc_args=()
+          if [[ "$PQC_ENABLED" == true ]]; then
+            signatures+=(prepared/release-checksums.sha512 prepared/release-checksums.sha512.mldsa65.sig)
+            pqc_args+=(--pqc)
+          fi
           timeout 10m gh release upload "$VERSION" "${signatures[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           python3 .github/scripts/distribution-prepared.py --verify-uploaded \
             --release-id "$PREPARED_RELEASE_ID" --manifest-sha256 "$PREPARED_MANIFEST_SHA256" \
-            --version "$VERSION" --source-commit "$SOURCE_COMMIT" --output prepared
+            --version "$VERSION" --source-commit "$SOURCE_COMMIT" --output prepared "${pqc_args[@]}"
           timeout 2m gh release edit "$VERSION" --notes-file prepared/release-notes.md --repo "$GITHUB_REPOSITORY"
+          if [[ "$PQC_ENABLED" == true ]]; then
+            echo "ML-DSA-65 signature verified and read back from the draft." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Remove local prepared assets
         if: always()
         run: rm -rf -- prepared prepared-changes.md
