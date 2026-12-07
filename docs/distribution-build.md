@@ -552,3 +552,41 @@ gpg --verify release-manifest.json.asc release-manifest.json
 
 Confirm the fingerprint of the verified signature, not merely that some imported
 key produced a valid signature. Each archive and ZIP also has its own `.asc` file.
+
+### Post-quantum release signature
+
+The prepared draft workflow can also publish `release-checksums.sha512` and
+`release-checksums.sha512.mldsa65.sig`. The two checksum entries bind the exact
+`release-manifest.json` and `SHA256SUMS` bytes. Those files bind the release
+version, OCI digests, and archive hashes.
+
+For release operators, configure all three variables on the protected `release`
+environment. Use a dedicated AWS KMS `ML_DSA_65` signing key. Scope the GitHub
+OIDC role to the repository's immutable ID, the `release` environment, the
+`refs/heads/main` ref, and the `sts.amazonaws.com` audience. The role needs
+`kms:GetPublicKey`, `kms:Sign`, and `kms:Verify` on that key.
+
+| Variable | Value |
+| --- | --- |
+| `RELEASE_PQC_ROLE_ARN` | Dedicated release signing role ARN |
+| `RELEASE_PQC_KEY_ARN` | Immutable KMS key ARN |
+| `RELEASE_PQC_PUBLIC_KEY_SHA256` | SHA-256 of the DER SubjectPublicKeyInfo from that key |
+
+Provisioning these variables enables signing and verification for every prepared
+draft. Publish the release public key and its fingerprint through a channel
+operators already trust before asking them to rely on the signature. For key
+rotation, distribute the replacement public key first, then update the key ARN
+and fingerprint together. Keep the old public key available for older releases.
+
+With the independently trusted public key in `release-mldsa65.pem`, use
+OpenSSL 3.5 or later:
+
+```sh
+openssl pkeyutl -verify -rawin -pubin -inkey release-mldsa65.pem \
+  -in release-checksums.sha512 -sigfile release-checksums.sha512.mldsa65.sig
+sha512sum --check release-checksums.sha512
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Verify the PQ signature and metadata checksums before using an archive or OCI
+digest. Match the manifest's release version to the version you intend to use.

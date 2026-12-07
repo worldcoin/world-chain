@@ -1,3 +1,4 @@
+import base64
 import copy
 import hashlib
 import importlib.util
@@ -79,6 +80,9 @@ class PreparedReleaseTest(unittest.TestCase):
         self.assertNotIn("Layout preview", text)
         self.assertIn("/blob/" + "7" * 40 + "/docs/distribution-build.md", text)
         self.assertIn("{{TEXT}} and $(command)", prepared.render_page(self.plan, self.source, "- Literal {{TEXT}} and $(command)."))
+        self.assertNotIn(prepared.PQC_SIGNATURE, text)
+        pqc_notes = prepared.render_page(self.plan, self.source, "- Release fixture.", pqc=True)
+        self.assertIn(f"/releases/download/{self.version}/{prepared.PQC_SIGNATURE}", pqc_notes)
 
     def test_wrong_approved_identity_and_published_release_fail(self):
         for key, value in (("draft", False), ("target_commitish", "main"), ("tag_name", "v9.9.9"), ("id", 13)):
@@ -130,12 +134,62 @@ class PreparedReleaseTest(unittest.TestCase):
         with patch.object(prepared, "remote_draft", return_value=self.record), \
                 patch.object(prepared, "bounded_command", side_effect=self.download), patch.object(prepared, "verify_images"):
             prepared.verify_uploaded("12", self.digest, self.version, self.source, self.directory)
+            with self.assertRaisesRegex(ValueError, "required signatures"):
+                prepared.verify_uploaded("12", self.digest, self.version, self.source, self.directory, pqc=True)
+            for name, content in (
+                (prepared.PQC_CHECKSUMS, prepared.pqc_checksums(self.directory)),
+                (prepared.PQC_SIGNATURE, bytes(3309)),
+            ):
+                (self.directory / name).write_bytes(content)
+                self.record["assets"].append({"id": len(self.record["assets"]) + 1,
+                                              "name": name, "size": len(content), "state": "uploaded"})
+            prepared.verify_uploaded("12", self.digest, self.version, self.source, self.directory, pqc=True)
         for asset in self.record["assets"]:
             asset["digest"] = "sha256:" + prepared.release.packaging.file_digest(self.directory / asset["name"])
         self.record["assets"][-1]["digest"] = "sha256:" + "f" * 64
         with patch.object(prepared, "remote_draft", return_value=self.record), \
                 patch.object(prepared, "bounded_command", side_effect=self.download), self.assertRaisesRegex(ValueError, "uploaded asset digest"):
-            prepared.verify_uploaded("12", self.digest, self.version, self.source, self.directory)
+            prepared.verify_uploaded("12", self.digest, self.version, self.source, self.directory, pqc=True)
+
+    def test_pqc_signs_verified_metadata_with_pinned_ml_dsa_key(self):
+        key_arn = "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012"
+        public_key = b"Synthetic public key DER"
+        signature = bytes(3309)
+        algorithm = prepared.PQC_ALGORITHM
+        key = {"KeyId": key_arn, "KeySpec": "ML_DSA_65", "KeyUsage": "SIGN_VERIFY",
+               "SigningAlgorithms": [algorithm], "PublicKey": base64.b64encode(public_key).decode()}
+        signed = {"KeyId": key_arn, "SigningAlgorithm": algorithm,
+                  "Signature": base64.b64encode(signature).decode()}
+        verified = {"KeyId": key_arn, "SigningAlgorithm": algorithm, "SignatureValid": True}
+        with patch.object(prepared, "command_record", return_value=(b"", key)) as kms:
+            with self.assertRaisesRegex(ValueError, "different PQC release public key"):
+                prepared.sign_pqc(self.directory, key_arn, "f" * 64)
+            self.assertEqual(kms.call_count, 1)
+            self.assertFalse((self.directory / prepared.PQC_CHECKSUMS).exists())
+        with patch.object(prepared, "command_record", side_effect=[(b"", key), (b"", signed), (b"", verified)]) as kms:
+            prepared.sign_pqc(self.directory, key_arn, hashlib.sha256(public_key).hexdigest())
+        sign = kms.call_args_list[1].args[0]
+        verify = kms.call_args_list[2].args[0]
+        self.assertIn("sign", sign)
+        self.assertIn("verify", verify)
+        self.assertEqual(sign[sign.index("--message-type") + 1], "RAW")
+        self.assertEqual(sign[sign.index("--signing-algorithm") + 1], algorithm)
+        self.assertEqual(sign[sign.index("--message") + 1:],
+                         [f"fileb://{self.directory / prepared.PQC_CHECKSUMS}"])
+        self.assertEqual(verify[verify.index("--signature") + 1:],
+                         [f"fileb://{self.directory / prepared.PQC_SIGNATURE}"])
+        expected = "".join(
+            f"{hashlib.sha512((self.directory / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in ("release-manifest.json", "SHA256SUMS")
+        )
+        self.assertEqual((self.directory / prepared.PQC_CHECKSUMS).read_text(), expected)
+        self.assertEqual((self.directory / prepared.PQC_SIGNATURE).read_bytes(), signature)
+        (self.directory / prepared.PQC_CHECKSUMS).unlink()
+        (self.directory / prepared.PQC_SIGNATURE).unlink()
+        rejected = verified | {"SignatureValid": False}
+        with patch.object(prepared, "command_record", side_effect=[(b"", key), (b"", signed), (b"", rejected)]):
+            with self.assertRaisesRegex(ValueError, "could not verify"):
+                prepared.sign_pqc(self.directory, key_arn, hashlib.sha256(public_key).hexdigest())
 
     def test_tampered_checksums_members_and_symlinks_fail(self):
         sums = self.directory / "SHA256SUMS"

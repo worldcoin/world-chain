@@ -1,6 +1,7 @@
 """Verify staged distribution assets and public OCI bindings before release signing."""
 
 import argparse
+import base64
 import hashlib
 import importlib.util
 import os
@@ -23,6 +24,10 @@ spec.loader.exec_module(release)
 REPOSITORY = "worldcoin/world-chain"
 MAX_ASSET = 2 * 1024**3
 MAX_TOTAL = 10 * 1024**3
+PQC_CHECKSUMS = "release-checksums.sha512"
+PQC_SIGNATURE = PQC_CHECKSUMS + ".mldsa65.sig"
+PQC_ASSETS = {PQC_CHECKSUMS, PQC_SIGNATURE}
+PQC_ALGORITHM = "ML_DSA_SHAKE_256"
 INDEX_TYPES = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
 MANIFEST_TYPES = {"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"}
 
@@ -124,7 +129,7 @@ def remote_draft(identifier, version, source):
 
 def draft_assets(record):
     assets = record.get("assets")
-    if not isinstance(assets, list) or len(assets) > 20:
+    if not isinstance(assets, list) or len(assets) > 20 + len(PQC_ASSETS):
         raise ValueError("draft has an invalid asset list")
     by_name = {}
     for asset in assets:
@@ -238,7 +243,7 @@ def verify_images(images):
                 raise ValueError("image configuration descriptor does not match the release manifest")
 
 
-def render_page(plan, source, changes):
+def render_page(plan, source, changes, pqc=False):
     template = Path(__file__).parents[2] / "docs/release-page-preview.md"
     version = plan["inputs"]["bundle_version"]
     text = template.read_text().split("\n\n", 1)[1].replace("v2.8.3", version)
@@ -265,11 +270,17 @@ def render_page(plan, source, changes):
         text = text.replace("{{" + key + "}}", value)
     if re.search(r"{{[A-Z_]+}}", text):
         raise ValueError("release-page template contains an unbound link")
+    if pqc:
+        text = text.rstrip() + (
+            f"\n| Post-quantum release signature | [Signed checksums]({downloads}{PQC_CHECKSUMS}) · "
+            f"[ML-DSA-65 signature]({downloads}{PQC_SIGNATURE}) | "
+            f"[Verification]({build}#post-quantum-release-signature) |\n"
+        )
     start, end = text.index("## Changes\n"), text.index("**Upgrade notes:**")
     return text[:start] + "## Changes\n\n" + changes.strip() + "\n\n" + text[end:]
 
 
-def prepare(identifier, expected, version, source, output, changes, documentation_commit):
+def prepare(identifier, expected, version, source, output, changes, documentation_commit, pqc=False):
     release.distribution.commit(documentation_commit, "documentation source")
     by_name = draft_assets(remote_draft(identifier, version, source))
     output.mkdir(mode=0o700)
@@ -287,7 +298,8 @@ def prepare(identifier, expected, version, source, output, changes, documentatio
     download("release-manifest.json", release.MAX_RECORD_BYTES)
     manifest, plan, _ = verified_manifest(output, expected, version, source)
     names = sorted([*manifest["assets"], "release-manifest.json", "SHA256SUMS"])
-    if not set(names) <= set(by_name) <= set(names) | {n + ".asc" for n in names}:
+    optional_signatures = {n + ".asc" for n in names} | (PQC_ASSETS if pqc else set())
+    if not set(names) <= set(by_name) <= set(names) | optional_signatures:
         raise ValueError("draft must contain exactly the planned assets and optional detached signatures")
     for name in names:
         if name != "release-manifest.json":
@@ -297,16 +309,63 @@ def prepare(identifier, expected, version, source, output, changes, documentatio
     verify_images(manifest["images"])
     remote_draft(identifier, version, source)
     (output / "release-files.txt").write_text("".join(n + "\n" for n in names))
-    (output / "release-notes.md").write_text(render_page(plan, documentation_commit, changes))
+    (output / "release-notes.md").write_text(render_page(plan, documentation_commit, changes, pqc))
     marker.unlink()
 
 
-def verify_uploaded(identifier, expected, version, source, directory):
+def pqc_checksums(directory):
+    rows = []
+    for name in ("release-manifest.json", "SHA256SUMS"):
+        digest = hashlib.sha512()
+        with (directory / name).open("rb") as artifact:
+            while chunk := artifact.read(release.packaging.CHUNK):
+                digest.update(chunk)
+        rows.append(f"{digest.hexdigest()}  {name}\n")
+    return "".join(rows).encode("ascii")
+
+
+def sign_pqc(directory, key_arn, expected_key_sha256):
+    key = re.fullmatch(r"arn:aws:kms:([a-z0-9-]+):[0-9]{12}:key/[0-9a-f-]{36}", key_arn)
+    if key is None:
+        raise ValueError("PQC signing requires an immutable KMS key ARN")
+    release.digest(expected_key_sha256, "PQC public key")
+    kms = ["aws", "kms", "--region", key[1], "--output", "json", "--no-cli-pager",
+           "--cli-connect-timeout", "5", "--cli-read-timeout", "15"]
+    _, public = command_record([*kms, "get-public-key", "--key-id", key_arn])
+    if (public.get("KeyId") != key_arn or public.get("KeySpec") != "ML_DSA_65"
+            or public.get("KeyUsage") != "SIGN_VERIFY" or public.get("SigningAlgorithms") != [PQC_ALGORITHM]
+            or not isinstance(public.get("PublicKey"), str)
+            or hashlib.sha256(base64.b64decode(public["PublicKey"], validate=True)).hexdigest() != expected_key_sha256):
+        raise ValueError("KMS returned a different PQC release public key or algorithm")
+
+    checksums = directory / PQC_CHECKSUMS
+    with checksums.open("xb") as file:
+        file.write(pqc_checksums(directory))
+    args = ["--key-id", key_arn, "--message-type", "RAW", "--signing-algorithm", PQC_ALGORITHM,
+            "--message", f"fileb://{checksums}"]
+    _, signed = command_record([*kms, "sign", *args])
+    if (signed.get("KeyId") != key_arn or signed.get("SigningAlgorithm") != PQC_ALGORITHM
+            or not isinstance(signed.get("Signature"), str)):
+        raise ValueError("KMS returned a signature for a different key or algorithm")
+    signature = base64.b64decode(signed["Signature"], validate=True)
+    if len(signature) != 3309:
+        raise ValueError("invalid ML-DSA-65 signature size")
+    signature_path = directory / PQC_SIGNATURE
+    with signature_path.open("xb") as file:
+        file.write(signature)
+    _, verified = command_record([*kms, "verify", *args, "--signature", f"fileb://{signature_path}"])
+    if (verified.get("KeyId") != key_arn or verified.get("SigningAlgorithm") != PQC_ALGORITHM
+            or verified.get("SignatureValid") is not True):
+        raise ValueError("KMS could not verify the PQC release signature")
+
+
+def verify_uploaded(identifier, expected, version, source, directory, pqc=False):
     manifest, _, _ = verified_manifest(directory, expected, version, source)
     unsigned = sorted([*manifest["assets"], "release-manifest.json", "SHA256SUMS"])
     by_name = draft_assets(remote_draft(identifier, version, source))
-    if set(by_name) != set(unsigned) | {n + ".asc" for n in unsigned}:
-        raise ValueError("signed draft must contain all ten verified files and their detached signatures")
+    signatures = {n + ".asc" for n in unsigned} | (PQC_ASSETS if pqc else set())
+    if set(by_name) != set(unsigned) | signatures:
+        raise ValueError("signed draft must contain exactly the verified files and required signatures")
     for name, asset in by_name.items():
         path = directory / name
         if not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size != asset["size"]:
@@ -323,6 +382,8 @@ def verify_uploaded(identifier, expected, version, source, directory):
                 actual.update(chunk)
             if actual.hexdigest() != expected_sha:
                 raise ValueError("uploaded asset bytes differ from the verified local file")
+    if pqc and (directory / PQC_CHECKSUMS).read_bytes() != pqc_checksums(directory):
+        raise ValueError("PQC checksums differ from the verified release metadata")
     verify_images(manifest["images"])
     remote_draft(identifier, version, source)
 
@@ -333,21 +394,28 @@ def main():
         parser.add_argument("--" + name, required=True, type=Path if name == "output" else str)
     parser.add_argument("--changes", type=Path)
     parser.add_argument("--documentation-commit")
+    parser.add_argument("--pqc", action="store_true", help="include the ML-DSA-65 release checksum signature")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-draft", action="store_true")
     mode.add_argument("--verify-uploaded", action="store_true")
+    mode.add_argument("--sign-pqc", action="store_true")
     args = parser.parse_args()
     try:
         release.digest(args.manifest_sha256, "approved manifest")
         if args.check_draft:
             remote_draft(args.release_id, args.version, args.source_commit)
         elif args.verify_uploaded:
-            verify_uploaded(args.release_id, args.manifest_sha256, args.version, args.source_commit, args.output)
+            verify_uploaded(args.release_id, args.manifest_sha256, args.version, args.source_commit, args.output, args.pqc)
+        elif args.sign_pqc:
+            if (args.output / "INCOMPLETE").exists():
+                raise ValueError("cannot sign an unverified draft")
+            verified_manifest(args.output, args.manifest_sha256, args.version, args.source_commit)
+            sign_pqc(args.output, os.environ.get("PQC_SIGNING_KEY_ARN", ""), os.environ.get("PQC_PUBLIC_KEY_SHA256", ""))
         else:
             if args.changes is None or not 0 < args.changes.stat().st_size <= 64 * 1024:
                 raise ValueError("a nonempty changes file of at most 64 KiB is required")
             prepare(args.release_id, args.manifest_sha256, args.version, args.source_commit,
-                    args.output, args.changes.read_text(), args.documentation_commit)
+                    args.output, args.changes.read_text(), args.documentation_commit, args.pqc)
         print("Prepared release checks passed; no release, tag or image was published")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile, EOFError) as error:
         print(f"prepared release verification failed: {error}", file=sys.stderr)
