@@ -555,6 +555,13 @@ key produced a valid signature. Each archive and ZIP also has its own `.asc` fil
 
 ### Post-quantum release signature
 
+For the already published `v2.9.0-rc.2`, select `rc2_pqc_backfill` in the
+existing release workflow on `main`. Supply the original release ID, source
+commit, version, and reviewed manifest SHA-256. The protected job checks the
+original tag and 20 published asset identities and digests before signing, then
+adds and reads back the two PQ files. If the run stops after uploading the
+checksums, rerun with the same inputs to resume.
+
 The prepared draft workflow can also publish `release-checksums.sha512` and
 `release-checksums.sha512.mldsa65.sig`. The two checksum entries bind the exact
 `release-manifest.json` and `SHA256SUMS` bytes. Those files bind the release

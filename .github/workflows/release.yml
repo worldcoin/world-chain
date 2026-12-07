@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       prepared_release_id:
-        description: Existing staged draft release ID (required from v2.9.0)
+        description: Existing staged draft ID, or the published RC2 release ID for PQC backfill
         type: string
       prepared_manifest_sha256:
         description: Independently reviewed release-manifest.json SHA-256
@@ -23,6 +23,10 @@ on:
       qualified_image_digests:
         description: RC-only JSON map of six immutable staged image digests for GHCR publication
         type: string
+      rc2_pqc_backfill:
+        description: Add the ML-DSA-65 signature to the original published v2.9.0-rc.2
+        type: boolean
+        default: false
 
 concurrency:
   group: release
@@ -54,6 +58,7 @@ jobs:
           PREPARED_MANIFEST_SHA256: ${{ inputs.prepared_manifest_sha256 }}
           QUALIFIED_IMAGE_DIGESTS: ${{ inputs.qualified_image_digests }}
           INPUT_REF: ${{ inputs.ref }}
+          RC2_PQC_BACKFILL: ${{ inputs.rc2_pqc_backfill }}
         run: |
           python3 - <<'PY'
           import os, re
@@ -62,6 +67,8 @@ jobs:
               raise SystemExit('Invalid release version')
           identifier, digest = os.environ['PREPARED_RELEASE_ID'], os.environ['PREPARED_MANIFEST_SHA256']
           images = os.environ['QUALIFIED_IMAGE_DIGESTS']
+          if os.environ.get('RC2_PQC_BACKFILL') == 'true' and (version != '2.9.0-rc.2' or images or not identifier or not digest):
+              raise SystemExit('RC2 PQC backfill requires v2.9.0-rc.2 and prepared release inputs without image publication')
           if images:
               if identifier or digest or os.environ['GITHUB_REF'] != 'refs/heads/main':
                   raise SystemExit('RC image publication must run alone from main')
@@ -91,7 +98,7 @@ jobs:
       - run: true
 
   prepared-release:
-    name: sign prepared distribution draft
+    name: ${{ inputs.rc2_pqc_backfill && 'backfill RC2 ML-DSA-65 signature' || 'sign prepared distribution draft' }}
     if: inputs.prepared_release_id != '' && inputs.qualified_image_digests == ''
     needs: validate-mode
     runs-on: ubuntu-latest
@@ -110,6 +117,7 @@ jobs:
       PQC_SIGNING_ROLE_ARN: ${{ vars.RELEASE_PQC_ROLE_ARN }}
       PQC_SIGNING_KEY_ARN: ${{ vars.RELEASE_PQC_KEY_ARN }}
       PQC_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PQC_PUBLIC_KEY_SHA256 }}
+      RC2_PQC_BACKFILL: ${{ inputs.rc2_pqc_backfill }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -120,6 +128,10 @@ jobs:
         id: pqc
         run: |
           if [[ -z "$PQC_SIGNING_ROLE_ARN" && -z "$PQC_SIGNING_KEY_ARN" && -z "$PQC_PUBLIC_KEY_SHA256" ]]; then
+            if [[ "$RC2_PQC_BACKFILL" == true ]]; then
+              echo "::error::RC2 backfill requires post-quantum release signing configuration"
+              exit 1
+            fi
             echo "::warning::Post-quantum release signing is not configured in the release environment"
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           elif [[ -z "$PQC_SIGNING_ROLE_ARN" || -z "$PQC_SIGNING_KEY_ARN" || ! "$PQC_PUBLIC_KEY_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
@@ -149,6 +161,7 @@ jobs:
           range="${previous:+$previous..}$source_commit"
           git log --no-show-signature --pretty=format:'- %s' "$range" > prepared-changes.md
       - name: Verify every asset and published OCI binding
+        if: ${{ !inputs.rc2_pqc_backfill }}
         timeout-minutes: 40
         env:
           PQC_ENABLED: ${{ steps.pqc.outputs.enabled }}
@@ -160,6 +173,7 @@ jobs:
             --version "$VERSION" --source-commit "$SOURCE_COMMIT" \
             --output prepared --changes prepared-changes.md --documentation-commit "$DOCUMENTATION_COMMIT" "${pqc_args[@]}"
       - name: Sign verified assets with the established release identity
+        if: ${{ !inputs.rc2_pqc_backfill }}
         env:
           GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -192,13 +206,14 @@ jobs:
           role-to-assume: ${{ env.PQC_SIGNING_ROLE_ARN }}
           role-duration-seconds: 900
       - name: Sign release checksums with ML-DSA-65
-        if: steps.pqc.outputs.enabled == 'true'
+        if: steps.pqc.outputs.enabled == 'true' && !inputs.rc2_pqc_backfill
         timeout-minutes: 7
         run: |
           python3 .github/scripts/distribution-prepared.py --sign-pqc \
             --release-id "$PREPARED_RELEASE_ID" --manifest-sha256 "$PREPARED_MANIFEST_SHA256" \
             --version "$VERSION" --source-commit "$SOURCE_COMMIT" --output prepared
       - name: Attach signatures and approved-format notes to the draft
+        if: ${{ !inputs.rc2_pqc_backfill }}
         timeout-minutes: 15
         env:
           PQC_ENABLED: ${{ steps.pqc.outputs.enabled }}
@@ -221,6 +236,14 @@ jobs:
           if [[ "$PQC_ENABLED" == true ]]; then
             echo "ML-DSA-65 signature verified and read back from the draft." >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Sign and verify the published RC2 checksums
+        if: inputs.rc2_pqc_backfill
+        timeout-minutes: 10
+        run: |
+          python3 .github/scripts/distribution-prepared.py --backfill-rc2-pqc \
+            --release-id "$PREPARED_RELEASE_ID" --manifest-sha256 "$PREPARED_MANIFEST_SHA256" \
+            --version "$VERSION" --source-commit "$SOURCE_COMMIT" --output prepared
+          echo "ML-DSA-65 signature verified and read back from the published RC2 release." >> "$GITHUB_STEP_SUMMARY"
       - name: Remove local prepared assets
         if: always()
         run: rm -rf -- prepared prepared-changes.md

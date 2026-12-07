@@ -151,6 +151,73 @@ class PreparedReleaseTest(unittest.TestCase):
                 patch.object(prepared, "bounded_command", side_effect=self.download), self.assertRaisesRegex(ValueError, "uploaded asset digest"):
             prepared.verify_uploaded("12", self.digest, self.version, self.source, self.directory, pqc=True)
 
+    def test_published_rc2_backfill_only_adds_verified_pqc_assets(self):
+        self.record.update(draft=False, prerelease=True, immutable=False, published_at="2026-12-06T16:17:52Z")
+
+        def append_asset(name, content):
+            (self.directory / name).write_bytes(content)
+            self.record["assets"].append({
+                "id": len(self.record["assets"]) + 1, "name": name, "state": "uploaded",
+                "size": len(content), "digest": "sha256:" + hashlib.sha256(content).hexdigest(),
+            })
+
+        for asset in list(self.record["assets"]):
+            asset["digest"] = "sha256:" + prepared.release.packaging.file_digest(self.directory / asset["name"])
+            append_asset(asset["name"] + ".asc", b"Original OpenPGP signature fixture")
+        original_assets = copy.deepcopy(self.record["assets"])
+        snapshot = sorted((a["name"], a["id"], a["size"], a["digest"]) for a in original_assets)
+        snapshot_digest = hashlib.sha256(json.dumps(snapshot, separators=(",", ":")).encode()).hexdigest()
+        identity = ("12", self.version, self.source, self.digest)
+        published = []
+        interrupted = False
+        checksum_bytes = prepared.pqc_checksums(self.directory)
+        signature_bytes = bytes(3309)
+
+        def sign(directory, key, fingerprint, existing_signature):
+            self.assertEqual(prepared.pqc_checksums(directory), checksum_bytes)
+            self.assertEqual(existing_signature, signature_bytes if prepared.PQC_SIGNATURE in published else None)
+            (directory / prepared.PQC_CHECKSUMS).write_bytes(checksum_bytes)
+            (directory / prepared.PQC_SIGNATURE).write_bytes(signature_bytes)
+
+        def upload(command):
+            nonlocal interrupted
+            name = command[4].split("assets?name=")[1]
+            self.assertEqual(command[2:4], ["--method", "POST"])
+            self.assertIn(f"/releases/{identity[0]}/assets?name={name}", command[4])
+            self.assertNotIn(name, published)
+            if name == prepared.PQC_SIGNATURE and not interrupted:
+                interrupted = True
+                raise RuntimeError("interrupted signature upload")
+            append_asset(name, Path(command[-1]).read_bytes())
+            published.append(name)
+            return b"", {}
+
+        with patch.object(prepared, "RC2_BACKFILL", identity), \
+                patch.object(prepared, "RC2_ASSETS_SHA256", snapshot_digest), \
+                patch.object(prepared, "github_release", return_value=self.record), \
+                patch.object(prepared, "verify_release_tag") as tag, \
+                patch.object(prepared, "bounded_command", side_effect=self.download), \
+                patch.object(prepared, "verify_images"), \
+                patch.object(prepared, "sign_pqc", side_effect=sign), \
+                patch.object(prepared, "command_record", side_effect=upload):
+            with self.assertRaisesRegex(ValueError, "approved RC2"):
+                prepared.published_rc2_assets(*identity[:-1], "0" * 64)
+            self.record["draft"] = True
+            with self.assertRaisesRegex(ValueError, "published, editable prerelease"):
+                prepared.published_rc2_assets(*identity)
+            self.record["draft"] = False
+            with self.assertRaisesRegex(RuntimeError, "interrupted signature upload"):
+                prepared.backfill_rc2("12", self.digest, self.version, self.source, self.root / "backfill", "key", "pin")
+            self.assertEqual(published, [prepared.PQC_CHECKSUMS])
+            prepared.backfill_rc2("12", self.digest, self.version, self.source, self.root / "retry", "key", "pin")
+            prepared.backfill_rc2("12", self.digest, self.version, self.source, self.root / "verified", "key", "pin")
+            self.assertEqual(self.record["assets"][:20], original_assets)
+            self.assertEqual(published, [prepared.PQC_CHECKSUMS, prepared.PQC_SIGNATURE])
+            tag.assert_called_with(self.version, self.source, required=True)
+            self.record["assets"][0]["id"] += 100
+            with self.assertRaisesRegex(ValueError, "reviewed snapshot"):
+                prepared.published_rc2_assets(*identity)
+
     def test_pqc_signs_verified_metadata_with_pinned_ml_dsa_key(self):
         key_arn = "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012"
         public_key = b"Synthetic public key DER"
@@ -190,6 +257,11 @@ class PreparedReleaseTest(unittest.TestCase):
         with patch.object(prepared, "command_record", side_effect=[(b"", key), (b"", signed), (b"", rejected)]):
             with self.assertRaisesRegex(ValueError, "could not verify"):
                 prepared.sign_pqc(self.directory, key_arn, hashlib.sha256(public_key).hexdigest())
+        (self.directory / prepared.PQC_CHECKSUMS).unlink()
+        (self.directory / prepared.PQC_SIGNATURE).unlink()
+        with patch.object(prepared, "command_record", side_effect=[(b"", key), (b"", verified)]) as kms:
+            prepared.sign_pqc(self.directory, key_arn, hashlib.sha256(public_key).hexdigest(), signature)
+        self.assertIn("verify", kms.call_args_list[1].args[0])
 
     def test_tampered_checksums_members_and_symlinks_fail(self):
         sums = self.directory / "SHA256SUMS"
@@ -303,6 +375,13 @@ class WorkflowModeTest(unittest.TestCase):
         env.update(INPUT_VERSION="v2.9.0", PREPARED_RELEASE_ID="12", PREPARED_MANIFEST_SHA256="a" * 64,
                    QUALIFIED_IMAGE_DIGESTS="", GITHUB_REF="refs/heads/main", INPUT_REF="main")
         self.assertNotEqual(subprocess.run([sys.executable, "-c", program], env=env, capture_output=True, timeout=5).returncode, 0)
+        env.update(INPUT_VERSION="v2.9.0-rc.2", INPUT_REF="1" * 40, RC2_PQC_BACKFILL="true")
+        self.assertEqual(subprocess.run([sys.executable, "-c", program], env=env, capture_output=True, timeout=5).returncode, 0)
+        for input_name, value in (("INPUT_VERSION", "v2.9.0"), ("GITHUB_REF", "refs/heads/other"),
+                                  ("PREPARED_RELEASE_ID", ""), ("QUALIFIED_IMAGE_DIGESTS", "{}")):
+            result = subprocess.run([sys.executable, "-c", program], env=env | {input_name: value},
+                                    capture_output=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0, input_name)
         prepared_job = text.split("  prepared-release:\n", 1)[1].split("\n  publish-qualified-images:\n", 1)[0]
         self.assertIn("environment: release", prepared_job)
         self.assertIn("ref: ${{ github.workflow_sha }}", prepared_job)

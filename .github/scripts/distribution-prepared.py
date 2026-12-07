@@ -4,6 +4,8 @@ import argparse
 import base64
 import hashlib
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import re
@@ -22,6 +24,14 @@ spec = importlib.util.spec_from_file_location("distribution_release", Path(__fil
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 REPOSITORY = "worldcoin/world-chain"
+RC2_BACKFILL = (
+    "469230088",
+    "v2.9.0-rc.2",
+    "17c766bb9e4e60314cd5ea7892a893876e1f2a92",
+    "0371c74271f58982a958dd6297a6971b8808173e1e1adcc27ce7818d7ad98f3b",
+)
+# SHA-256 of the sorted [name, id, size, digest] rows for the 20 verified public assets.
+RC2_ASSETS_SHA256 = "320b91f794740a83c7addcaf4c739c6db2e443996ed300814aa5abaf94e148dc"
 MAX_ASSET = 2 * 1024**3
 MAX_TOTAL = 10 * 1024**3
 PQC_CHECKSUMS = "release-checksums.sha512"
@@ -104,6 +114,11 @@ def check_draft(record, identifier, version, source):
 def remote_draft(identifier, version, source):
     record = github_release(identifier)
     check_draft(record, identifier, version, source)
+    verify_release_tag(version, source)
+    return record
+
+
+def verify_release_tag(version, source, required=False):
     prefix = ["gh", "api", "--hostname", "github.com"]
     refs = command_record([*prefix, f"repos/{REPOSITORY}/git/matching-refs/tags/{version}", "--jq", "{refs: .}"])[1].get("refs")
     if not isinstance(refs, list):
@@ -111,6 +126,8 @@ def remote_draft(identifier, version, source):
     matches = [x for x in refs if isinstance(x, dict) and x.get("ref") == "refs/tags/" + version]
     if len(matches) > 1:
         raise ValueError("release tag reference is ambiguous")
+    if not matches and required:
+        raise ValueError("published release is missing its tag")
     if matches:
         target = matches[0].get("object")
         for _ in range(8):
@@ -124,20 +141,19 @@ def remote_draft(identifier, version, source):
             target = command_record([*prefix, f"repos/{REPOSITORY}/git/tags/{target['sha']}"])[1].get("object")
         else:
             raise ValueError("release tag chain exceeds eight objects")
-    return record
 
 
-def draft_assets(record):
+def release_assets(record):
     assets = record.get("assets")
     if not isinstance(assets, list) or len(assets) > 20 + len(PQC_ASSETS):
-        raise ValueError("draft has an invalid asset list")
+        raise ValueError("release has an invalid asset list")
     by_name = {}
     for asset in assets:
         if not isinstance(asset, dict) or not isinstance(asset.get("name"), str) or asset["name"] in by_name:
-            raise ValueError("draft has invalid or duplicate asset metadata")
+            raise ValueError("release has invalid or duplicate asset metadata")
         if (type(asset.get("id")) is not int or asset["id"] <= 0 or asset.get("state") != "uploaded"
                 or type(asset.get("size")) is not int or not 0 < asset["size"] <= MAX_ASSET):
-            raise ValueError("draft has an invalid asset identity, state or size")
+            raise ValueError("release has an invalid asset identity, state or size")
         by_name[asset["name"]] = asset
     return by_name
 
@@ -147,7 +163,7 @@ def download_asset(asset, output):
         bounded_command(["gh", "api", "--hostname", "github.com", "-H", "Accept: application/octet-stream",
                          f"repos/{REPOSITORY}/releases/assets/{asset['id']}"], output, asset["size"], 1200)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        raise RuntimeError(f"downloading draft asset {asset['id']} failed: {error}") from error
+        raise RuntimeError(f"downloading release asset {asset['id']} failed: {error}") from error
 
 
 def validate_manifest(manifest, version, source):
@@ -194,8 +210,7 @@ def verified_manifest(directory, expected, version, source):
     return manifest, plan, receipt
 
 
-def verify_assets(directory, expected, version, source):
-    manifest, plan, receipt = verified_manifest(directory, expected, version, source)
+def verify_checksums(directory, manifest, expected):
     sums = {name: row["sha256"] for name, row in manifest["assets"].items()}
     sums["release-manifest.json"] = expected
     wanted = "".join(f"{sha}  {name}\n" for name, sha in sorted(sums.items())).encode("ascii")
@@ -203,6 +218,11 @@ def verify_assets(directory, expected, version, source):
     if (not stat.S_ISREG(checksums.lstat().st_mode) or checksums.stat().st_size > 4096
             or checksums.read_bytes() != wanted):
         raise ValueError("SHA256SUMS must exactly cover the eight assets and approved manifest")
+
+
+def verify_assets(directory, expected, version, source):
+    manifest, plan, receipt = verified_manifest(directory, expected, version, source)
+    verify_checksums(directory, manifest, expected)
     for name, row in manifest["assets"].items():
         path = directory / name
         if (not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size != row["bytes"]
@@ -282,7 +302,7 @@ def render_page(plan, source, changes, pqc=False):
 
 def prepare(identifier, expected, version, source, output, changes, documentation_commit, pqc=False):
     release.distribution.commit(documentation_commit, "documentation source")
-    by_name = draft_assets(remote_draft(identifier, version, source))
+    by_name = release_assets(remote_draft(identifier, version, source))
     output.mkdir(mode=0o700)
     marker = output / "INCOMPLETE"
     marker.write_text("Prepared release verification is incomplete; do not sign these assets.\n")
@@ -324,7 +344,7 @@ def pqc_checksums(directory):
     return "".join(rows).encode("ascii")
 
 
-def sign_pqc(directory, key_arn, expected_key_sha256):
+def sign_pqc(directory, key_arn, expected_key_sha256, existing_signature=None):
     key = re.fullmatch(r"arn:aws:kms:([a-z0-9-]+):[0-9]{12}:key/[0-9a-f-]{36}", key_arn)
     if key is None:
         raise ValueError("PQC signing requires an immutable KMS key ARN")
@@ -343,11 +363,13 @@ def sign_pqc(directory, key_arn, expected_key_sha256):
         file.write(pqc_checksums(directory))
     args = ["--key-id", key_arn, "--message-type", "RAW", "--signing-algorithm", PQC_ALGORITHM,
             "--message", f"fileb://{checksums}"]
-    _, signed = command_record([*kms, "sign", *args])
-    if (signed.get("KeyId") != key_arn or signed.get("SigningAlgorithm") != PQC_ALGORITHM
-            or not isinstance(signed.get("Signature"), str)):
-        raise ValueError("KMS returned a signature for a different key or algorithm")
-    signature = base64.b64decode(signed["Signature"], validate=True)
+    signature = existing_signature
+    if signature is None:
+        _, signed = command_record([*kms, "sign", *args])
+        if (signed.get("KeyId") != key_arn or signed.get("SigningAlgorithm") != PQC_ALGORITHM
+                or not isinstance(signed.get("Signature"), str)):
+            raise ValueError("KMS returned a signature for a different key or algorithm")
+        signature = base64.b64decode(signed["Signature"], validate=True)
     if len(signature) != 3309:
         raise ValueError("invalid ML-DSA-65 signature size")
     signature_path = directory / PQC_SIGNATURE
@@ -359,10 +381,75 @@ def sign_pqc(directory, key_arn, expected_key_sha256):
         raise ValueError("KMS could not verify the PQC release signature")
 
 
+def published_rc2_assets(identifier, version, source, expected):
+    if (identifier, version, source, expected) != RC2_BACKFILL:
+        raise ValueError("PQC backfill requires the approved RC2 release ID, tag, source and manifest")
+    record = github_release(identifier)
+    if (str(record.get("id")) != identifier or record.get("tag_name") != version
+            or record.get("target_commitish") != source or record.get("draft") is not False
+            or record.get("prerelease") is not True or record.get("immutable") is not False
+            or not record.get("published_at")):
+        raise ValueError("RC2 backfill requires the original published, editable prerelease")
+    verify_release_tag(version, source, required=True)
+    assets = release_assets(record)
+    original = sorted(
+        (name, asset["id"], asset["size"], asset.get("digest"))
+        for name, asset in assets.items() if name not in PQC_ASSETS
+    )
+    if hashlib.sha256(json.dumps(original, separators=(",", ":")).encode()).hexdigest() != RC2_ASSETS_SHA256:
+        raise ValueError("published RC2 assets differ from the reviewed snapshot")
+    if PQC_SIGNATURE in assets and PQC_CHECKSUMS not in assets:
+        raise ValueError("published RC2 PQC signature is missing its checksums")
+    return assets
+
+
+def read_backfill_asset(asset, limit):
+    if asset["size"] > limit:
+        raise ValueError("RC2 backfill asset exceeds its size limit")
+    output = io.BytesIO()
+    download_asset(asset, output)
+    data = output.getvalue()
+    if len(data) != asset["size"] or asset.get("digest") != "sha256:" + hashlib.sha256(data).hexdigest():
+        raise ValueError("RC2 backfill asset bytes differ from GitHub metadata")
+    return data
+
+
+def backfill_rc2(identifier, expected, version, source, directory, key_arn, public_key_sha256):
+    assets = published_rc2_assets(identifier, version, source, expected)
+    directory.mkdir(mode=0o700)
+    for name, limit in (("release-manifest.json", release.MAX_RECORD_BYTES), ("SHA256SUMS", 4096)):
+        (directory / name).write_bytes(read_backfill_asset(assets[name], limit))
+    manifest, _, _ = verified_manifest(directory, expected, version, source)
+    verify_checksums(directory, manifest, expected)
+    verify_images(manifest["images"])
+
+    checksums = pqc_checksums(directory)
+    if PQC_CHECKSUMS in assets and read_backfill_asset(assets[PQC_CHECKSUMS], len(checksums)) != checksums:
+        raise ValueError("existing RC2 PQC checksums differ from the reviewed metadata")
+    existing_signature = (
+        read_backfill_asset(assets[PQC_SIGNATURE], 3309) if PQC_SIGNATURE in assets else None
+    )
+    sign_pqc(directory, key_arn, public_key_sha256, existing_signature)
+
+    # Upload checksums first so an interrupted upload can resume with the same bytes.
+    for name in (PQC_CHECKSUMS, PQC_SIGNATURE):
+        assets = published_rc2_assets(identifier, version, source, expected)
+        path = directory / name
+        if name not in assets:
+            endpoint = f"https://uploads.github.com/repos/{REPOSITORY}/releases/{identifier}/assets?name={name}"
+            command_record(["gh", "api", "--method", "POST", endpoint,
+                            "-H", "Content-Type: application/octet-stream", "--input", str(path)])
+            assets = published_rc2_assets(identifier, version, source, expected)
+        if name not in assets or read_backfill_asset(assets[name], path.stat().st_size) != path.read_bytes():
+            raise ValueError(f"published RC2 PQC asset failed readback: {name}")
+    if read_backfill_asset(assets[PQC_CHECKSUMS], len(checksums)) != checksums:
+        raise ValueError("published RC2 PQC checksums changed during signature upload")
+
+
 def verify_uploaded(identifier, expected, version, source, directory, pqc=False):
     manifest, _, _ = verified_manifest(directory, expected, version, source)
     unsigned = sorted([*manifest["assets"], "release-manifest.json", "SHA256SUMS"])
-    by_name = draft_assets(remote_draft(identifier, version, source))
+    by_name = release_assets(remote_draft(identifier, version, source))
     signatures = {n + ".asc" for n in unsigned} | (PQC_ASSETS if pqc else set())
     if set(by_name) != set(unsigned) | signatures:
         raise ValueError("signed draft must contain exactly the verified files and required signatures")
@@ -399,6 +486,7 @@ def main():
     mode.add_argument("--check-draft", action="store_true")
     mode.add_argument("--verify-uploaded", action="store_true")
     mode.add_argument("--sign-pqc", action="store_true")
+    mode.add_argument("--backfill-rc2-pqc", action="store_true")
     args = parser.parse_args()
     try:
         release.digest(args.manifest_sha256, "approved manifest")
@@ -411,6 +499,10 @@ def main():
                 raise ValueError("cannot sign an unverified draft")
             verified_manifest(args.output, args.manifest_sha256, args.version, args.source_commit)
             sign_pqc(args.output, os.environ.get("PQC_SIGNING_KEY_ARN", ""), os.environ.get("PQC_PUBLIC_KEY_SHA256", ""))
+        elif args.backfill_rc2_pqc:
+            backfill_rc2(args.release_id, args.manifest_sha256, args.version, args.source_commit, args.output,
+                         os.environ.get("PQC_SIGNING_KEY_ARN", ""), os.environ.get("PQC_PUBLIC_KEY_SHA256", ""))
+            return 0
         else:
             if args.changes is None or not 0 < args.changes.stat().st_size <= 64 * 1024:
                 raise ValueError("a nonempty changes file of at most 64 KiB is required")
