@@ -54,6 +54,7 @@ impl PbhSigner {
         self.transport
             .sign(
                 method,
+                crate::SigningAdmission::Immediate,
                 deadline,
                 |wire, id| match wire {
                     SigningTransport::JsonRpc => {

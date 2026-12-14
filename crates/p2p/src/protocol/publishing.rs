@@ -15,6 +15,7 @@ use world_chain_primitives::{
     },
     primitives::FlashblocksPayloadV1,
 };
+use world_chain_signer::SigningAdmission;
 
 /// Maximum wait for a previous publisher before allowing failover.
 const MAX_PUBLISH_WAIT_SEC: u64 = 2;
@@ -179,17 +180,13 @@ impl FlashblocksHandle {
         };
         let handle = self.clone();
         Ok(Box::pin(async move {
-            let sign = async {
-                signer.wait_until_idle(deadline).await?;
-                signer
-                    .sign(
-                        payload_id.0,
-                        timestamp,
-                        publisher.to_bytes().into(),
-                        deadline,
-                    )
-                    .await
-            };
+            let sign = signer.sign_with_admission(
+                payload_id.0,
+                timestamp,
+                publisher.to_bytes().into(),
+                SigningAdmission::Handover,
+                deadline,
+            );
             let signature = tokio::select! {
                 biased;
                 () = reservation.scope.cancelled() => return Err(FlashblocksP2PError::StaleControlMessage),
@@ -253,10 +250,7 @@ impl FlashblocksHandle {
             let result = tokio::select! {
                 biased;
                 _=cancelled.cancelled()=>Err(FlashblocksP2PError::StaleControlMessage),
-                result=async {
-                    if let Some(Publisher::Remote(signer))=&handle.publisher {signer.wait_until_idle(deadline).await?;}
-                    handle.sign_message(pending.message.message(),pending.authorization,deadline).await
-                }=>result,
+                result=handle.sign_message(pending.message.message(),pending.authorization,deadline)=>result,
             };
             let result = result.and_then(|signed| handle.complete_control_message(pending, signed));
             if let Err(error) = result {
@@ -294,8 +288,14 @@ impl FlashblocksHandle {
             Publisher::Remote(signer) => {
                 let raw_message = alloy_rlp::encode(&message);
                 let raw_authorization = alloy_rlp::encode(authorization);
+                let admission = match message {
+                    AuthorizedMsg::FlashblocksPayloadV1(_) => SigningAdmission::Immediate,
+                    AuthorizedMsg::StartPublish(_) | AuthorizedMsg::StopPublish(_) => {
+                        SigningAdmission::Handover
+                    }
+                };
                 let actor_sig = signer
-                    .sign(&raw_message, &raw_authorization, deadline)
+                    .sign_with_admission(&raw_message, &raw_authorization, admission, deadline)
                     .await?;
                 Ok(Authorized {
                     msg: message,

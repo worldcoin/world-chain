@@ -1,5 +1,5 @@
 use crate::{
-    Error, Result,
+    Error, Result, SigningAdmission,
     config::{Ed25519Config, SigningTransport},
     transport::{
         AUTHORIZATION_RLP, Method, PUBLICATION_RLP, Transport, encode_binary_request,
@@ -75,9 +75,6 @@ impl GrantSigner {
     pub async fn health(&self, deadline: Instant) -> Result<()> {
         self.transport.health(deadline).await
     }
-    pub async fn wait_until_idle(&self, deadline: Instant) -> Result<()> {
-        self.transport.wait_until_idle(deadline).await
-    }
     pub async fn sign(
         &self,
         payload_id: FixedBytes<8>,
@@ -85,10 +82,30 @@ impl GrantSigner {
         publisher: B256,
         deadline: Instant,
     ) -> Result<Signature> {
+        self.sign_with_admission(
+            payload_id,
+            timestamp,
+            publisher,
+            SigningAdmission::Immediate,
+            deadline,
+        )
+        .await
+    }
+
+    /// The caller must bound and cancel superseded handovers.
+    pub async fn sign_with_admission(
+        &self,
+        payload_id: FixedBytes<8>,
+        timestamp: u64,
+        publisher: B256,
+        admission: SigningAdmission,
+        deadline: Instant,
+    ) -> Result<Signature> {
         let method = Method::Grant;
         self.transport
             .sign(
                 method,
+                admission,
                 deadline,
                 |wire, id| match wire {
                     SigningTransport::JsonRpc => encode_request(
@@ -151,10 +168,6 @@ impl PublicationSigner {
     pub fn public_key(&self) -> VerifyingKey {
         self.expected
     }
-    /// Callers must bound pending intents; this only waits for previous I/O to leave.
-    pub async fn wait_until_idle(&self, deadline: Instant) -> Result<()> {
-        self.transport.wait_until_idle(deadline).await
-    }
     pub async fn health(&self, deadline: Instant) -> Result<()> {
         self.transport.health(deadline).await
     }
@@ -164,11 +177,29 @@ impl PublicationSigner {
         authorization: &[u8],
         deadline: Instant,
     ) -> Result<Signature> {
+        self.sign_with_admission(
+            message,
+            authorization,
+            SigningAdmission::Immediate,
+            deadline,
+        )
+        .await
+    }
+
+    /// The caller must bound and cancel superseded handovers.
+    pub async fn sign_with_admission(
+        &self,
+        message: &[u8],
+        authorization: &[u8],
+        admission: SigningAdmission,
+        deadline: Instant,
+    ) -> Result<Signature> {
         validate_publication(message.len(), authorization.len())?;
         let method = Method::Publication;
         self.transport
             .sign(
                 method,
+                admission,
                 deadline,
                 |wire, id| match wire {
                     SigningTransport::JsonRpc => encode_request(
