@@ -525,7 +525,7 @@ impl RpcModuleValidator for WorldChainRpcModuleValidator {
 /// Arguments controlling the live pre-image witness oracle.
 #[derive(Debug, Clone, clap::Args)]
 pub struct WitnessArgs {
-    /// Enable live pre-image witness collection for the proof system.
+    /// Enable live pre-image witness collection for debug_collectRangeWitness.
     #[arg(long = "witness.collect", default_value_t = false)]
     pub collect: bool,
     /// Ring-buffer depth: the maximum number of recent block witnesses retained in the in-memory

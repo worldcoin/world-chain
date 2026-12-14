@@ -106,10 +106,10 @@ init/snapshotter image overrides as well as environment image defaults. Rehearse
 restart, snapshot restore and rollback using copied persistent data; an unchanged
 database version is not sufficient proof of downgrade compatibility.
 
-This node upgrade leaves the separately pinned measured SP1/Nitro workspaces and
-their measurements unchanged. It introduces no World Chain genesis, hardfork,
-contract or consensus-client deployment change. A merged source PR does not
-establish artifact publication, deployment or feature activation.
+## Dispute game compatibility
 
-See the [upstream release notes](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth%2Fv2.9.0)
-and [World Chain proof-build boundaries](proof/reproducible-builds.md).
+Starting with v2.9.0-rc.3, the source distribution retires the custom WIP-1006 game and workers. The native devnet and withdrawal helper use the OP Stack permissioned dispute game (type 1). The node upgrade does not change deployed contracts, respected game types or signer configuration.
+
+Before replacing any proof services, inventory existing games, pending withdrawals and unsettled bonds. Retain the matching [historical release and worker artifacts](https://github.com/worldcoin/world-chain/blob/edd0e69795073162276865689f408c22c794ddfb/docs/proof/release.md) and continue servicing those games through finality, withdrawal completion and settlement. Changing the respected game type requires a separate governance decision. The independent KMS signer and execution proof history are unaffected by this retirement.
+
+See the [upstream release notes](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth%2Fv2.9.0).

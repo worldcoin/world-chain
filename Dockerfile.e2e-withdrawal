@@ -24,10 +24,6 @@ WORKDIR /app
 
 COPY --from=planner /app/recipe.json recipe.json
 
-# Measured crates are excluded from the root workspace; cook needs their sources
-# to resolve workspace path dependencies referenced by the chef recipe.
-COPY proofs/measured proofs/measured
-
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     cargo chef cook --locked --release -p e2e-withdrawal --bin e2e-withdrawal --recipe-path recipe.json

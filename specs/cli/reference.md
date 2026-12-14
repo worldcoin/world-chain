@@ -269,7 +269,7 @@ Flashblocks:
           [env: FLASHBLOCKS_FORCE_RECEIVE_PEERS=]
 
       --witness.collect
-          Enable live pre-image witness collection for the proof system
+          Enable live pre-image witness collection for debug_collectRangeWitness
 
       --witness.depth <DEPTH>
           Ring-buffer depth: the maximum number of recent block witnesses retained in the in-memory cache served over `debug_collectRangeWitness`

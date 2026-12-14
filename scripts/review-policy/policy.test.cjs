@@ -181,22 +181,17 @@ test('CI requires the current PR workflow and successful individual jobs, not sk
 });
 
 test('CI is selected from both rename paths and shared build inputs', () => {
-  for (const path of ['Cargo.toml', 'justfiles/proof.just', 'rust-toolchain.toml']) assert(p.requiredCi([path], config).some((group) => group.id === 'sp1'));
+  for (const path of ['Cargo.toml', 'Cargo.lock', 'justfiles/rust.just', 'rust-toolchain.toml']) assert(p.requiredCi([path], config).some((group) => group.id === 'rust'));
   for (const path of ['Justfile', 'justfiles/contracts.just', '.gitmodules']) assert(p.requiredCi([path], config).some((group) => group.id === 'contracts'));
   assert.deepEqual(p.requiredCi(['README.md'], config).map((group) => group.id), ['policy', 'large-files']);
 });
 
-test('every configured CI selector is present in its workflow, including measurement job selectors', () => {
+test('every configured CI selector is present in its workflow, including shared build inputs', () => {
   for (const group of config.ci) {
     if (['policy', 'large-files'].includes(group.id)) continue;
     const text = fs.readFileSync(`.github/workflows/${group.workflow}`, 'utf8');
     const triggers = text.split('\njobs:')[0];
     const selectors = [...triggers.matchAll(/^\s+- ["']([^"']+)["']/gm)].map((match) => match[1]);
     for (const pattern of group.patterns) assert(selectors.some((trigger) => p.matches(pattern, trigger)), `${group.id}: missing trigger ${pattern}`);
-    if (['sp1', 'nitro'].includes(group.id)) {
-      const section = text.split(`            ${group.id}:\n`)[1]?.split(/\n            \w+:\n/)[0];
-      assert(section, `${group.id}: no measurement selector`);
-      for (const pattern of group.patterns) assert(section.includes(`'${pattern}'`), `${group.id}: missing job selector ${pattern}`);
-    }
   }
 });

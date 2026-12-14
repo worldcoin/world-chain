@@ -30,7 +30,7 @@ abstract contract Governance is Script {
         require(account.getThreshold() == 2 && account.getOwners().length == 2, "Governance: expected 2-of-2 Safe");
         (address[] memory modules,) = account.getModulesPaginated(address(1), 1);
         require(modules.length == 0, "Governance: modules bypass threshold");
-        bytes memory message = abi.encode(keccak256("devnet council configuration check"));
+        bytes memory message = abi.encode(keccak256("devnet governance configuration check"));
         bytes32 expected = keccak256(
             abi.encodePacked(
                 hex"1901",
@@ -150,22 +150,10 @@ contract ExecuteGovernance is Governance {
     }
 }
 
-/// @notice Read-only check of the configured Safe and council binding.
+/// @notice Read-only check of the configured Safe and its compatibility handler.
 contract CheckGovernance is Governance {
     function run() external view {
         require(_safeMode(), "Governance: expected Safe mode");
-        Safe account = _governanceSafe();
-        address verifier = vm.envAddress("SECURITY_COUNCIL_VERIFIER");
-        (bool success, bytes memory result) = verifier.staticcall(abi.encodeWithSignature("council()"));
-        require(
-            success && result.length == 32 && abi.decode(result, (address)) == address(account),
-            "Governance: council mismatch"
-        );
-        bytes32 rootId = keccak256("devnet council configuration check");
-        (success, result) = verifier.staticcall(abi.encodeWithSignature("attestationDigest(bytes32)", rootId));
-        require(success && result.length == 32, "Governance: council digest unavailable");
-        (success, result) = address(account)
-            .staticcall(abi.encodeWithSignature("getMessageHash(bytes)", abi.encode(abi.decode(result, (bytes32)))));
-        require(success && result.length == 32, "Governance: compatibility handler required");
+        _governanceSafe();
     }
 }

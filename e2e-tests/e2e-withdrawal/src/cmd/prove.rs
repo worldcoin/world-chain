@@ -1,9 +1,9 @@
 use crate::{
     args::ProveArgs,
     bindings::{
-        IDisputeGameFactory::IDisputeGameFactoryInstance, IMultiProofGame::IMultiProofGameInstance,
-        InitiatedWithdrawal, OptimismPortal::OptimismPortalInstance, OutputRootProof,
-        ProveWithdrawal,
+        AnchorStateRegistry::AnchorStateRegistryInstance, IDisputeGame::IDisputeGameInstance,
+        IDisputeGameFactory::IDisputeGameFactoryInstance, InitiatedWithdrawal,
+        OptimismPortal::OptimismPortalInstance, OutputRootProof, ProveWithdrawal,
     },
     clients, storage,
     types::{ProvenOutcome, StepError, StepOutcome, StepStage, WaitingOutcome, WaitingReason},
@@ -14,10 +14,10 @@ use alloy_network::ReceiptResponse;
 use alloy_primitives::{Address, B256, Bytes, U256, address, keccak256, ruint::FromUintError};
 use alloy_provider::Provider;
 use alloy_sol_types::SolValue;
-use eyre::eyre::{OptionExt, ensure, eyre};
+use eyre::eyre::{OptionExt, WrapErr, ensure, eyre};
 
-/// WIP-1006 game type.
-const MULTI_PROOF_GAME_TYPE: u32 = 1006;
+/// OP Stack permissioned fault dispute game.
+const PERMISSIONED_GAME_TYPE: u32 = 1;
 /// Address of the `L2ToL1MessagePasser` contract on L2.
 const L2_TO_L1_MESSAGE_PASSER: Address = address!("4200000000000000000000000000000000000016");
 
@@ -46,10 +46,11 @@ where
 {
     // read InitiatedWithdrawal data (local path or s3://bucket/key)
     let initiated_withdrawal: InitiatedWithdrawal = storage::read_json(&args.initiated).await?;
-    // wait for a covering WIP1006 game with l2SequenceNumber >= initiated_withdrawal.l2_block
-    let Some((game_index, game_addr, game_l2_block)) = check_multi_proof_game(
+    // wait for a covering permissioned dispute game with l2SequenceNumber >= initiated_withdrawal.l2_block
+    let Some((game_index, game_addr, game_l2_block)) = check_permissioned_game(
         l1_provider,
         args.dispute_game_factory,
+        args.optimism_portal,
         initiated_withdrawal.l2_block,
     )
     .await?
@@ -148,15 +149,37 @@ async fn proven_at_from_receipt<P: Provider>(
     Ok(block.header.timestamp())
 }
 
-async fn check_multi_proof_game<P>(
-    provider: P,
+async fn check_permissioned_game<P>(
+    provider: &P,
     factory_address: Address,
+    portal_address: Address,
     min_l2_block: u64,
 ) -> Result<Option<(u64, Address, u64)>, StepError>
 where
     P: Provider,
 {
-    let factory = IDisputeGameFactoryInstance::new(factory_address, &provider);
+    let portal = OptimismPortalInstance::new(portal_address, provider);
+    if portal
+        .disputeGameFactory()
+        .call()
+        .await
+        .wrap_err("reading Portal factory")?
+        != factory_address
+    {
+        return Err(StepError::InvalidState {
+            stage: StepStage::Prove,
+            message: "configured dispute game factory does not match the Portal",
+        });
+    }
+    let registry = AnchorStateRegistryInstance::new(
+        portal
+            .anchorStateRegistry()
+            .call()
+            .await
+            .wrap_err("reading Portal registry")?,
+        provider,
+    );
+    let factory = IDisputeGameFactoryInstance::new(factory_address, provider);
     // iterate over the last 100 games
     let game_count: u64 = factory
         .gameCount()
@@ -172,10 +195,10 @@ where
             .call()
             .await
             .map_err(|err| StepError::Generic(err.into()))?;
-        if entry.gameType != MULTI_PROOF_GAME_TYPE {
+        if entry.gameType != PERMISSIONED_GAME_TYPE {
             continue;
         }
-        let game = IMultiProofGameInstance::new(entry.proxy, &provider);
+        let game = IDisputeGameInstance::new(entry.proxy, provider);
         let l2_block: u64 = game
             .l2SequenceNumber()
             .call()
@@ -183,8 +206,30 @@ where
             .map_err(|err| StepError::Generic(err.into()))?
             .try_into()
             .map_err(|err: FromUintError<u64>| StepError::Generic(err.into()))?;
-        if l2_block >= min_l2_block {
-            return Ok(Some((index, entry.proxy, l2_block)));
+        // The Portal also checks eligibility at creation, retirement, and challenge outcome.
+        if l2_block < min_l2_block
+            || !registry
+                .isGameProper(entry.proxy)
+                .call()
+                .await
+                .wrap_err("checking game eligibility")?
+            || !registry
+                .isGameRespected(entry.proxy)
+                .call()
+                .await
+                .wrap_err("checking game type at creation")?
+        {
+            continue;
+        }
+        match game.status().call().await.wrap_err("reading game status")? {
+            0 | 2 => return Ok(Some((index, entry.proxy, l2_block))),
+            1 => continue, // Challenger won.
+            _ => {
+                return Err(StepError::InvalidState {
+                    stage: StepStage::Prove,
+                    message: "unrecognized dispute game status",
+                });
+            }
         }
     }
     Ok(None)
@@ -201,7 +246,7 @@ where
     let block = l2_provider
         .get_block_by_number(BlockNumberOrTag::Number(game_l2_block))
         .await?
-        .ok_or_eyre("WIP-1006 output block missing from L2")?;
+        .ok_or_eyre("withdrawal output block missing from L2")?;
     let storage_key = keccak256((withdrawal_hash, U256::ZERO).abi_encode_params());
     let account_proof = l2_provider
         .get_proof(L2_TO_L1_MESSAGE_PASSER, vec![storage_key])
@@ -225,4 +270,48 @@ where
         },
         storage_proof.proof.clone(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy_provider::{ProviderBuilder, mock::Asserter};
+
+    #[tokio::test]
+    async fn selects_only_a_covering_permissioned_game_accepted_by_the_portal() {
+        let rpc = Asserter::new();
+        let provider = ProviderBuilder::new().connect_mocked_client(rpc.clone());
+        let factory = Address::repeat_byte(1);
+        let portal = Address::repeat_byte(2);
+        let game = Address::repeat_byte(3);
+        let reply = |bytes| rpc.push_success(&Bytes::from(bytes));
+        reply(factory.abi_encode());
+        reply(Address::repeat_byte(4).abi_encode());
+        reply(U256::from(6).abi_encode());
+        reply((0u32, 1u64, game).abi_encode());
+        let permissioned = |height: u64| {
+            reply((PERMISSIONED_GAME_TYPE, 1u64, game).abi_encode());
+            reply(U256::from(height).abi_encode());
+        };
+        permissioned(99); // Does not cover the withdrawal.
+        permissioned(100);
+        reply(false.abi_encode()); // Improper.
+        permissioned(101);
+        reply(true.abi_encode());
+        reply(false.abi_encode()); // Unrespected at creation.
+        permissioned(102);
+        reply(true.abi_encode());
+        reply(true.abi_encode());
+        reply(U256::from(1).abi_encode()); // Challenger won.
+        permissioned(103);
+        reply(true.abi_encode());
+        reply(true.abi_encode());
+        reply(U256::ZERO.abi_encode()); // In progress.
+        assert_eq!(
+            check_permissioned_game(&provider, factory, portal, 100)
+                .await
+                .unwrap(),
+            Some((5, game, 103))
+        );
+    }
 }

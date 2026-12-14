@@ -417,44 +417,11 @@ impl WorldDevnet {
             .map(FullStackWorldDevnet::l2_op_node_rpc_url)
     }
 
-    /// Aborts the in-process defender and its TEE/SP1 workers, when the full stack is running.
-    ///
-    /// See [`FullStackWorldDevnet::stop_defender`].
-    pub fn stop_defender(&mut self) {
-        if let Some(full_stack) = self.full_stack.as_mut() {
-            full_stack.stop_defender();
-        }
-    }
-
-    /// Re-spawns the in-process defender and its TEE/SP1 workers after [`Self::stop_defender`].
-    ///
-    /// See [`FullStackWorldDevnet::start_defender`].
-    pub async fn start_defender(&mut self) -> Result<()> {
-        if let Some(full_stack) = self.full_stack.as_mut() {
-            full_stack.start_defender().await?;
-        }
-        Ok(())
-    }
-
     /// L1 OptimismPortal proxy address, when the preset started a full OP Stack.
     pub fn optimism_portal(&self) -> Option<&str> {
         self.full_stack
             .as_ref()
             .map(FullStackWorldDevnet::optimism_portal)
-    }
-
-    /// L1 DisputeGameFactory proxy address, when the WIP-1006 proof system is enabled.
-    pub fn dispute_game_factory(&self) -> Option<&str> {
-        self.full_stack
-            .as_ref()
-            .and_then(FullStackWorldDevnet::dispute_game_factory)
-    }
-
-    /// L1 AnchorStateRegistry proxy address, when the WIP-1006 proof system is enabled.
-    pub fn anchor_state_registry(&self) -> Option<&str> {
-        self.full_stack
-            .as_ref()
-            .and_then(FullStackWorldDevnet::anchor_state_registry)
     }
 
     /// Prometheus UI URL, when observability is enabled.

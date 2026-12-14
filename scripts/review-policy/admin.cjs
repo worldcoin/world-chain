@@ -170,7 +170,7 @@ async function main(args = process.argv.slice(2), api = { request, list }, log =
     '.github/review-policy.json', '.github/workflows/review-policy.yml', '.github/workflows/review-policy-events.yml',
     '.github/workflows/review-policy-tests.yml', 'scripts/review-policy/policy.cjs', 'scripts/review-policy/github.cjs',
     'scripts/review-policy/admin.cjs', 'scripts/review-policy/policy.test.cjs', 'scripts/review-policy/github.test.cjs', 'scripts/review-policy/admin.test.cjs',
-    '.github/actionlint.yaml', '.github/workflows/rust-ci.yml', '.github/workflows/foundry.yml', '.github/workflows/verify-measurements.yml',
+    '.github/actionlint.yaml', '.github/workflows/rust-ci.yml', '.github/workflows/foundry.yml',
   ]) {
     const remote = request('GET', `contents/${path}?ref=${main}`);
     if (Buffer.from(remote.content || '', 'base64').toString('utf8') !== fs.readFileSync(path, 'utf8')) {

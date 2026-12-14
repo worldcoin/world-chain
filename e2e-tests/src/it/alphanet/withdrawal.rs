@@ -1,10 +1,7 @@
-use crate::it::utils::{
-    devnet::wait_for_multi_proof_game_with_timeout,
-    withdrawals::{
-        AnchorStateRegistry::AnchorStateRegistryInstance, InitiatedWithdrawal,
-        OptimismPortal::OptimismPortalInstance, ProveWithdrawal, build_withdrawal_proof,
-        initiate_withdrawal,
-    },
+use crate::it::utils::withdrawals::{
+    AnchorStateRegistry::AnchorStateRegistryInstance, InitiatedWithdrawal,
+    OptimismPortal::OptimismPortalInstance, ProveWithdrawal, build_withdrawal_proof,
+    initiate_withdrawal, wait_for_covering_game,
 };
 use alloy_eips::BlockId;
 use alloy_network::{EthereumWallet, ReceiptResponse};
@@ -46,7 +43,7 @@ async fn prove_withdrawal() {
     let l1_private_key_str = std::env::var("L1_PRIVATE_KEY").unwrap();
     let l1_rpc_endpoint = std::env::var("L1_RPC_ENDPOINT").unwrap();
     let dispute_game_factory_str = std::env::var("DISPUTE_GAME_FACTORY").unwrap();
-    let dispute_game_facatory_addr = Address::from_str(&dispute_game_factory_str).unwrap();
+    let dispute_game_factory_addr = Address::from_str(&dispute_game_factory_str).unwrap();
     let l2_rpc_endpoint = std::env::var("L2_RPC_ENDPOINT").unwrap();
     let optimism_portal_str = std::env::var("OPTIMISM_PORTAL").unwrap();
     let optimism_portal_addr = Address::from_str(&optimism_portal_str).unwrap();
@@ -65,11 +62,11 @@ async fn prove_withdrawal() {
     // read InitiatedWithdrawl data from .json file
     let initiated_withdrawal: InitiatedWithdrawal =
         serde_json::from_slice(&std::fs::read("initiated_withdrawal.json").unwrap()).unwrap();
-    // wait for a covering WIP1006 game with l2SequenceNumber >= initiated_withdrawal.l2_block
+    // wait for a covering permissioned game with l2SequenceNumber >= initiated_withdrawal.l2_block
     let timeout = Duration::from_secs(10);
-    let (game_index, game_addr, game_l2_block) = wait_for_multi_proof_game_with_timeout(
+    let (game_index, game_addr, game_l2_block) = wait_for_covering_game(
         &l1_provider,
-        dispute_game_facatory_addr,
+        dispute_game_factory_addr,
         initiated_withdrawal.l2_block,
         timeout,
     )

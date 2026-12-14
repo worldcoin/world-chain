@@ -78,10 +78,8 @@ impl Default for OpContractDeploymentConfig {
 }
 
 /// World Chain contract deployment scope for the native devnet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldContractsDeploymentConfig {
-    /// Deploy WIP-1006 proof-system contracts on the local L1.
-    pub proof_system: bool,
     /// Deploy fee-vault contracts with mock price oracles.
     ///
     /// This is disabled for the native devnet. The fee vault contracts are not
@@ -95,30 +93,10 @@ pub struct WorldContractsDeploymentConfig {
     pub pbh_contracts: bool,
 }
 
-impl Default for WorldContractsDeploymentConfig {
-    fn default() -> Self {
-        Self {
-            proof_system: true,
-            fee_vaults: false,
-            pbh_contracts: false,
-        }
-    }
-}
-
 impl WorldContractsDeploymentConfig {
     /// Contracts intentionally covered by the native devnet deployment scope.
     pub fn planned_contracts(&self) -> Vec<&'static str> {
         let mut contracts = Vec::new();
-        if self.proof_system {
-            contracts.extend([
-                "MultiProofGame(WIP_1006)",
-                "ERC20StakingVault(WIP_1006)",
-                "MockBondToken(devnet)",
-                "MockRootIdVerifier(VALIDITY_PROOF)",
-                "MockRootIdVerifier(TEE_ATTESTATION)",
-                "MockRootIdVerifier(SECURITY_COUNCIL)",
-            ]);
-        }
         if self.fee_vaults {
             contracts.extend([
                 "MockChainLinkPriceFeed(WLD/USD)",
@@ -416,33 +394,6 @@ impl HaSequencerTopology {
             .with_note("posts L2 output roots / dispute-game proposals to L1"),
         );
 
-        if config.world_contracts.proof_system {
-            components.push(
-                DevnetComponent::new(
-                    "world-proof-system",
-                    DevnetComponentKind::WorldProofSystem,
-                    DevnetComponentStatus::Planned,
-                )
-                .with_note("deploys WIP-1006 proof-system contracts to the local L1"),
-            );
-            components.push(
-                DevnetComponent::new(
-                    "world-chain-proposer",
-                    DevnetComponentKind::WorldChainProposer,
-                    DevnetComponentStatus::Planned,
-                )
-                .with_note("native proposer posting OP output roots to the WIP-1006 proof system"),
-            );
-            components.push(
-                DevnetComponent::new(
-                    "world-chain-challenger",
-                    DevnetComponentKind::WorldChainChallenger,
-                    DevnetComponentStatus::Planned,
-                )
-                .with_note("native challenger disputing invalid WIP-1006 proof-system games"),
-            );
-        }
-
         let challenger_config = config.op_challenger.then(OpChallengerConfig::local);
         if config.op_challenger {
             components.push(
@@ -460,17 +411,9 @@ impl HaSequencerTopology {
             DevnetComponent::new(
                 "world-contracts-deployer",
                 DevnetComponentKind::WorldContractsDeployer,
-                if config.world_contracts.proof_system {
-                    DevnetComponentStatus::Planned
-                } else {
                     DevnetComponentStatus::Deferred
-                },
             )
-            .with_note(if config.world_contracts.proof_system {
-                "deploys the WIP-1006 proof-system suite with Foundry"
-            } else {
-                "not part of native devnet startup; FeeEscrow and FeeRecipient are intentionally not deployed"
-            })
+            .with_note("not part of native devnet startup; FeeEscrow and FeeRecipient are intentionally not deployed")
             .with_note("PBH contracts are deprecated and intentionally omitted"),
         );
 
@@ -551,14 +494,10 @@ mod tests {
         assert_eq!(count(DevnetComponentKind::Prometheus), 1);
         assert_eq!(count(DevnetComponentKind::Grafana), 1);
         assert_eq!(count(DevnetComponentKind::WorldContractsDeployer), 1);
-        assert_eq!(count(DevnetComponentKind::WorldProofSystem), 1);
-        assert_eq!(count(DevnetComponentKind::WorldChainProposer), 1);
-        assert_eq!(count(DevnetComponentKind::WorldChainChallenger), 1);
         assert!(topology.components.iter().any(|component| component.kind
             == DevnetComponentKind::WorldContractsDeployer
-            && component.status == DevnetComponentStatus::Planned));
+            && component.status == DevnetComponentStatus::Deferred));
         assert_eq!(topology.removed_services.len(), 3);
-        assert!(topology.config.world_contracts.proof_system);
         assert!(!topology.config.world_contracts.fee_vaults);
         assert!(!topology.config.world_contracts.pbh_contracts);
     }

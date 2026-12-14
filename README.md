@@ -16,7 +16,6 @@
 
 <p align="center">
   <a href="#crates">Crates</a> •
-  <a href="#proofs">Proofs</a> •
   <a href="#versioning">Versioning</a> •
   <a href="#development">Development</a> •
   <a href="#specs">Specs</a> •
@@ -45,20 +44,6 @@ World Chain is a blockchain designed for humans. It prioritizes scalability and 
 | [`world-chain-primitives`](./crates/primitives) | Project wide primitives |
 | [`world-chain-rpc`](./crates/rpc) | World Chain RPC API Extensions |
 | [`world-chain-validator`](./crates/validator) | World Chain Flashblocks Execution Engine |
-
-## Proofs
-
-| Crate                                                          | Description |
-|----------------------------------------------------------------|-------------|
-| [`world-chain-prover`](proofs/debug/prover)                    | Shared host-side prover library. |
-| [`world-chain-prover-sp1`](proofs/debug/bin/prover-sp1)        | SP1 zkVM prover CLI. |
-| [`world-chain-prover-nitro`](proofs/debug/bin/prover-nitro)    | AWS Nitro TEE host prover CLI. |
-| [`world-chain-proof-core`](./proofs/measured/core)                      | Shared primitives for SP1 and Nitro TEE fault-proof backends. |
-| [`world-chain-proof-nitro-enclave`](./proofs/measured/nitro-enclave)    | AWS Nitro TEE attestation prover for OP Succinct Lite fault proofs. |
-| [`world-chain-proof-protocol`](./proofs/protocol)                    | Proof primitives and shared types. |
-| [`world-chain-challenger`](proofs/services/challenger)         | Fault-proof challenger service. |
-| [`world-chain-proposer`](proofs/services/proposer)             | Output root proposer service. |
-| [`world-chain-prover-service`](proofs/services/prover-service) | Proof generation service. |
 
 ## Versioning
 

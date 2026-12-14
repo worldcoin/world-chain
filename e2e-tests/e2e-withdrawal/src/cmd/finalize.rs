@@ -1,7 +1,7 @@
 use crate::{
     args::FinalizeArgs,
     bindings::{
-        AnchorStateRegistry::AnchorStateRegistryInstance, IMultiProofGame::IMultiProofGameInstance,
+        AnchorStateRegistry::AnchorStateRegistryInstance, IDisputeGame::IDisputeGameInstance,
         OptimismPortal::OptimismPortalInstance, ProveWithdrawal,
     },
     clients, storage,
@@ -201,7 +201,7 @@ async fn check_game<P: Provider>(
         return Err(blocked(GameBlockedReason::NotRespected));
     }
 
-    let game = IMultiProofGameInstance::new(address, provider);
+    let game = IDisputeGameInstance::new(address, provider);
     match game
         .status()
         .block(block)
