@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>WIP-1006: Proof System Architecture - World Chain Specs</title>
+        <title>WIP-1006: Proof System Architecture (historical) - World Chain Specs</title>
 
 
         <!-- Custom HTML head -->
@@ -37,10 +37,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-18447205.js";
+            window.path_to_searchindex_js = "../searchindex-a00e0175.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-87388434.js"></script>
+        <script src="../toc-ec6d3059.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -176,7 +176,10 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h2 id="abstract"><a class="header" href="#abstract">Abstract</a></h2>
+                        <blockquote>
+<p><strong>Historical proposal.</strong> World Chain retired the implementation from the source distribution in v2.9.0-rc.3. See the <a href="https://github.com/worldcoin/world-chain/blob/edd0e69795073162276865689f408c22c794ddfb/docs/proof/release.md">archived implementation and release procedure</a> for existing games.</p>
+</blockquote>
+<h2 id="abstract"><a class="header" href="#abstract">Abstract</a></h2>
 <p>We outline an OP Stack dispute game in which a proposer posts an output root without embedding proof material in the factory identity. At least one configured proof lane must support the root during the initial one-day challenge window. If nobody challenges and a proof was submitted, the game may resolve in favor of the proposer; without a proof it resolves against the proposer. A challenge may be submitted whether or not the initial proof already exists and raises the requirement to two independent proof lanes by seven days from game creation. The stock <code>DisputeGameFactory</code>, <code>AnchorStateRegistry</code>, and <code>OptimismPortal2</code> remain responsible for game creation, claim validity, and withdrawals; a WIP-1006 <code>ERC20StakingVault</code> holds proposal and challenge bonds in a deployment-selected ERC-20 token. World Chain configures WLD as that bond token.</p>
 <h2 id="motivation"><a class="header" href="#motivation">Motivation</a></h2>
 <p>The vanilla OP Stack fault-proof system inherits a multi-day challenge window for every proposal and routes every dispute through a single interactive fault-proof lane. Base’s Azul proof system reduces that window when two heterogeneous proofs (TEE and ZK) agree, but still requires a proof on the common path and still rests final resolution on at most two lanes.</p>
@@ -437,10 +440,10 @@ Otherwise, if no valid challenge has been submitted by <code>challengeDeadline</
 <tr><td><code>IDisputeGameFactory</code></td><td>Stock OP factory; registers the WIP-1006 implementation, creates clones, indexes games by UUID and list index, and captures <code>l1Head</code>.</td><td><a href="https://docs.base.org/base-chain/specs/protocol/proofs/contracts#disputegamefactory"><code>DisputeGameFactory</code></a></td></tr>
 <tr><td><code>IDisputeGame</code> / <code>IMultiProofGame</code></td><td>Per-proposal game; exposes the Portal-facing lifecycle and World Chain proof-lane extensions.</td><td><a href="https://docs.base.org/base-chain/specs/protocol/proofs/contracts#aggregateverifier"><code>AggregateVerifier</code></a></td></tr>
 <tr><td><code>IAnchorStateRegistry</code></td><td>Stock OP registry; evaluates registration, respect, blacklist, retirement, finality, claim validity, and the current anchor.</td><td><a href="https://docs.base.org/base-chain/specs/protocol/proofs/contracts#anchorstateregistry"><code>AnchorStateRegistry</code></a></td></tr>
-<tr><td><code>IERC20StakingVault</code></td><td>Accepts participant deposits, locks WIP-1006 proposal and challenge bonds from available balances, settles finalized game payouts, and enforces delayed token withdrawal.</td><td><a href="../pkg/contracts/src/dispute/interfaces/IERC20StakingVault.sol"><code>IERC20StakingVault</code></a></td></tr>
-<tr><td><code>IWorldChainProofVerifier</code></td><td>Common interface for verifying lane proofs against a game-supplied verifier identity and game-derived public values.</td><td><a href="../pkg/contracts/src/dispute/interfaces/IWorldChainProofVerifier.sol"><code>IWorldChainProofVerifier</code></a></td></tr>
-<tr><td><code>NitroEnclaveKeyRegistry</code></td><td>Maintains TEE signer identities admitted through Nitro attestation.</td><td><a href="../pkg/contracts/src/dispute/nitro/NitroEnclaveKeyRegistry.sol"><code>NitroEnclaveKeyRegistry</code></a></td></tr>
-<tr><td><code>SecurityCouncilVerifier</code></td><td>Verifies the council Safe’s ERC-1271 attestation over <code>rootId</code>.</td><td><a href="../pkg/contracts/src/dispute/council/SecurityCouncilVerifier.sol"><code>SecurityCouncilVerifier</code></a></td></tr>
+<tr><td><code>IERC20StakingVault</code></td><td>Accepts participant deposits, locks WIP-1006 proposal and challenge bonds from available balances, settles finalized game payouts, and enforces delayed token withdrawal.</td><td><a href="https://github.com/worldcoin/world-chain/blob/edd0e69795073162276865689f408c22c794ddfb/pkg/contracts/src/dispute/interfaces/IERC20StakingVault.sol"><code>IERC20StakingVault</code></a></td></tr>
+<tr><td><code>IWorldChainProofVerifier</code></td><td>Common interface for verifying lane proofs against a game-supplied verifier identity and game-derived public values.</td><td><a href="https://github.com/worldcoin/world-chain/blob/edd0e69795073162276865689f408c22c794ddfb/pkg/contracts/src/dispute/interfaces/IWorldChainProofVerifier.sol"><code>IWorldChainProofVerifier</code></a></td></tr>
+<tr><td><code>NitroEnclaveKeyRegistry</code></td><td>Maintains TEE signer identities admitted through Nitro attestation.</td><td><a href="https://github.com/worldcoin/world-chain/blob/edd0e69795073162276865689f408c22c794ddfb/pkg/contracts/src/dispute/nitro/NitroEnclaveKeyRegistry.sol"><code>NitroEnclaveKeyRegistry</code></a></td></tr>
+<tr><td><code>SecurityCouncilVerifier</code></td><td>Verifies the council Safe’s ERC-1271 attestation over <code>rootId</code>.</td><td><a href="https://github.com/worldcoin/world-chain/blob/edd0e69795073162276865689f408c22c794ddfb/pkg/contracts/src/dispute/council/SecurityCouncilVerifier.sol"><code>SecurityCouncilVerifier</code></a></td></tr>
 </tbody>
 </table>
 </div>
