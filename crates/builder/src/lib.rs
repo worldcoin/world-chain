@@ -59,7 +59,6 @@
 //!     pool,
 //!     client,
 //!     config,
-//!     best_transactions: (),
 //!     ctx_builder,
 //! };
 //! ```

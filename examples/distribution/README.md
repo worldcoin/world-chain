@@ -3,7 +3,7 @@
 These examples define the standard follower configuration for the World Chain,
 OP and combined distributions. Select image digests from the release manifest.
 Verify the selected artifacts and deployment before serving traffic. Review the
-[upgrade and rollback guide](../../docs/upgrading-v2.9.0.md) before reusing data
+[upgrade and rollback guide](../../docs/upgrading-v2.12.0.md) before reusing data
 or pairing the execution client with an operator-managed op-node.
 
 Run the commands from `examples/distribution/`. The examples ZIP retains the

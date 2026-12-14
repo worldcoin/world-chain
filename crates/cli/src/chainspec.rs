@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use reth_cli::chainspec::{ChainSpecParser, parse_genesis};
 use reth_optimism_chainspec::SUPPORTED_CHAINS;
-use world_chain_chainspec::WorldChainSpec;
+use world_chain_chainspec::{WorldChainSpec, WorldChainSpecExt};
 
 /// World Chain chain specification parser.
 #[derive(Debug, Clone, Default)]
@@ -27,7 +27,9 @@ pub fn chain_value_parser(s: &str) -> eyre::Result<Arc<WorldChainSpec>> {
     if let Some(world_chain_spec) = WorldChainSpec::parse_chain(s) {
         Ok(world_chain_spec)
     } else {
-        Ok(Arc::new(parse_genesis(s)?.into()))
+        Ok(Arc::new(WorldChainSpec::from_world_genesis(parse_genesis(
+            s,
+        )?)))
     }
 }
 

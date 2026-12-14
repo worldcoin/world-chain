@@ -10,7 +10,6 @@ use reth_basic_payload_builder::{
 };
 use reth_optimism_node::OpBuiltPayload;
 use reth_optimism_payload_builder::OpPayloadAttrs;
-use reth_optimism_primitives::OpPrimitives;
 use reth_payload_builder::{BuildNewPayload, PayloadId, PayloadJobGenerator};
 use reth_payload_primitives::{PayloadAttributes, PayloadBuilderError};
 use reth_primitives_traits::NodePrimitives;
@@ -154,7 +153,7 @@ where
         + Clone
         + Unpin
         + 'static,
-    Builder: PayloadBuilder<BuiltPayload = OpBuiltPayload<OpPrimitives>, Attributes = OpPayloadAttrs>
+    Builder: PayloadBuilder<BuiltPayload = OpBuiltPayload, Attributes = OpPayloadAttrs>
         + FlashblockPayloadBuilder
         + Unpin
         + Clone

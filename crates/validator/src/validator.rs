@@ -20,7 +20,7 @@ use reth_optimism_evm::OpRethReceiptBuilder;
 use reth_optimism_node::OpBuiltPayload;
 use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
 use reth_provider::StateProviderFactory;
-use reth_trie_common::ComputedTrieData;
+use reth_trie_common::SortedTrieData;
 use tracing::{error, trace_span};
 use world_chain_chainspec::WorldChainSpec;
 
@@ -52,7 +52,7 @@ pub fn into_executed_payload(
             },
         )
     };
-    let trie_data = ComputedTrieData::new(Arc::new(hashed_state), Arc::new(trie_updates));
+    let trie_data = SortedTrieData::new(Arc::new(hashed_state), Arc::new(trie_updates));
     ExecutedBlock::new(payload.recovered_block, payload.execution_output, trie_data)
 }
 
@@ -89,7 +89,7 @@ impl<Evm: ConfigureEvm + Clone, T: FlashblockTypes<Evm>> FlashblocksBlockValidat
         diff: ExecutionPayloadFlashblockDeltaV1,
         parent: &SealedHeader<Header>,
         payload_id: PayloadId,
-        state: Option<&OpBuiltPayload<OpPrimitives>>,
+        state: Option<&OpBuiltPayload>,
     ) -> Result<OpBuiltPayload, BalExecutorError> {
         let has_bal = diff.access_list_data.is_some();
         let diff_clone = diff.clone();

@@ -23,7 +23,6 @@ use reth_node_builder::{
     components::{ComponentsBuilder, PayloadServiceBuilder},
     rpc::{BasicEngineValidatorBuilder, RpcAddOns},
 };
-use reth_node_core::primitives::Hardforks;
 use reth_optimism_node::{
     OpConsensusBuilder, OpEngineTypes, OpEngineValidatorBuilder, OpNetworkBuilder, args::RollupArgs,
 };
@@ -205,7 +204,7 @@ fn apply_flashblock_sentry_policy(
 
 impl<Node, Pool> NetworkBuilder<Node, Pool> for WorldChainNetworkBuilder
 where
-    Node: FullNodeTypes<Types: NodeTypes<ChainSpec: Hardforks>>,
+    Node: FullNodeTypes<Types: NodeTypes<ChainSpec = WorldChainSpec>>,
     Pool: TransactionPool<Transaction: PoolTransaction<Consensus = TxTy<Node::Types>>>
         + Unpin
         + 'static,
@@ -225,7 +224,32 @@ where
             max_sentry_connections,
         } = self;
 
-        let mut network_config = op_network_builder.network_config(ctx)?;
+        // Keep World Chain discovery independent of OpChainSpec's OP and Base bootnodes.
+        let args = &ctx.config().network;
+        let mut builder = ctx.network_config_builder()?;
+        if args.bootnodes.is_none() && ctx.reth_config().bootnodes.is_empty() {
+            builder = builder.boot_nodes(
+                ctx.chain_spec()
+                    .inner
+                    .bootnodes()
+                    .unwrap_or_else(reth_network_peers::mainnet_nodes),
+            );
+        }
+        if op_network_builder.disable_discovery_v4 || args.discovery.disable_discovery {
+            builder = builder.disable_discv4_discovery();
+        }
+        if !args.discovery.disable_discovery {
+            let bootnodes = args
+                .resolved_bootnodes()
+                .or_else(|| ctx.chain_spec().inner.bootnodes())
+                .unwrap_or_default();
+            builder = builder.discovery_v5(
+                args.discovery
+                    .discovery_v5_builder((args.addr, args.port).into(), bootnodes),
+            );
+        }
+        let mut network_config = ctx.build_network_config(builder);
+        network_config.tx_gossip_disabled = op_network_builder.disable_txpool_gossip;
         add_flashblock_sentry_bootnodes(&mut network_config.boot_nodes, &flashblock_sentries);
         let local_peer_id = network_config.hello_message.id;
         network_config
@@ -509,8 +533,9 @@ where
                     flashblocks_components_ctx.flashblocks_state.clone()
                 }),
         };
-        let op_eth_api_builder =
-            OpEthApiBuilder::default().with_sequencer(self.config.args.rollup.sequencer.clone());
+        let op_eth_api_builder = OpEthApiBuilder::default()
+            .with_sequencer(self.config.args.rollup.sequencer.clone())
+            .with_block_time(self.config.args.rollup.block_time);
 
         let maybe_pending_block =
             self.components_context

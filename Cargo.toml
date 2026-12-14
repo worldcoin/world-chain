@@ -1,5 +1,5 @@
 [workspace.package]
-version = "2.9.0"
+version = "2.12.0"
 edition = "2024"
 rust-version = "1.99.0"
 license = "MIT"
@@ -75,87 +75,87 @@ world-chain-devnet = { path = "crates/devnet", default-features = false }
 world-chain-test-utils = { path = "crates/test-utils", default-features = false }
 
 # reth crates.io
-reth-codecs = { version = "0.8.1", default-features = false }
-reth-primitives-traits = { version = "0.8.1", default-features = false }
+reth-codecs = { version = "0.8.2", default-features = false }
+reth-primitives-traits = { version = "0.8.2", default-features = false }
 
 # reth github
-reth-trie-parallel = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-execution-cache = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-cli-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-cli = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-cli-commands = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-cli-runner = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-engine-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-evm = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-db = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-db-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-provider = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-basic-payload-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-transaction-pool = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-rpc-server-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-rpc = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-rpc-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-rpc-eth-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-rpc-eth-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-prune-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-trie = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-chain-state = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-ethereum = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false, features = [
+reth-trie-parallel = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-execution-cache = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-cli-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-cli = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-cli-commands = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-cli-runner = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-engine-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-evm = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-db = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-db-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-provider = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-basic-payload-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-transaction-pool = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-rpc-server-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-rpc = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-rpc-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-rpc-eth-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-rpc-eth-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-prune-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-trie = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-chain-state = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-ethereum = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false, features = [
     "network",
 ] }
-reth-eth-wire = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-eth-wire-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-stages-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-trie-db = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-node-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-node-metrics = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-engine-local = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-engine-tree = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-node-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-payload-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-payload-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-payload-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-payload-validator = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-revm = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-tasks = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-trie-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-chainspec = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-rpc-engine-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-network = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-network-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-network-peers = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-e2e-test-utils = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-consensus = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-node-core = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-tracing = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-rpc-layer = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-node-ethereum = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-storage-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
-reth-storage-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false }
+reth-eth-wire = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-eth-wire-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-stages-types = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-trie-db = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-node-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-node-metrics = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-engine-local = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-engine-tree = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-node-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-payload-builder = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-payload-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-payload-util = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-payload-validator = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-revm = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-tasks = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-trie-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-chainspec = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-rpc-engine-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-network = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-network-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-network-peers = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-e2e-test-utils = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-consensus = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-node-core = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-tracing = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-rpc-layer = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-node-ethereum = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-storage-api = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-storage-errors = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
 
-# op-reth v2.9.0
-reth-optimism-evm = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-node = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-cli = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-rpc = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-consensus = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-chainspec = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-payload-builder = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-forks = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-primitives = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-storage = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-exex = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-flashblocks = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-reth-optimism-trie = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
+# op-reth v2.12.0
+reth-optimism-evm = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-node = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-cli = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-rpc = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-consensus = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-chainspec = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-payload-builder = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-forks = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-primitives = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-storage = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-exex = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-flashblocks = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+reth-optimism-trie = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
 
 # alloy op
-op-alloy-consensus = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-op-alloy-rpc-types = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-op-alloy-rpc-types-engine = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-op-alloy-network = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-alloy-op-hardforks = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
-op-alloy-provider = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
+op-alloy-consensus = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+op-alloy-rpc-types = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+op-alloy-rpc-types-engine = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+op-alloy-network = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+alloy-op-hardforks = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
+op-alloy-provider = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
 
 # alloy
 alloy = { version = "2.5.0" }
@@ -231,10 +231,10 @@ revm-state = { version = "43.0.0", default-features = false }
 revm-primitives = { version = "43.0.0", default-features = false }
 revm-interpreter = { version = "43.0.1", default-features = false }
 revm-database-interface = { version = "43.0.0", default-features = false }
-op-revm = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
+op-revm = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
 revm-inspectors = "0.44.0"
 
-alloy-op-evm = { git = "https://github.com/ethereum-optimism/optimism", rev = "f84988888034b4692715e528a1d9fc69de511eab", default-features = false }
+alloy-op-evm = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6", default-features = false }
 alloy-evm = { version = "0.39.0", default-features = false }
 
 # rpc
@@ -315,3 +315,110 @@ testcontainers = "0.27"
 tracing-test = { version = "0.2", features = ["no-env-filter"] }
 lazy_static = "1.4"
 proptest = "1.9.0"
+
+[patch."https://github.com/ethereum-optimism/reth"]
+reth-basic-payload-builder = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-chain-state = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-chainspec = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-cli = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-cli-commands = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-cli-runner = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-cli-util = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-config = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-consensus = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-consensus-common = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-consensus-debug-client = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-db = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-db-api = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-db-common = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-db-models = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-discv4 = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-discv5 = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-dns-discovery = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-downloaders = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-e2e-test-utils = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-ecies = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-engine-local = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-engine-primitives = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-engine-tree = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-engine-util = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-era = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-era-downloader = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-era-utils = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-errors = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-eth-wire = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-eth-wire-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-ethereum = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-ethereum-consensus = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-ethereum-engine-primitives = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-ethereum-forks = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-ethereum-payload-builder = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-ethereum-primitives = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-etl = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-evm = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-evm-ethereum = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-execution-cache = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-execution-errors = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-execution-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-exex = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-exex-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-fs-util = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-invalid-block-hooks = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-ipc = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-libmdbx = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-mdbx-sys = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-metrics = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-net-banlist = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-net-nat = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-network = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-network-api = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-network-p2p = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-network-peers = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-network-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-nippy-jar = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-node-api = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-node-builder = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-node-core = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-node-ethereum = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-node-ethstats = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-node-events = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-node-metrics = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-node-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-payload-builder = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-payload-builder-primitives = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-payload-primitives = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-payload-util = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-payload-validator = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-provider = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-prune = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-prune-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-revm = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-rpc = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-rpc-api = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-rpc-builder = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-rpc-convert = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-rpc-engine-api = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-rpc-eth-api = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-rpc-eth-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-rpc-layer = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-rpc-server-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-snap-sync = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-stages = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-stages-api = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-stages-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-static-file = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-static-file-types = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-storage-api = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-storage-errors = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-storage-overlay = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-tasks = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-testing-utils = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-tokio-util = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-tracing = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-tracing-otlp = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-transaction-pool = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-trie = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-trie-common = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-trie-db = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-trie-parallel = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
+reth-trie-sparse = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }

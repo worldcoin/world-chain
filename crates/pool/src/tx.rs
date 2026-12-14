@@ -50,10 +50,7 @@ impl WorldChainPoolTransaction for WorldChainPooledTransaction {
     }
 }
 
-impl<Cons, Pooled> WorldChainPoolTransaction for OpPooledTransaction<Cons, Pooled>
-where
-    Self: EthPoolTransaction + MaybeInteropTransaction + OpPooledTx,
-{
+impl WorldChainPoolTransaction for OpPooledTransaction {
     fn conditional_options(&self) -> Option<&TransactionConditional> {
         self.conditional()
     }

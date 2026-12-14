@@ -1,23 +1,14 @@
 use std::{boxed::Box, sync::Arc, vec, vec::Vec};
 
-use alloy_chains::{Chain, NamedChain};
-use alloy_consensus::{BlockHeader, Header};
-use alloy_eips::eip7840::BlobParams;
+use alloy_chains::NamedChain;
 use alloy_genesis::Genesis;
 use alloy_hardforks::Hardfork;
-use alloy_primitives::{B256, U256};
-use derive_more::{Deref, Into};
+use alloy_primitives::U256;
 use reth_chainspec::{
-    BaseFeeParams, BaseFeeParamsKind, ChainHardforks, ChainSpec, DepositContract, DisplayHardforks,
-    EthChainSpec, EthereumHardfork, EthereumHardforks, ForkCondition, ForkFilter, ForkId,
-    Hardforks, Head,
+    BaseFeeParams, BaseFeeParamsKind, ChainHardforks, ChainSpec, EthChainSpec, EthereumHardfork,
+    ForkCondition, Hardforks,
 };
-use reth_network_peers::NodeRecord;
-use reth_optimism_chainspec::{
-    OpChainSpec, compute_jovian_base_fee, decode_holocene_base_fee, generated_chain_value_parser,
-    make_op_genesis_header,
-};
-use reth_optimism_forks::{OpHardfork, OpHardforks};
+use reth_optimism_chainspec::{generated_chain_value_parser, make_op_genesis_header};
 use reth_primitives_traits::SealedHeader;
 
 use crate::{WorldChainHardfork, WorldChainHardforks};
@@ -34,51 +25,52 @@ pub const KARST_UPGRADE_TIMESTAMP_SEPOLIA: u64 = 1_788_868_800;
 /// World Chain Karst activation timestamp on mainnet.
 pub const KARST_UPGRADE_TIMESTAMP_MAINNET: u64 = 1_789_992_000;
 
-/// World Chain spec type.
-///
-/// This wraps reth's generic [`ChainSpec`] the same way the OP stack spec does, while using World
-/// Chain hardfork names as the canonical post-Karst schedule.
-#[derive(Debug, Clone, Deref, Into, PartialEq, Eq)]
-pub struct WorldChainSpec {
-    /// Inner reth chain spec.
-    pub inner: ChainSpec,
+/// The OP execution types require a concrete spec. Construct it with World Chain's fork schedule.
+pub use reth_optimism_chainspec::OpChainSpec as WorldChainSpec;
+
+/// Builds World Chain schedules without importing OP-only activations.
+pub trait WorldChainSpecExt: Sized {
+    /// Converts genesis, including World Chain-specific timestamps.
+    fn from_world_genesis(genesis: Genesis) -> Self;
+    /// Normalizes built-in fork names and applies network defaults.
+    fn from_world_spec(inner: ChainSpec) -> Self;
+    /// Parses a built-in chain.
+    fn parse_chain(s: &str) -> Option<Arc<Self>>;
+    /// World Chain mainnet.
+    fn mainnet() -> Arc<Self>;
+    /// World Chain Sepolia.
+    fn sepolia() -> Arc<Self>;
+    /// Local development chain.
+    fn dev() -> Arc<Self>;
+    /// Adds or replaces a fork and recomputes the genesis header.
+    fn set_fork<H: Hardfork>(&mut self, fork: H, condition: ForkCondition);
 }
 
-impl WorldChainSpec {
-    /// Wraps the given reth chain spec.
-    #[inline]
-    pub const fn new(inner: ChainSpec) -> Self {
-        Self { inner }
-    }
-
-    /// Converts the given [`Genesis`] into a [`WorldChainSpec`].
-    pub fn from_genesis(genesis: Genesis) -> Self {
-        genesis.into()
-    }
-
+impl WorldChainSpecExt for WorldChainSpec {
     /// Parses a built-in OP stack chain spec and wraps it as a World Chain spec.
-    pub fn parse_chain(s: &str) -> Option<Arc<Self>> {
-        generated_chain_value_parser(s).map(|spec| Arc::new(Self::from((*spec).clone())))
+    fn parse_chain(s: &str) -> Option<Arc<Self>> {
+        generated_chain_value_parser(s)
+            .map(|spec| Arc::new(Self::from_world_spec(spec.inner.clone())))
     }
 
     /// Returns the built-in World Chain mainnet spec.
-    pub fn mainnet() -> Arc<Self> {
+    fn mainnet() -> Arc<Self> {
         Self::parse_chain("worldchain").expect("worldchain is a supported OP stack chain")
     }
 
     /// Returns the built-in World Chain Sepolia spec.
-    pub fn sepolia() -> Arc<Self> {
+    fn sepolia() -> Arc<Self> {
         Self::parse_chain("worldchain-sepolia")
             .expect("worldchain-sepolia is a supported OP stack chain")
     }
 
     /// Returns the built-in OP dev spec wrapped as a World Chain spec.
-    pub fn dev() -> Arc<Self> {
+    fn dev() -> Arc<Self> {
         Self::parse_chain("dev").expect("dev is a supported OP stack chain")
     }
 
     /// Adds or replaces a hardfork activation and recomputes the genesis header.
-    pub fn set_fork<H: Hardfork>(&mut self, fork: H, condition: ForkCondition) {
+    fn set_fork<H: Hardfork>(&mut self, fork: H, condition: ForkCondition) {
         let Some(fork) = convert_op_hardfork(&fork) else {
             return;
         };
@@ -100,195 +92,17 @@ impl WorldChainSpec {
         ));
     }
 
-    /// Applies World Chain defaults that are not yet represented in the upstream OP stack chain
-    /// specs. Only fills in forks that have no explicit activation; operator-supplied timestamps
-    /// (e.g. `jovianTime` and `karstTime` in genesis) are preserved.
-    pub fn apply_world_chain_defaults(&mut self) {
-        match self.chain().named() {
-            Some(NamedChain::World) => {
-                self.set_missing_world_fork(
-                    WorldChainHardfork::Jovian,
-                    JOVIAN_UPGRADE_TIMESTAMP_MAINNET,
-                );
-                self.set_missing_karst_forks(KARST_UPGRADE_TIMESTAMP_MAINNET);
-            }
-            Some(NamedChain::WorldSepolia) => {
-                self.set_missing_world_fork(
-                    WorldChainHardfork::Jovian,
-                    JOVIAN_UPGRADE_TIMESTAMP_SEPOLIA,
-                );
-                self.set_missing_karst_forks(KARST_UPGRADE_TIMESTAMP_SEPOLIA);
-            }
-            _ => {}
-        }
-    }
-
-    fn set_missing_world_fork(&mut self, fork: WorldChainHardfork, timestamp: u64) {
-        if matches!(self.inner.fork(fork), ForkCondition::Never) {
-            self.set_fork(fork, ForkCondition::Timestamp(timestamp));
-        }
-    }
-
-    fn set_missing_karst_forks(&mut self, default_timestamp: u64) {
-        self.set_missing_world_fork(WorldChainHardfork::Karst, default_timestamp);
-
-        if matches!(
-            self.inner.fork(EthereumHardfork::Osaka),
-            ForkCondition::Never
-        ) && let Some(timestamp) = self.inner.fork(WorldChainHardfork::Karst).as_timestamp()
-        {
-            self.set_fork(EthereumHardfork::Osaka, ForkCondition::Timestamp(timestamp));
-        }
-    }
-}
-
-impl EthChainSpec for WorldChainSpec {
-    type Header = Header;
-
-    fn chain(&self) -> Chain {
-        self.inner.chain()
-    }
-
-    fn base_fee_params_at_timestamp(&self, timestamp: u64) -> BaseFeeParams {
-        self.inner.base_fee_params_at_timestamp(timestamp)
-    }
-
-    fn blob_params_at_timestamp(&self, timestamp: u64) -> Option<BlobParams> {
-        self.inner.blob_params_at_timestamp(timestamp)
-    }
-
-    fn deposit_contract(&self) -> Option<&DepositContract> {
-        self.inner.deposit_contract()
-    }
-
-    fn genesis_hash(&self) -> B256 {
-        self.inner.genesis_hash()
-    }
-
-    fn prune_delete_limit(&self) -> usize {
-        self.inner.prune_delete_limit()
-    }
-
-    fn display_hardforks(&self) -> Box<dyn core::fmt::Display> {
-        let world_forks = self.inner.hardforks.forks_iter().filter(|(fork, _)| {
-            !EthereumHardfork::VARIANTS
-                .iter()
-                .any(|h| h.name() == (*fork).name())
-        });
-
-        Box::new(DisplayHardforks::new(world_forks))
-    }
-
-    fn genesis_header(&self) -> &Self::Header {
-        self.inner.genesis_header()
-    }
-
-    fn genesis(&self) -> &Genesis {
-        self.inner.genesis()
-    }
-
-    fn bootnodes(&self) -> Option<Vec<NodeRecord>> {
-        self.inner.bootnodes()
-    }
-
-    fn is_optimism(&self) -> bool {
-        true
-    }
-
-    fn final_paris_total_difficulty(&self) -> Option<U256> {
-        self.inner.final_paris_total_difficulty()
-    }
-
-    fn next_block_base_fee(&self, parent: &Header, target_timestamp: u64) -> Option<u64> {
-        if WorldChainHardforks::is_jovian_active_at_timestamp(self, parent.timestamp()) {
-            compute_jovian_base_fee(parent).ok()
-        } else if WorldChainHardforks::is_holocene_active_at_timestamp(self, parent.timestamp()) {
-            decode_holocene_base_fee(parent).ok()
-        } else {
-            self.inner.next_block_base_fee(parent, target_timestamp)
-        }
-    }
-}
-
-impl Hardforks for WorldChainSpec {
-    fn fork<H: Hardfork>(&self, fork: H) -> ForkCondition {
-        self.inner.fork(fork)
-    }
-
-    fn forks_iter(&self) -> impl Iterator<Item = (&dyn Hardfork, ForkCondition)> {
-        self.inner.forks_iter()
-    }
-
-    fn fork_id(&self, head: &Head) -> ForkId {
-        self.inner.fork_id(head)
-    }
-
-    fn latest_fork_id(&self) -> ForkId {
-        self.inner.latest_fork_id()
-    }
-
-    fn fork_filter(&self, head: Head) -> ForkFilter {
-        self.inner.fork_filter(head)
-    }
-}
-
-impl EthereumHardforks for WorldChainSpec {
-    fn ethereum_fork_activation(&self, fork: EthereumHardfork) -> ForkCondition {
-        self.fork(fork)
-    }
-}
-
-impl WorldChainHardforks for WorldChainSpec {
-    fn world_chain_fork_activation(&self, fork: WorldChainHardfork) -> ForkCondition {
-        self.fork(fork)
-    }
-}
-
-impl OpHardforks for WorldChainSpec {
-    fn op_fork_activation(&self, fork: OpHardfork) -> ForkCondition {
-        match fork {
-            OpHardfork::Bedrock => self.fork(WorldChainHardfork::Bedrock),
-            OpHardfork::Regolith => self.fork(WorldChainHardfork::Regolith),
-            OpHardfork::Canyon => self.fork(WorldChainHardfork::Canyon),
-            OpHardfork::Ecotone => self.fork(WorldChainHardfork::Ecotone),
-            OpHardfork::Fjord => self.fork(WorldChainHardfork::Fjord),
-            OpHardfork::Granite => self.fork(WorldChainHardfork::Granite),
-            OpHardfork::Holocene => self.fork(WorldChainHardfork::Holocene),
-            OpHardfork::Isthmus => self.fork(WorldChainHardfork::Isthmus),
-            OpHardfork::Jovian => self.fork(WorldChainHardfork::Jovian),
-            OpHardfork::Karst => self.fork(WorldChainHardfork::Karst),
-            _ => ForkCondition::Never,
-        }
-    }
-}
-
-impl From<OpChainSpec> for WorldChainSpec {
-    fn from(value: OpChainSpec) -> Self {
-        let mut inner = value.inner;
+    fn from_world_spec(mut inner: ChainSpec) -> Self {
         inner.hardforks = convert_op_hardforks(&inner.hardforks);
         inner.genesis_header =
             SealedHeader::seal_slow(make_op_genesis_header(&inner.genesis, &inner.hardforks));
 
         let mut spec = Self { inner };
-        spec.apply_world_chain_defaults();
+        apply_world_chain_defaults(&mut spec);
         spec
     }
-}
 
-impl From<ChainSpec> for WorldChainSpec {
-    fn from(mut inner: ChainSpec) -> Self {
-        inner.hardforks = convert_op_hardforks(&inner.hardforks);
-        inner.genesis_header =
-            SealedHeader::seal_slow(make_op_genesis_header(&inner.genesis, &inner.hardforks));
-
-        let mut spec = Self { inner };
-        spec.apply_world_chain_defaults();
-        spec
-    }
-}
-
-impl From<Genesis> for WorldChainSpec {
-    fn from(genesis: Genesis) -> Self {
+    fn from_world_genesis(genesis: Genesis) -> Self {
         let genesis_info = WorldGenesisInfo::extract_from(&genesis);
         let op_genesis_info = genesis_info
             .optimism_chain_info
@@ -437,8 +251,42 @@ impl From<Genesis> for WorldChainSpec {
                 ..Default::default()
             },
         };
-        spec.apply_world_chain_defaults();
+        apply_world_chain_defaults(&mut spec);
         spec
+    }
+}
+
+impl WorldChainHardforks for WorldChainSpec {
+    fn world_chain_fork_activation(&self, fork: WorldChainHardfork) -> ForkCondition {
+        self.fork(fork)
+    }
+}
+
+/// Keep timestamps supplied in genesis, filling only missing World Chain activations.
+fn apply_world_chain_defaults(spec: &mut WorldChainSpec) {
+    let (jovian, karst) = match spec.chain().named() {
+        Some(NamedChain::World) => (
+            JOVIAN_UPGRADE_TIMESTAMP_MAINNET,
+            KARST_UPGRADE_TIMESTAMP_MAINNET,
+        ),
+        Some(NamedChain::WorldSepolia) => (
+            JOVIAN_UPGRADE_TIMESTAMP_SEPOLIA,
+            KARST_UPGRADE_TIMESTAMP_SEPOLIA,
+        ),
+        _ => return,
+    };
+    for (fork, timestamp) in [
+        (WorldChainHardfork::Jovian, jovian),
+        (WorldChainHardfork::Karst, karst),
+    ] {
+        if spec.fork(fork) == ForkCondition::Never {
+            spec.set_fork(fork, ForkCondition::Timestamp(timestamp));
+        }
+    }
+    if spec.fork(EthereumHardfork::Osaka) == ForkCondition::Never
+        && let Some(timestamp) = spec.fork(WorldChainHardfork::Karst).as_timestamp()
+    {
+        spec.set_fork(EthereumHardfork::Osaka, ForkCondition::Timestamp(timestamp));
     }
 }
 
@@ -538,7 +386,7 @@ pub(crate) fn convert_op_hardfork(fork: &dyn Hardfork) -> Option<Box<dyn Hardfor
         "Isthmus" => Some(WorldChainHardfork::Isthmus.boxed()),
         "Jovian" => Some(WorldChainHardfork::Jovian.boxed()),
         "Karst" => Some(WorldChainHardfork::Karst.boxed()),
-        "Interop" => None,
+        "Interop" | "Lagoon" => None,
         other if other.eq_ignore_ascii_case("tropo") => Some(WorldChainHardfork::Tropo.boxed()),
         other if other.eq_ignore_ascii_case("strato") => Some(WorldChainHardfork::Strato.boxed()),
         _ => EthereumHardfork::VARIANTS
@@ -615,12 +463,22 @@ fn fork_activation_order(condition: &ForkCondition) -> (u8, u64) {
 #[cfg(test)]
 mod tests {
     use alloy_genesis::Genesis;
-    use reth_chainspec::Hardforks;
-    use reth_optimism_forks::OpHardforks;
+    use reth_chainspec::{Hardforks, Head};
+    use reth_optimism_forks::{OpHardfork, OpHardforks};
 
     use crate::WorldChainSpecBuilder;
 
     use super::*;
+
+    #[test]
+    fn world_networks_do_not_inherit_upstream_lagoon_activation() {
+        for spec in [WorldChainSpec::mainnet(), WorldChainSpec::sepolia()] {
+            assert_eq!(
+                spec.op_fork_activation(OpHardfork::Lagoon),
+                ForkCondition::Never
+            );
+        }
+    }
 
     #[test]
     fn world_mainnet_defaults_to_jovian_and_karst() {
@@ -658,7 +516,7 @@ mod tests {
 
     #[test]
     fn post_jovian_hardforks_default_inactive_for_custom_genesis() {
-        let spec = WorldChainSpec::from_genesis(Genesis::default());
+        let spec = WorldChainSpec::from_world_genesis(Genesis::default());
         assert_eq!(spec.fork(WorldChainHardfork::Karst), ForkCondition::Never);
         assert_eq!(spec.fork(WorldChainHardfork::Tropo), ForkCondition::Never);
         assert_eq!(spec.fork(WorldChainHardfork::Strato), ForkCondition::Never);
@@ -684,11 +542,18 @@ mod tests {
     }
 
     #[test]
-    fn converting_op_specs_preserves_karst() {
-        let mut spec = WorldChainSpec::from_genesis(Genesis::default());
+    fn converting_op_specs_preserves_karst_without_activating_lagoon() {
+        let mut spec = WorldChainSpec::from_world_genesis(Genesis::default());
         spec.set_fork(OpHardfork::Karst, ForkCondition::Timestamp(10));
 
-        let converted = WorldChainSpec::from(spec.inner);
+        spec.inner
+            .hardforks
+            .insert(OpHardfork::Lagoon.boxed(), ForkCondition::Timestamp(11));
+        let converted = WorldChainSpec::from_world_spec(spec.inner);
+        assert_eq!(
+            converted.op_fork_activation(OpHardfork::Lagoon),
+            ForkCondition::Never
+        );
 
         assert_eq!(
             converted.fork(WorldChainHardfork::Karst),
@@ -761,8 +626,8 @@ mod tests {
     /// so eth/69 handshakes failed both ways and the node had zero peers.
     #[test]
     fn fork_id_identical_for_genesis_karst_and_cli_override() {
-        let mut with_karst = WorldChainSpec::from_genesis(sepolia_like_genesis(true));
-        let mut without_karst = WorldChainSpec::from_genesis(sepolia_like_genesis(false));
+        let mut with_karst = WorldChainSpec::from_world_genesis(sepolia_like_genesis(true));
+        let mut without_karst = WorldChainSpec::from_world_genesis(sepolia_like_genesis(false));
 
         // Mirror the unconditional CLI overrides applied on boot.
         for spec in [&mut with_karst, &mut without_karst] {
@@ -808,8 +673,8 @@ mod tests {
         let specs = vec![
             (*WorldChainSpec::mainnet()).clone(),
             (*WorldChainSpec::sepolia()).clone(),
-            WorldChainSpec::from_genesis(sepolia_like_genesis(true)),
-            WorldChainSpec::from_genesis(sepolia_like_genesis(false)),
+            WorldChainSpec::from_world_genesis(sepolia_like_genesis(true)),
+            WorldChainSpec::from_world_genesis(sepolia_like_genesis(false)),
         ];
         for spec in specs {
             let keys = spec

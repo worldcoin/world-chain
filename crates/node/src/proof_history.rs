@@ -79,6 +79,8 @@ where
     let proofs_history_verification_interval =
         config.args.rollup.proofs_history_verification_interval;
 
+    let prefetch_threads = config.args.rollup.proofs_history_prefetch_threads as usize;
+
     let handle = builder
         .node(WorldChainNode::<WorldChainDefaultContext>::new(config))
         .on_node_started(move |node| {
@@ -93,6 +95,7 @@ where
             Ok(OpProofsExEx::builder(exex_context, exex_storage)
                 .with_proofs_history_window(proofs_history_window)
                 .with_verification_interval(proofs_history_verification_interval)
+                .with_prefetch_threads(prefetch_threads)
                 .build()
                 .run()
                 .boxed())

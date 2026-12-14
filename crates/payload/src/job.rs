@@ -14,7 +14,6 @@ use reth_basic_payload_builder::{
 };
 use reth_execution_cache::SavedCache;
 use reth_optimism_payload_builder::{OpBuiltPayload, OpPayloadAttrs};
-use reth_optimism_primitives::OpPrimitives;
 use reth_payload_builder::{KeepPayloadJobAlive, PayloadBuilderLease, PayloadJob};
 use reth_payload_primitives::{BuiltPayload, PayloadBuilderError, PayloadKind};
 use reth_primitives_traits::BlockBody;
@@ -285,7 +284,7 @@ pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
 
 impl<Builder> FlashblocksPayloadJob<Builder>
 where
-    Builder: PayloadBuilder<BuiltPayload = OpBuiltPayload<OpPrimitives>, Attributes = OpPayloadAttrs>
+    Builder: PayloadBuilder<BuiltPayload = OpBuiltPayload, Attributes = OpPayloadAttrs>
         + FlashblockPayloadBuilder
         + Unpin
         + 'static,
@@ -448,7 +447,7 @@ where
 
     pub(crate) fn record_payload_metrics(
         &self,
-        payload: &OpBuiltPayload<OpPrimitives>,
+        payload: &OpBuiltPayload,
         prev_totals: Option<(u64, u64, u64, U256)>,
         flashblock_index: u64,
     ) {
@@ -467,7 +466,7 @@ where
     }
 }
 
-fn payload_totals(payload: &OpBuiltPayload<OpPrimitives>) -> (u64, u64, u64, U256) {
+fn payload_totals(payload: &OpBuiltPayload) -> (u64, u64, u64, U256) {
     let block = payload.block();
     let payload_bytes: usize = block
         .body()
@@ -486,7 +485,7 @@ fn payload_totals(payload: &OpBuiltPayload<OpPrimitives>) -> (u64, u64, u64, U25
 
 impl<Builder> Future for FlashblocksPayloadJob<Builder>
 where
-    Builder: PayloadBuilder<BuiltPayload = OpBuiltPayload<OpPrimitives>, Attributes = OpPayloadAttrs>
+    Builder: PayloadBuilder<BuiltPayload = OpBuiltPayload, Attributes = OpPayloadAttrs>
         + FlashblockPayloadBuilder
         + Unpin
         + 'static,
@@ -774,7 +773,7 @@ where
 
 impl<Builder> PayloadJob for FlashblocksPayloadJob<Builder>
 where
-    Builder: PayloadBuilder<BuiltPayload = OpBuiltPayload<OpPrimitives>, Attributes = OpPayloadAttrs>
+    Builder: PayloadBuilder<BuiltPayload = OpBuiltPayload, Attributes = OpPayloadAttrs>
         + FlashblockPayloadBuilder
         + Unpin
         + 'static,

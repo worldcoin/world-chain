@@ -7,9 +7,8 @@ use alloy_rpc_types_engine::{
 use jsonrpsee::{proc_macros::rpc, types::ErrorObject};
 use jsonrpsee_core::{RpcResult, async_trait, server::RpcModule};
 use op_alloy_rpc_types_engine::OpExecutionPayloadV4;
-use reth_chainspec::EthereumHardforks;
 use reth_node_api::{EngineApiValidator, EngineTypes};
-use reth_optimism_node::payload::OpExecData;
+use reth_optimism_node::{OpEngineTypes, payload::OpPayloadAttrs};
 use reth_optimism_rpc::{OpEngineApi, OpEngineApiServer};
 use reth_provider::{BalProvider, BlockReader, HeaderProvider, StateProviderFactory};
 use reth_rpc_api::IntoEngineApiRpcModule;
@@ -23,9 +22,9 @@ use world_chain_primitives::{
 use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
 
 #[derive(Debug, Clone)]
-pub struct OpEngineApiExt<Provider, EngineT: EngineTypes, Pool, Validator, ChainSpec> {
+pub struct OpEngineApiExt<Provider, Pool, Validator> {
     /// The inner [`OpEngineApi`] instance that this extension wraps.
-    inner: OpEngineApi<Provider, EngineT, Pool, Validator, ChainSpec>,
+    inner: OpEngineApi<Provider, Pool, Validator>,
     /// A (optional) watch channel notifier to the jobs generator.
     to_jobs_generator: Option<tokio::sync::watch::Sender<Option<Authorization>>>,
     /// An (optional) handle to the [`FlashblocksExecutionCoordinator`]
@@ -33,12 +32,10 @@ pub struct OpEngineApiExt<Provider, EngineT: EngineTypes, Pool, Validator, Chain
     pending_state: Option<FlashblocksExecutionCoordinator>,
 }
 
-impl<Provider, EngineT: EngineTypes, Pool, Validator, ChainSpec>
-    OpEngineApiExt<Provider, EngineT, Pool, Validator, ChainSpec>
-{
+impl<Provider, Pool, Validator> OpEngineApiExt<Provider, Pool, Validator> {
     /// Creates a new instance of [`OpEngineApiExt`], and spawns a task to handle incoming flashblocks.
     pub fn new(
-        inner: OpEngineApi<Provider, EngineT, Pool, Validator, ChainSpec>,
+        inner: OpEngineApi<Provider, Pool, Validator>,
         to_jobs_generator: Option<tokio::sync::watch::Sender<Option<Authorization>>>,
         pending_state: Option<FlashblocksExecutionCoordinator>,
     ) -> Self {
@@ -73,14 +70,12 @@ impl<Provider, EngineT: EngineTypes, Pool, Validator, ChainSpec>
 }
 
 #[async_trait]
-impl<Provider, EngineT, Pool, Validator, ChainSpec> OpEngineApiServer<EngineT>
-    for OpEngineApiExt<Provider, EngineT, Pool, Validator, ChainSpec>
+impl<Provider, Pool, Validator> OpEngineApiServer<OpEngineTypes>
+    for OpEngineApiExt<Provider, Pool, Validator>
 where
     Provider: HeaderProvider + BlockReader + StateProviderFactory + BalProvider + 'static,
-    EngineT: EngineTypes<ExecutionData = OpExecData>,
     Pool: TransactionPool + 'static,
-    Validator: EngineApiValidator<EngineT>,
-    ChainSpec: EthereumHardforks + Send + Sync + 'static,
+    Validator: EngineApiValidator<OpEngineTypes>,
 {
     async fn new_payload_v2(&self, payload: ExecutionPayloadInputV2) -> RpcResult<PayloadStatus> {
         Ok(self.inner.new_payload_v2(payload).await?)
@@ -120,7 +115,7 @@ where
     async fn fork_choice_updated_v1(
         &self,
         fork_choice_state: ForkchoiceState,
-        payload_attributes: Option<EngineT::PayloadAttributes>,
+        payload_attributes: Option<OpPayloadAttrs>,
     ) -> RpcResult<ForkchoiceUpdated> {
         self.inner
             .fork_choice_updated_v1(fork_choice_state, payload_attributes)
@@ -130,7 +125,7 @@ where
     async fn fork_choice_updated_v2(
         &self,
         fork_choice_state: ForkchoiceState,
-        payload_attributes: Option<EngineT::PayloadAttributes>,
+        payload_attributes: Option<OpPayloadAttrs>,
     ) -> RpcResult<ForkchoiceUpdated> {
         self.inner
             .fork_choice_updated_v2(fork_choice_state, payload_attributes)
@@ -140,7 +135,7 @@ where
     async fn fork_choice_updated_v3(
         &self,
         fork_choice_state: ForkchoiceState,
-        payload_attributes: Option<EngineT::PayloadAttributes>,
+        payload_attributes: Option<OpPayloadAttrs>,
     ) -> RpcResult<ForkchoiceUpdated> {
         // Send an empty authorization to the jobs generator if payload attributes are provided
         if let (Some(to_jobs_gen), Some(_)) = (self.to_jobs_generator.as_ref(), &payload_attributes)
@@ -159,14 +154,14 @@ where
     async fn get_payload_v2(
         &self,
         payload_id: PayloadId,
-    ) -> RpcResult<EngineT::ExecutionPayloadEnvelopeV2> {
+    ) -> RpcResult<<OpEngineTypes as EngineTypes>::ExecutionPayloadEnvelopeV2> {
         Ok(self.inner.get_payload_v2(payload_id).await?)
     }
 
     async fn get_payload_v3(
         &self,
         payload_id: PayloadId,
-    ) -> RpcResult<EngineT::ExecutionPayloadEnvelopeV3> {
+    ) -> RpcResult<<OpEngineTypes as EngineTypes>::ExecutionPayloadEnvelopeV3> {
         Ok(self
             .inner
             .get_payload_v3(op_reth_payload_id_v4_lookup(payload_id))
@@ -176,7 +171,7 @@ where
     async fn get_payload_v4(
         &self,
         payload_id: PayloadId,
-    ) -> RpcResult<EngineT::ExecutionPayloadEnvelopeV4> {
+    ) -> RpcResult<<OpEngineTypes as EngineTypes>::ExecutionPayloadEnvelopeV4> {
         Ok(self
             .inner
             .get_payload_v4(op_reth_payload_id_v4_lookup(payload_id))
@@ -186,7 +181,7 @@ where
     async fn get_payload_v5(
         &self,
         payload_id: PayloadId,
-    ) -> RpcResult<EngineT::ExecutionPayloadEnvelopeV5> {
+    ) -> RpcResult<<OpEngineTypes as EngineTypes>::ExecutionPayloadEnvelopeV5> {
         Ok(self
             .inner
             .get_payload_v5(op_reth_payload_id_v4_lookup(payload_id))
@@ -226,11 +221,9 @@ where
     }
 }
 
-impl<Provider, EngineT, Pool, Validator, ChainSpec> IntoEngineApiRpcModule
-    for OpEngineApiExt<Provider, EngineT, Pool, Validator, ChainSpec>
+impl<Provider, Pool, Validator> IntoEngineApiRpcModule for OpEngineApiExt<Provider, Pool, Validator>
 where
-    EngineT: EngineTypes,
-    Self: OpEngineApiServer<EngineT> + FlashblocksEngineApiExtServer<EngineT> + Clone,
+    Self: OpEngineApiServer<OpEngineTypes> + FlashblocksEngineApiExtServer<OpEngineTypes> + Clone,
 {
     fn into_rpc_module(self) -> RpcModule<()> {
         let mut module = RpcModule::new(());
@@ -258,19 +251,17 @@ pub trait FlashblocksEngineApiExt<Engine: EngineTypes> {
 }
 
 #[async_trait]
-impl<Provider, EngineT, Pool, Validator, ChainSpec> FlashblocksEngineApiExtServer<EngineT>
-    for OpEngineApiExt<Provider, EngineT, Pool, Validator, ChainSpec>
+impl<Provider, Pool, Validator> FlashblocksEngineApiExtServer<OpEngineTypes>
+    for OpEngineApiExt<Provider, Pool, Validator>
 where
     Provider: HeaderProvider + BlockReader + StateProviderFactory + BalProvider + 'static,
-    EngineT: EngineTypes<ExecutionData = OpExecData>,
     Pool: TransactionPool + 'static,
-    Validator: EngineApiValidator<EngineT>,
-    ChainSpec: EthereumHardforks + Send + Sync + 'static,
+    Validator: EngineApiValidator<OpEngineTypes>,
 {
     async fn flashblocks_fork_choice_updated_v3(
         &self,
         fork_choice_state: ForkchoiceState,
-        payload_attributes: Option<EngineT::PayloadAttributes>,
+        payload_attributes: Option<OpPayloadAttrs>,
         authorization: Option<Authorization>,
     ) -> RpcResult<ForkchoiceUpdated> {
         trace!(
