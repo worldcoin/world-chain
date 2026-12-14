@@ -26,12 +26,35 @@ use std::{
 };
 use tokio::{
     net::TcpStream,
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, Semaphore, SemaphorePermit},
     task::JoinHandle,
     time::{Instant, timeout_at},
 };
 use tokio_rustls::TlsConnector;
 use url::{Host, Position, Url};
+
+/// A handover can wait for cancelled I/O to drain. All other calls fail fast.
+#[derive(Clone, Copy, Debug)]
+pub enum SigningAdmission {
+    Immediate,
+    Handover,
+}
+
+impl SigningAdmission {
+    async fn acquire(
+        self,
+        operation: &Semaphore,
+        deadline: Instant,
+    ) -> Result<SemaphorePermit<'_>> {
+        match self {
+            Self::Immediate => operation.try_acquire().map_err(|_| Error::Busy),
+            Self::Handover => timeout_at(deadline, operation.acquire())
+                .await
+                .map_err(|_| Error::Deadline)?
+                .map_err(|_| Error::Cancelled),
+        }
+    }
+}
 
 pub const PROTOCOL: &str = "tee-kms-signer/1";
 pub(crate) const SMALL_BODY: usize = 4096;
@@ -157,7 +180,7 @@ pub(crate) struct Transport {
     wire: SigningTransport,
     tls: Arc<ClientConfig>,
     idle: Mutex<Option<Connection>>,
-    operation: Arc<Semaphore>,
+    operation: Semaphore,
     connection: Arc<Semaphore>,
     next_id: AtomicU64,
     metrics: SignerMetrics,
@@ -353,7 +376,7 @@ impl Transport {
             wire: config.transport,
             tls: Arc::new(tls),
             idle: Mutex::new(None),
-            operation: Arc::new(Semaphore::new(1)),
+            operation: Semaphore::new(1),
             connection: Arc::new(Semaphore::new(1)),
             next_id: AtomicU64::new(1),
             metrics: SignerMetrics::new_with_labels(&[("purpose", purpose)]),
@@ -364,6 +387,7 @@ impl Transport {
         self.call(
             Method::Health,
             SigningTransport::JsonRpc,
+            SigningAdmission::Immediate,
             deadline,
             |id| encode_request::<()>(Method::Health, id, None),
             |bytes, id| {
@@ -380,6 +404,7 @@ impl Transport {
     pub(crate) async fn sign<R>(
         &self,
         method: Method,
+        admission: SigningAdmission,
         deadline: Instant,
         encode: impl FnOnce(SigningTransport, u64) -> Result<Vec<u8>> + Send,
         verify: impl FnOnce(&[u8]) -> Result<R> + Send,
@@ -387,6 +412,7 @@ impl Transport {
         self.call(
             method,
             self.wire,
+            admission,
             deadline,
             |id| encode(self.wire, id),
             |bytes, id| match self.wire {
@@ -400,31 +426,18 @@ impl Transport {
         .await
     }
 
-    /// Bounded caller-side handover wait; no RPC is sent or retried here.
-    pub(crate) async fn wait_until_idle(&self, deadline: Instant) -> Result<()> {
-        let deadline = deadline.min(Instant::now() + MAX_REQUEST_DURATION);
-        let permit = timeout_at(deadline, self.operation.acquire())
-            .await
-            .map_err(|_| Error::Deadline)?
-            .map_err(|_| Error::Cancelled)?;
-        drop(permit);
-        Ok(())
-    }
-
     async fn call<R>(
         &self,
         method: Method,
         wire: SigningTransport,
+        admission: SigningAdmission,
         deadline: Instant,
         encode: impl FnOnce(u64) -> Result<Vec<u8>> + Send,
         decode: impl FnOnce(&[u8], u64) -> Result<R> + Send,
     ) -> Result<R> {
-        let _permit = self
-            .operation
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Busy)?;
         let deadline = deadline.min(Instant::now() + MAX_REQUEST_DURATION);
+        // Keep the same permit through verification so another control cannot steal the slot.
+        let _permit = admission.acquire(&self.operation, deadline).await?;
         if deadline <= Instant::now() {
             return Err(Error::Deadline);
         }
@@ -595,6 +608,35 @@ pub(crate) fn decode_hex(value: &str, limit: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn handover_keeps_the_slot_until_completion_or_cancellation() {
+        let operation = Semaphore::new(1);
+        let deadline = Instant::now() + MAX_REQUEST_DURATION;
+        let old = operation.try_acquire().expect("old control");
+        let mut next = Box::pin(SigningAdmission::Handover.acquire(&operation, deadline));
+        tokio::select! {
+            biased;
+            _ = &mut next => panic!("old control is still running"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(old);
+        let current = next.await.expect("handover");
+        assert!(matches!(
+            SigningAdmission::Immediate
+                .acquire(&operation, deadline)
+                .await,
+            Err(Error::Busy)
+        ));
+        assert!(matches!(
+            SigningAdmission::Handover
+                .acquire(&operation, Instant::now())
+                .await,
+            Err(Error::Deadline)
+        ));
+        drop(current);
+        assert!(operation.try_acquire().is_ok());
+    }
 
     #[tokio::test]
     async fn signer_mtls_prefers_hybrid_and_accepts_classical_peers() {
