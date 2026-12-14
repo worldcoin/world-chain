@@ -14,3 +14,7 @@ TRACE = "info,flashblocks=trace,world_chain=trace,engine::tree=trace"
 
 RUSTFLAGS="-W unused-crate-dependencies"
 RUST_BACKTRACE = { value = "full", force = false }
+
+# Avoid Dalek's nightly AVX-512 backend on x86_64 Linux (RUSTSEC-2026-0620).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["--cfg", 'curve25519_dalek_backend="serial"']
