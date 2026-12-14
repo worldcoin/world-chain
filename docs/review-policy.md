@@ -32,15 +32,11 @@ of its paths. Renames include both names; deleted paths count too.
 
 | Tier | Areas |
 | --- | --- |
-| Critical | Dispute contracts; builder, chainspec, EVM, node, payload, primitives, validator; measured code; proof protocol, challenger, defender; measured build inputs, SP1 ELF building, release/governance scripts, workflows and review controls. |
-| Important | CLI, commands, P2P, pool, RPC, node entrypoint; host backends, kona-host, workers and other proof services; other contracts; `proofs/measurements.json`; ordinary build/dependency configuration; protocol specifications and proof operating documentation. |
-| Low | `crates/pbh/**`; descriptive documentation; explicitly listed test, benchmark, fixture and development directories. |
+| Critical | Dispute contracts, builder, chainspec, EVM, node, payload, primitives, validator, root workspace manifest, release and governance scripts, workflows and review controls. |
+| Important | CLI, commands, P2P, pool, RPC, node entrypoint, other contracts, ordinary build and dependency configuration, protocol specifications and review policy documentation. |
+| Low | `crates/pbh/**`, descriptive documentation and explicitly listed test, benchmark, fixture and development directories. |
 
-Whole components include manifests and build scripts. Dedicated test/benchmark
-directories can be low risk, but everything under `proofs/measured/**` stays
-critical. Inline tests inherit their source file's tier. The root workspace
-manifest is critical; the root lockfile is important. Measured lockfiles are
-critical. The check summary identifies the paths setting the PR's risk.
+Inline tests inherit their source file's tier. The root lockfile is important. The policy retains path protections for retired proof code, including critical review for any reintroduction of measured inputs. The check summary identifies the paths setting the PR's risk.
 
 ## Human confirmations
 
@@ -155,8 +151,7 @@ CI requirements are also selected from the trusted configuration. The gate check
 the expected workflow ID, current head, PR association and the latest attempt's
 individual job results. A skipped job, cancelled workflow or missing required run
 cannot pass. Non-applicable workflows are excluded explicitly, not accepted merely
-because a job was skipped. Measured changes also require the existing dependency
-audit; all PRs require policy tests and the large-file check.
+because a job was skipped. All PRs require policy tests and the large-file check.
 
 Rust CI skips AWS authentication and S3-backed compiler caching for fork PRs and
 Dependabot runs. These jobs compile directly with an empty `RUSTC_WRAPPER`;

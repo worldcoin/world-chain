@@ -63,8 +63,6 @@ function fake(options = {}) {
       data = structuredClone(pr);
       if (options.moveHead && ++ticks > 3) data.head.sha = 'c'.repeat(40);
     } else if (route === 'GET /repos/{owner}/{repo}/branches/{branch}') data = { commit: { sha: base } };
-    else if (route === 'GET /repos/{owner}/{repo}/commits/{ref}') data = options.commits[args.ref];
-    else if (route === 'GET /repos/{owner}/{repo}/git/commits/{commit_sha}') data = options.commits[args.commit_sha];
     else if (route === 'GET /repos/{owner}/{repo}/git/trees/{tree_sha}') {
       data = trees.get(args.tree_sha);
       if (!data) throw new Error(`Unknown Git tree: ${args.tree_sha}`);
@@ -938,112 +936,13 @@ test('author commands wake the controller on create, revoke, edit and delete; ch
   }
 });
 
-const retirementBranch = 'codex/world-chain-rc3-retire-wip1006';
-const retirementTree = '97c50ce416be01f3bf191490186e0d5a8d67b4a2';
-const merge = 'd'.repeat(40);
-
-function retirementFixture() {
-  const files = ['proofs/measurements.json', '.github/workflows/verify-measurements.yml',
-    '.github/workflows/supply-chain.yml', 'pkg/contracts/src/dispute/MultiProofGame.sol', 'proofs/measured/core/Cargo.toml']
-    .map((filename) => ({ filename, status: 'removed' }));
-  const commits = {
-    [base]: { sha: base, parents: [{ sha: 'edd0e69795073162276865689f408c22c794ddfb' }],
-      files: ['github.cjs', 'github.test.cjs'].map((name) => ({ filename: `scripts/review-policy/${name}`, status: 'modified' })) },
-    [head]: { sha: head, tree: { sha: retirementTree }, parents: [{ sha: base }] },
-    [merge]: { sha: merge, tree: { sha: retirementTree }, parents: [{ sha: base }, { sha: head }] },
-  };
-  const jobs = ['check-large-files', 'cargo-tests', 'clippy', 'docs', 'Foundry project'];
-  const pull = { changed_files: files.length, mergeable: true, merge_commit_sha: merge,
-    head: { sha: head, ref: retirementBranch, repo: { id: 1, full_name: 'worldcoin/world-chain' } } };
-  const options = { files, commits, comments: [authorApproval],
-    reviews: [codexReview, { id: 2, user: { login: 'reviewer', type: 'User' }, state: 'APPROVED', submitted_at: at }],
-    respond(route, args, data) {
-      if (route.endsWith('/pulls/{pull_number}')) Object.assign(data, pull);
-      if (route.endsWith('/jobs') && args.run_id === 2) {
-        data.jobs = jobs.map((name) => ({ name, status: 'completed', conclusion: 'success' }));
-      }
-      return data;
-    } };
-  return { options, pull, commits, files, jobs };
-}
-
-test('only the verified WIP-1006 head and merge replace the three retired requirements', async () => {
-  const { options } = retirementFixture();
-  const result = await run(options);
-  assert.deepEqual(result.failures, []);
-  const workflows = result.calls.filter(({ route }) => route.endsWith('/workflows/{workflow_id}')).map(({ args }) => args.workflow_id);
-  assert.deepEqual(workflows.sort(), ['foundry.yml', 'large-files.yml', 'review-policy-tests.yml', 'rust-ci.yml']);
-  for (const name of GATES) assert.equal(result.statuses.find((s) => s.context === name).state, 'success', name);
-  const summary = result.checks.find((c) => c.name === 'required-ci-gate').output.summary;
-  assert.match(summary, /risk: critical/);
-  assert.match(summary, /required: 2/);
-  assert(summary.includes(retirementTree) && summary.includes(merge));
-  options.comments = [];
-  assert.equal((await run(options)).checks.find((c) => c.name === 'human-review-gate').conclusion, 'failure');
-});
-
-test('retirement fails closed on incomplete or changed evidence', async (t) => {
-  for (const [name, change] of Object.entries({
-    partial: ({ files }) => { files[0].status = 'modified'; },
-    unmergeable: ({ pull }) => { pull.mergeable = null; },
-    missing: ({ pull }) => { pull.merge_commit_sha = null; },
-    unrelated: ({ commits }) => { commits[base].files.push({ filename: 'Cargo.toml' }); },
-    advanced: ({ commits }) => { commits[base].parents[0].sha = head; },
-    stale: ({ commits }) => { commits[head].parents[0].sha = merge; },
-    head: ({ commits }) => { commits[head].tree.sha = base; },
-    merge: ({ commits }) => { commits[merge].tree.sha = base; },
-    wrongBase: ({ commits }) => { commits[merge].parents[0].sha = head; },
-    wrongHead: ({ commits }) => { commits[merge].parents[1].sha = base; },
-    wrongCommit: ({ commits }) => { commits[merge].sha = head; },
-    unavailable: ({ commits }) => { delete commits[head].tree; },
-  })) await t.test(name, async () => {
-    const fixture = retirementFixture();
-    change(fixture);
-    const result = await run(fixture.options);
-    assert.match(result.failures[0], /WIP-1006/);
-    assert.equal(result.statuses.find((s) => s.context === 'required-ci-gate').state, 'failure');
-  });
-});
-
-test('other branches, forks and missing surviving jobs cannot use retirement to clear CI', async () => {
-  for (const change of [
-    ({ pull }) => { pull.head.ref = 'ordinary'; },
-    ({ pull }) => { pull.head.repo.full_name = 'fork/world-chain'; },
-    ({ jobs }) => { jobs.pop(); },
-  ]) {
-    const fixture = retirementFixture();
-    change(fixture);
-    const result = await run(fixture.options);
-    assert.deepEqual(result.failures, []);
-    assert.equal(result.statuses.find((s) => s.context === 'required-ci-gate').state, 'failure');
-  }
-});
-
-test('retirement revokes clearance on drift during final publication', async () => {
-  for (const field of ['merge', 'base']) {
-    const { options, pull } = retirementFixture();
-    const respond = options.respond;
-    let changed = false;
-    options.respond = (route, args, data) => {
-      if (route.startsWith('PATCH ') && data.name === 'required-ci-gate' && args.conclusion === 'success') changed = true;
-      if (changed && field === 'merge') pull.merge_commit_sha = head;
-      if (changed && field === 'base' && route.endsWith('/branches/{branch}')) data.commit.sha = 'ordinary-main';
-      return respond(route, args, data);
-    };
-    const result = await run(options);
-    assert.match(result.failures[0], /changed during evaluation/);
-    for (const name of GATES) assert.equal(result.statuses.find((s) => s.context === name).state, 'failure');
-  }
-});
-
-test('ordinary main pushes refresh only the retirement PR', async () => {
+test('ordinary main pushes do not list or re-evaluate open PRs', async () => {
   const fixture = fake();
-  const push = { ...context, eventName: 'push', payload: { before: base, after: 'ordinary-main' } };
-  const result = await targets({ github: fixture.github, context: push });
+  const result = await targets({ github: fixture.github, context: { ...context, eventName: 'push',
+    payload: { before: base, after: 'ordinary-main' } } });
   assert.deepEqual(result, []);
-  assert.equal(fixture.calls.at(-1).args.head, `worldcoin:${retirementBranch}`);
-  Object.assign(fixture.pr, retirementFixture().pull);
-  assert.deepEqual(await targets({ github: fixture.github, context: push }), [1]);
+  assert.equal(fixture.calls.length, 5);
+  assert(fixture.calls.every((call) => call.route.endsWith('/git/trees/{tree_sha}')));
 });
 
 test('policy, ownership and workflow changes refresh open PRs, including additions and deletions', async (t) => {

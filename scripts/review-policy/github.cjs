@@ -4,11 +4,6 @@ const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const policy = require('./policy.cjs');
 const AI_POLL_INTERVAL_MS = 60000;
-// Removed together with WIP-1006 in the reviewed tree below.
-const RETIREMENT_BRANCH = 'codex/world-chain-rc3-retire-wip1006';
-const RETIREMENT_TREE = '97c50ce416be01f3bf191490186e0d5a8d67b4a2';
-const RETIREMENT_PARENT = 'edd0e69795073162276865689f408c22c794ddfb';
-const RETIRED_GROUPS = ['sp1', 'nitro', 'supply-chain'];
 const POLICY_INPUTS = [
   ['', ['CODEOWNERS']],
   ['.github', ['CODEOWNERS', 'review-policy.json', 'workflows', 'actions']],
@@ -151,13 +146,7 @@ async function findTargets(github, context) {
   if (context.eventName === 'push') {
     if (event.deleted) return [];
     if (!event.before || !event.after) throw new Error('Push is missing commit identities; cannot verify review-policy changes.');
-    if (!/^0+$/.test(event.before) && await api.samePolicy(event.before, event.after)) {
-      // Even an unrelated main advance invalidates the reviewed merge.
-      const pulls = await api.all('GET /repos/{owner}/{repo}/pulls', {
-        state: 'open', base: 'main', head: `${context.repo.owner}:${RETIREMENT_BRANCH}`,
-      });
-      return pulls.filter(isRetirement).map((pr) => pr.number);
-    }
+    if (!/^0+$/.test(event.before) && await api.samePolicy(event.before, event.after)) return [];
     return (await api.all('GET /repos/{owner}/{repo}/pulls', { state: 'open', base: 'main' })).map((pr) => pr.number);
   }
   if (event.pull_request) return [event.pull_request.number];
@@ -179,39 +168,6 @@ async function findTargets(github, context) {
   // GitHub's commit association can omit open PRs from forks.
   if (!pulls.some(matchesHead)) pulls = await api.all('GET /repos/{owner}/{repo}/pulls', { state: 'open', base: 'main' });
   return pulls.filter(matchesHead).map((pr) => pr.number);
-}
-
-function isRetirement(pr) {
-  return pr.head.ref === RETIREMENT_BRANCH && pr.head.repo?.full_name === pr.base.repo.full_name;
-}
-
-async function verifyRetirement(api, pr, files, groups) {
-  const removed = new Set(files.filter((file) => file.status === 'removed').map((file) => file.filename));
-  if (!['proofs/measurements.json', '.github/workflows/verify-measurements.yml', '.github/workflows/supply-chain.yml']
-    .every((path) => removed.has(path)) || ![...RETIRED_GROUPS, 'rust', 'contracts', 'policy', 'large-files']
-    .every((id) => groups.some((group) => group.id === id))) {
-    throw new Error('Incomplete WIP-1006 retirement or missing CI requirements.');
-  }
-  const base = pr.base.sha;
-  const head = pr.head.sha;
-  const merge = pr.merge_commit_sha;
-  if (pr.mergeable !== true || base !== process.env.REVIEW_POLICY_BASE_SHA ||
-      ![base, head, merge].every((sha) => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))) {
-    throw new Error('WIP-1006 retirement requires a current, mergeable PR and trusted base.');
-  }
-  const transition = await api.call('GET /repos/{owner}/{repo}/commits/{ref}', { ref: base });
-  if (transition.sha !== base || transition.parents?.length !== 1 || transition.parents[0].sha !== RETIREMENT_PARENT ||
-      transition.files?.length !== 2 || !['github.cjs', 'github.test.cjs'].every((name) =>
-        transition.files.some((file) => file.filename === `scripts/review-policy/${name}` && file.status === 'modified'))) {
-    throw new Error('WIP-1006 retirement must immediately follow the reviewed CI transition.');
-  }
-  for (const [sha, parents] of [[head, [base]], [merge, [base, head]]]) {
-    const commit = await api.call('GET /repos/{owner}/{repo}/git/commits/{commit_sha}', { commit_sha: sha });
-    if (commit.sha !== sha || commit.tree?.sha !== RETIREMENT_TREE || commit.parents?.length !== parents.length ||
-        !parents.every((parent, i) => commit.parents[i].sha === parent)) {
-      throw new Error('WIP-1006 retirement tree or parents differ from the reviewed head and merge.');
-    }
-  }
 }
 
 async function readCodeowners(api, ref) {
@@ -286,13 +242,6 @@ async function evaluateOnce({ github, context, core, number, teamGithub, sleep, 
   const pr = await getPr();
   if (pr.state !== 'open' || pr.base.ref !== 'main' || pr.base.repo.full_name !== fullName) return;
   const sha = pr.head.sha;
-  const retirement = isRetirement(pr);
-  function checkRetirement(current) {
-    if (retirement && (!isRetirement(current) || current.base.sha !== pr.base.sha ||
-        current.mergeable !== true || current.merge_commit_sha !== pr.merge_commit_sha)) {
-      throw new Error('WIP-1006 retirement base or proposed merge changed during evaluation.');
-    }
-  }
   const external = `review-policy:${fullName}:${number}:${sha}`;
   const checks = await api.all('GET /repos/{owner}/{repo}/commits/{ref}/check-runs', { ref: sha, filter: 'all' }, 'check_runs');
   const own = (name) => checks.filter((check) => check.name === name && check.app?.slug === 'github-actions' && check.external_id === external).sort((a, b) => a.id - b.id)[0];
@@ -317,7 +266,6 @@ async function evaluateOnce({ github, context, core, number, teamGithub, sleep, 
   async function publish(name, result, text) {
     const current = await getPr();
     if (current.state !== 'open' || current.head.sha !== sha || current.base.ref !== pr.base.ref) return false;
-    if (result.state === 'success') checkRetirement(current);
     if (result.state === 'success' && !await api.samePolicy(pr.base.sha, current.base.sha)) return false;
     let active = gateChecks.get(name);
     if (result.state === 'pending' && active.status === 'completed') {
@@ -346,7 +294,6 @@ async function evaluateOnce({ github, context, core, number, teamGithub, sleep, 
     }
     if (result.state === 'success' && gateStatuses.get(name)?.state !== 'success') {
       const latest = await getPr();
-      checkRetirement(latest);
       if (latest.state !== 'open' || latest.head.sha !== sha || latest.base.ref !== pr.base.ref
           || !await api.samePolicy(pr.base.sha, latest.base.sha)) return false;
       const latestChecks = await api.all('GET /repos/{owner}/{repo}/commits/{ref}/check-runs', { ref: sha, filter: 'all' }, 'check_runs');
@@ -382,17 +329,12 @@ async function evaluateOnce({ github, context, core, number, teamGithub, sleep, 
     const owners = policy.ownership(paths, rules);
     const sameHead = (await api.all('GET /repos/{owner}/{repo}/pulls', { state: 'open', base: 'main' })).filter((pull) => pull.head.sha === sha);
     if (sameHead.length !== 1) throw new Error('Multiple open PRs share this head SHA; close duplicates to avoid sharing human gate results.');
-    let groups = policy.requiredCi(paths, config);
-    if (retirement) {
-      await verifyRetirement(api, pr, files, groups);
-      groups = groups.filter((group) => !RETIRED_GROUPS.includes(group.id));
-    }
+    const groups = policy.requiredCi(paths, config);
     const workflowIds = {};
     for (const workflow of new Set(groups.map((group) => group.workflow))) {
       workflowIds[workflow] = (await api.call('GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}', { workflow_id: workflow })).id;
     }
     async function checkIdentity(current) {
-      checkRetirement(current);
       if (current.state !== 'open' || current.head.sha !== sha || current.base.ref !== pr.base.ref
           || !await api.samePolicy(pr.base.sha, current.base.sha)) {
         throw new Error('PR head or target review policy changed while collecting evidence; rerun Review policy.');
@@ -450,8 +392,6 @@ async function evaluateOnce({ github, context, core, number, teamGithub, sleep, 
         'human-review-gate': human.result,
         'required-ci-gate': policy.ciGate(groups, runs, jobs, workflowIds, pr),
       };
-      if (retirement) evidenceResults['required-ci-gate'].reason =
-        `Verified WIP-1006 removal at head ${sha} and merge ${pr.merge_commit_sha}, tree ${RETIREMENT_TREE}. Retired: ${RETIRED_GROUPS.join(', ')}.`;
       await checkIdentity(await getPr());
       return { results: evidenceResults, humanFingerprint: human.fingerprint };
     }

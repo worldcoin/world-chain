@@ -28,3 +28,8 @@ contracts-fmt:
 [group('contracts')]
 deploy-contracts:
     @just ./pkg/contracts/deploy-contracts
+
+# Prepare a zero-value Safe call without signing or broadcasting.
+[group('contracts')]
+safe-operation *args:
+    python3 scripts/safe-operation.py "$@"

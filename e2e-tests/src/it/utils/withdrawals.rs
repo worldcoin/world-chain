@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use alloy_consensus::BlockHeader;
 use alloy_eips::{BlockId, BlockNumberOrTag};
 use alloy_primitives::{Address, B256, Bytes, U256, address, keccak256};
@@ -58,10 +60,28 @@ sol! {
         function finalizedWithdrawals(bytes32 withdrawalHash) external view returns (bool);
     }
 
-    interface IDisputeGame {}
+    #[sol(rpc)]
+    interface IDisputeGame {
+        function l2SequenceNumber() external view returns (uint256);
+        function wasRespectedGameTypeWhenCreated() external view returns (bool);
+        function maxClockDuration() external view returns (uint64);
+        function resolveClaim(uint256 claimIndex, uint256 numToResolve) external;
+        function resolve() external returns (uint8);
+        function closeGame() external;
+    }
+
+    #[sol(rpc)]
+    interface IDisputeGameFactory {
+        function gameCount() external view returns (uint256);
+        function gameAtIndex(uint256 index) external view returns (uint32 gameType, uint64 timestamp, address proxy);
+    }
 
     #[sol(rpc)]
     interface AnchorStateRegistry {
+        function respectedGameType() external view returns (uint32);
+        function disputeGameFactory() external view returns (address);
+        function getAnchorRoot() external view returns (bytes32 root, uint256 l2SequenceNumber);
+        function isGameProper(IDisputeGame game) external view returns (bool);
         function isGameClaimValid(IDisputeGame _game) public view returns (bool);
     }
 }
@@ -81,6 +101,37 @@ pub struct ProveWithdrawal {
     pub game_l2_block: u64,
     pub game_addr: Address,
     pub proven_at: u64,
+}
+
+pub const PERMISSIONED_GAME_TYPE: u32 = 1;
+
+pub async fn wait_for_covering_game(
+    provider: impl Provider + Clone,
+    factory_address: Address,
+    withdrawal_block: u64,
+    timeout: Duration,
+) -> eyre::Result<(u64, Address, u64)> {
+    let factory = IDisputeGameFactory::new(factory_address, provider.clone());
+    tokio::time::timeout(timeout, async {
+        let mut next = 0u64;
+        loop {
+            let count: u64 = factory.gameCount().call().await?.try_into()?;
+            for index in next.max(count.saturating_sub(100))..count {
+                let entry = factory.gameAtIndex(U256::from(index)).call().await?;
+                if entry.gameType != PERMISSIONED_GAME_TYPE {
+                    continue;
+                }
+                let game = IDisputeGame::new(entry.proxy, provider.clone());
+                let block: u64 = game.l2SequenceNumber().call().await?.try_into()?;
+                if block >= withdrawal_block {
+                    return Ok((index, entry.proxy, block));
+                }
+            }
+            next = count;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await?
 }
 
 pub async fn initiate_withdrawal<P>(
@@ -137,7 +188,7 @@ where
     let block = l2_provider
         .get_block_by_number(BlockNumberOrTag::Number(game_l2_block))
         .await?
-        .ok_or_eyre("WIP-1006 output block missing from L2")?;
+        .ok_or_eyre("withdrawal output block missing from L2")?;
     let storage_key = keccak256((withdrawal_hash, U256::ZERO).abi_encode_params());
     let account_proof = l2_provider
         .get_proof(L2_TO_L1_MESSAGE_PASSER, vec![storage_key])

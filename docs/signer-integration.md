@@ -33,8 +33,7 @@ The node normally receives authorizer grants from rollup-boost. A sequencer can
 instead request grants through `--flashblocks.authorizer-signer-config` using
 its separately enrolled authorizer credential. Payload/start/stop encodings and existing signature preimages
 are unchanged. Existing Ed25519 preimages contain no chain ID: enroll separate
-network keys, identities and policies. Peer identity keys and proof-result keys
-remain separate; see [proof signing boundaries](proof/signing-boundaries.md).
+network keys, identities and policies. Keep peer identity keys separate from signing keys.
 
 ## Configuration
 
@@ -257,8 +256,7 @@ configured publishing cadence. Qualify representative load with per-role and
 aggregate accounting. Devnet full-stack and mixed-version/outage validation must
 precede Sepolia, then mainnet. Use an independently enrolled devnet policy: the
 supplied harness is deliberately restricted to public keys, L2 480 and a synthetic
-PBH entry point. Keep proof-result signing within measured execution. No measured
-source, measured lockfile or measurement manifest is changed by these adapters.
+PBH entry point.
 
 Devnet acceptance:
 

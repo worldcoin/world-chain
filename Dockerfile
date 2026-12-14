@@ -41,11 +41,6 @@ ARG SCCACHE_S3_KEY_PREFIX
 
 COPY --from=planner /app/recipe.json recipe.json
 
-# The measured crates are standalone workspaces (excluded from the root workspace), which
-# cargo-chef's recipe cannot reconstruct — cook needs their real sources to resolve the
-# root workspace's path dependencies on them.
-COPY proofs/measured proofs/measured
-
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=$SCCACHE_DIR,sharing=locked \
@@ -121,7 +116,7 @@ FROM distribution-tools AS distribution-world-chain
 COPY --from=qualified-payload --chmod=0755 /bin/world-chain /bin/cast /usr/local/bin/
 COPY --from=qualified-payload /licenses/ /usr/share/licenses/world-chain/
 COPY --from=qualified-payload /distribution-inputs.json /usr/share/world-chain/distribution-inputs.json
-COPY --chmod=0755 scripts/build-eif.sh scripts/snapshot.sh /usr/local/bin/
+COPY --chmod=0755 scripts/snapshot.sh /usr/local/bin/
 RUN case "$TARGETARCH" in amd64) machine=62 ;; arm64) machine=183 ;; *) exit 1 ;; esac && \
   for name in world-chain cast; do \
     test "$(od -An -tx1 -N6 /usr/local/bin/$name | tr -d ' \n')" = 7f454c460201 && \
@@ -159,7 +154,7 @@ ENTRYPOINT ["/usr/local/bin/op-node"]
 FROM distribution-op AS distribution-combined
 USER 0
 COPY --from=qualified-payload --chmod=0755 /bin/world-chain /usr/local/bin/
-COPY --chmod=0755 scripts/build-eif.sh scripts/snapshot.sh /usr/local/bin/
+COPY --chmod=0755 scripts/snapshot.sh /usr/local/bin/
 RUN case "$TARGETARCH" in amd64) machine=62 ;; arm64) machine=183 ;; *) exit 1 ;; esac && \
   test "$(od -An -tx1 -N6 /usr/local/bin/world-chain | tr -d ' \n')" = 7f454c460201 && \
   test "$(od -An -tu2 -j18 -N2 /usr/local/bin/world-chain)" -eq "$machine"
@@ -177,7 +172,7 @@ COPY --from=builder /app/target/${PROFILE}/${WORLD_CHAIN_BUILDER_BIN} /usr/local
 
 COPY --from=builder /root/.foundry/bin/cast /usr/local/bin/
 
-COPY --chmod=0755 scripts/build-eif.sh scripts/snapshot.sh /usr/local/bin/
+COPY --chmod=0755 scripts/snapshot.sh /usr/local/bin/
 
 RUN cast --version
 

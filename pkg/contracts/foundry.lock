@@ -8,9 +8,6 @@
   "lib/forge-std": {
     "rev": "77041d2ce690e692d6e03cc812b57d1ddaa4d505"
   },
-  "lib/nitro-validator": {
-    "rev": "0ea0d12366b4fa44f9e07e4755f2ad36561cb674"
-  },
   "lib/openzeppelin-contracts": {
     "rev": "69c8def5f222ff96f2b5beff05dfba996368aa79"
   },
@@ -25,9 +22,6 @@
   },
   "lib/safe-modules": {
     "rev": "08282851e9815a53c13621334628ccb7b656f25a"
-  },
-  "lib/sp1-contracts": {
-    "rev": "d3629729c3216eb51bd4859d027a8eb729399fa4"
   },
   "lib/world-id-contracts": {
     "rev": "0187d2fdfa9bdb13b47b0ff1b0fd1c3ad7c5356b"

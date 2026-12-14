@@ -39,4 +39,3 @@ jobs:
           .github/workflows/rust-ci.yml
           .github/workflows/release.yml
           .github/workflows/foundry.yml
-          .github/workflows/verify-measurements.yml
