@@ -12,7 +12,7 @@ use world_chain_signer::config::{
     ConnectionConfig, Ed25519Config, PbhConfig, SigningTransport, TlsFiles,
 };
 
-pub const SIGNER_REVISION: &str = "47f267856dfb08660e1c9bbee123c9e9f93397d6";
+pub const SIGNER_REVISION: &str = "d2bc2f6df9b80e980455664147dfe35a83706ed2";
 
 pub struct Harness {
     child: Child,

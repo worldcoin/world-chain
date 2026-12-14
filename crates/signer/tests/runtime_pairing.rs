@@ -167,6 +167,27 @@ async fn actual_role_clients_pair_with_the_pinned_runtime() {
             ..
         })
     ));
+    // A foreign issuer must fail at mTLS, before signer role authorization.
+    let foreign = rcgen::generate_simple_self_signed(vec!["foreign.test".into()]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut untrusted = harness.ed25519(true, "authorizer");
+    let tls = &mut untrusted.connection.tls;
+    tls.certificate = dir.path().join("foreign.pem");
+    tls.private_key = dir.path().join("foreign.key");
+    std::fs::write(&tls.certificate, foreign.cert.pem()).unwrap();
+    std::fs::write(&tls.private_key, foreign.signing_key.serialize_pem()).unwrap();
+    let untrusted = GrantSigner::new(untrusted).expect("well-formed foreign identity");
+    assert!(matches!(
+        untrusted.sign(payload_id, 10, publisher, deadline()).await,
+        Err(Error::Transport {
+            operation: "mTLS handshake" | "HTTP request",
+            ..
+        })
+    ));
+    grant
+        .sign(payload_id, 10, publisher, deadline())
+        .await
+        .expect("trusted grant after rejection");
     let unenrolled = PbhSigner::new(harness.pbh("unenrolled")).expect("unenrolled client");
     assert!(matches!(
         unenrolled

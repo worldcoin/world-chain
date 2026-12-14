@@ -12,6 +12,7 @@ use metrics_derive::Metrics;
 use rustls::{
     ClientConfig, RootCertStore,
     client::Resumption,
+    crypto::aws_lc_rs,
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
 };
 use serde::{Deserialize, Serialize};
@@ -338,13 +339,12 @@ impl Transport {
         }
         let private_key = PrivateKeyDer::from_pem_slice(&key)
             .map_err(|_| Error::Config("invalid client private key PEM"))?;
-        let mut tls =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(|_| Error::Config("TLS 1.3 is unavailable"))?
-                .with_root_certificates(roots)
-                .with_client_auth_cert(certificates, private_key)
-                .map_err(|_| Error::Config("client certificate/key do not match"))?;
+        let mut tls = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|_| Error::Config("TLS 1.3 is unavailable"))?
+            .with_root_certificates(roots)
+            .with_client_auth_cert(certificates, private_key)
+            .map_err(|_| Error::Config("client certificate/key do not match"))?;
         tls.resumption = Resumption::disabled();
         tls.enable_early_data = false;
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -595,6 +595,76 @@ pub(crate) fn decode_hex(value: &str, limit: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn signer_mtls_prefers_hybrid_and_accepts_classical_peers() {
+        use crate::config::TlsFiles;
+        use rustls::{
+            NamedGroup, ServerConfig, pki_types::PrivatePkcs8KeyDer, server::WebPkiClientVerifier,
+        };
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
+
+        let server = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let client = rcgen::generate_simple_self_signed(vec!["client.test".into()]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tls = TlsFiles {
+            ca: dir.path().join("ca.pem"),
+            certificate: dir.path().join("client.pem"),
+            private_key: dir.path().join("client.key"),
+        };
+        std::fs::write(&tls.ca, server.cert.pem()).unwrap();
+        std::fs::write(&tls.certificate, client.cert.pem()).unwrap();
+        std::fs::write(&tls.private_key, client.signing_key.serialize_pem()).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = ConnectionConfig {
+            endpoint: format!("https://{}/", listener.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+            transport: SigningTransport::JsonRpc,
+            tls,
+        };
+        let transport = Transport::new(config, "grant").unwrap();
+        for expected in [NamedGroup::X25519MLKEM768, NamedGroup::X25519] {
+            let mut provider = aws_lc_rs::default_provider();
+            if expected == NamedGroup::X25519 {
+                provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+            }
+            let provider = Arc::new(provider);
+            let mut roots = RootCertStore::empty();
+            roots.add(client.cert.der().clone()).unwrap();
+            let verifier =
+                WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                    .build()
+                    .unwrap();
+            let config = ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(
+                    vec![server.cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(server.signing_key.serialize_der()).into(),
+                )
+                .unwrap();
+            let acceptor = TlsAcceptor::from(Arc::new(config));
+            let accept = async {
+                let (tcp, _) = listener.accept().await.unwrap();
+                acceptor.accept(tcp).await.unwrap()
+            };
+            let (connection, stream) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(transport.connect(), accept)
+            })
+            .await
+            .expect("bounded signer handshake");
+            let _connection = connection.unwrap();
+            let session = stream.get_ref().1;
+            assert_eq!(
+                session.negotiated_key_exchange_group().unwrap().name(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn binary_response_requires_complete_header_matching_id_and_exact_error_frame() {

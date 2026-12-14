@@ -1,24 +1,10 @@
 # Protected World Chain signing
 
-The JSON-RPC compatibility baseline is [KMS TEE Signer v0.1.1](https://github.com/worldcoin/kms-tee-signer/releases/tag/v0.1.1),
-source `dbd2ca689b832f10bbe0666c9beccc576404d0dc`.
-The [V1 contract](https://github.com/worldcoin/kms-tee-signer/blob/dbd2ca689b832f10bbe0666c9beccc576404d0dc/docs/signer-protocol-v1.md)
-and [client-pairing runbook](https://github.com/worldcoin/kms-tee-signer/blob/dbd2ca689b832f10bbe0666c9beccc576404d0dc/docs/runbooks/host-client-pairing.md)
-are the compatibility baseline. The published Linux/Nitro runtime uses the same
-source; its new EIF SHA256 is
-`ac1d0349493141985ad6acdfbaa1210b03835343afa3e7a30e56a14865bf7d85`.
-Verify distribution checksums and the SSH signature using an independently trusted
-signing-key fingerprint, following the release's `RELEASE-GUIDE.md` asset and
-`release-manifest.json`. Prior artifact measurements do not qualify this EIF.
+World Chain targets [KMS TEE Signer v0.2.1](https://github.com/worldcoin/kms-tee-signer/releases/tag/v0.2.1) at `d2bc2f6df9b80e980455664147dfe35a83706ed2` for both transports. JSON-RPC is the default. Binary transport is opt-in. See the [V1 protocol](https://github.com/worldcoin/kms-tee-signer/blob/d2bc2f6df9b80e980455664147dfe35a83706ed2/docs/signer-protocol-v1.md) and [pairing runbook](https://github.com/worldcoin/kms-tee-signer/blob/d2bc2f6df9b80e980455664147dfe35a83706ed2/docs/runbooks/host-client-pairing.md).
 
-The v0.1.1 development profile accepts 261,909 complete batcher calldata bytes
-and at most 16,777,216 L1 transaction gas. World Chain's PBH and Flashblock wire
-contracts and limits are unchanged. This profile does not change L2 block gas;
-OP batcher pairing and shared-load qualification are tracked separately.
+Verify the release signature against an independently trusted key and check the EIF SHA-256 and PCRs against the signed release manifest before provisioning. A loopback test does not qualify a deployed enclave.
 
-The binary pairing harness is pinned to signer source
-`47f267856dfb08660e1c9bbee123c9e9f93397d6`. Enable binary only with a signer
-serving the [full binary API](https://github.com/worldcoin/kms-tee-signer/blob/47f267856dfb08660e1c9bbee123c9e9f93397d6/docs/signer-protocol-v1.md#binary-signing-transport).
+The signer connection uses the AWS-LC provider with TLS 1.3 and mutual certificate authentication. It prefers X25519MLKEM768 when supported by the peer and permits classical key exchange. Session resumption and early data are disabled. The signature formats and authorization checks are unchanged.
 
 ## Roles and wire compatibility
 
@@ -121,7 +107,7 @@ availability is not a new process-liveness dependency; failures affect the ownin
 build/publication operation.
 
 For a remote host or Nitro relay, follow the release's
-[remote connection runbook](https://github.com/worldcoin/kms-tee-signer/blob/dbd2ca689b832f10bbe0666c9beccc576404d0dc/docs/runbooks/remote-signing.md).
+[remote connection runbook](https://github.com/worldcoin/kms-tee-signer/blob/d2bc2f6df9b80e980455664147dfe35a83706ed2/docs/runbooks/remote-signing.md).
 The endpoint hostname is also the verified TLS name; use the documented loopback
 tunnel or a matching certificate, preserving end-to-end mTLS.
 
@@ -229,7 +215,7 @@ rustup run 1.99.1 cargo build --release --locked -p tee-kms-signer \
   --features flashblocks,transactions --example block-runtime-simulation \
   --target-dir "$signer_target"
 export WORLD_CHAIN_SIGNER_HARNESS_BINARY="$signer_target/release/examples/block-runtime-simulation"
-export WORLD_CHAIN_SIGNER_HARNESS_REVISION=47f267856dfb08660e1c9bbee123c9e9f93397d6
+export WORLD_CHAIN_SIGNER_HARNESS_REVISION=d2bc2f6df9b80e980455664147dfe35a83706ed2
 ```
 
 From the World Chain checkout, run the actual-client suite:
@@ -253,7 +239,7 @@ The numbered release supplies a development/test runtime; it does not authorize
 production activation. This host simulation does not qualify a deployed Nitro
 enclave, custody, production time/revocation, approved network policies or the
 configured publishing cadence. Qualify representative load with per-role and
-aggregate accounting. Devnet full-stack and mixed-version/outage validation must
+aggregate accounting. Devnet full-stack and outage validation must
 precede Sepolia, then mainnet. Use an independently enrolled devnet policy: the
 supplied harness is deliberately restricted to public keys, L2 480 and a synthetic
 PBH entry point.
