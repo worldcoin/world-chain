@@ -44,4 +44,3 @@ jobs:
             VERGEN_GIT_SHA=${{ github.sha }}
           outputs: type=cacheonly
           cache-from: type=gha,scope=world-chain-dev-amd64
-          cache-to: type=gha,scope=world-chain-dev-amd64,mode=max
