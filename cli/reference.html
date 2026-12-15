@@ -37,7 +37,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-a00e0175.js";
+            window.path_to_searchindex_js = "../searchindex-b098e867.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-ec6d3059.js"></script>
@@ -204,6 +204,11 @@ Rollup:
           
           If `compute_pending_block` is not enabled, the payload builder will use the payload attributes from the latest block. Note that this flag is not yet functional.
 
+      --rollup.block-time &lt;SECONDS&gt;
+          Seconds between two L2 blocks, which dates the RPC's pending block
+          
+          The op-reth binary defaults it to the superchain registry's block time for a registry chain. Without either, the RPC uses the chain's alloy-chains hint, else 2 s.
+
       --rollup.discovery.v4
           enables discovery v4 if provided
 
@@ -223,7 +228,7 @@ Rollup:
           [possible values: true, false]
 
       --rollup.interop-http &lt;INTEROP_HTTP_URL&gt;
-          HTTP endpoint(s) for the interop filter, used to validate the interop messages referenced by incoming transactions. Repeat the flag to configure multiple endpoints; each check is fanned out to all of them and combined by quorum agreement (see `--rollup.interop-min-responses`). When none are set, interop transaction validation is disabled: a node that builds blocks will then include transactions carrying invalid interop messages, producing invalid blocks. It is only safe to leave this unset on nodes that do not build blocks
+          HTTP endpoint(s) for the interop filter, used to validate the interop messages referenced by incoming transactions. Repeat the flag to configure multiple endpoints; each check is fanned out to all of them and combined by quorum agreement (see `--rollup.interop-min-responses`). When none are set and the chain schedules interop, the txpool rejects interop transactions, as a filter that rejects all of them would, so the node neither includes them in blocks nor relays them to peers. Forwarding to `--rollup.sequencer` is unaffected. Set this on block builders and on every node on the ingress path to one
 
       --rollup.interop-min-responses &lt;INTEROP_MIN_RESPONSES&gt;
           Minimum number of definitive verdicts required to decide an interop check across the configured `--rollup.interop-http` endpoints. A transaction is accepted only when this many endpoints return a definitive verdict and all of them agree it is valid; if they disagree the transaction is rejected.
@@ -285,6 +290,11 @@ Rollup:
           Periodic verification helps catch data corruption or consensus bugs while maintaining good performance.
           
           CLI: `--proofs-history.verification-interval 100`
+          
+          [default: 0]
+
+      --proofs-history.prefetch-threads &lt;THREADS&gt;
+          Parallel readers that warm the proofs storage's page cache ahead of persistence (0 to 64). `0` (default) disables warming. Warming reads the pages each buffered block and the next prunes will touch, so the single-threaded persistence transaction waits on fewer disk reads
           
           [default: 0]
 
