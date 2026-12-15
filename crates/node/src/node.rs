@@ -33,8 +33,7 @@ use world_chain_evm::WorldChainExecutorBuilder;
 /// Primitive types for a World Chain node implementation.
 ///
 /// This trait parameterizes `NodeTypes` inherited via `WorldChainNode<T>`.
-/// Allows `WorldChainNode<T>` to be fully generic over the Engine, Transaction, Block, and Receipt primitives
-/// while inheriting a unified testing harness generic over `T: WorldChainNodeContext`.
+/// The OP storage backend requires OP transactions. Contexts can still select the engine and receipts.
 pub trait WorldChainNodePrimitiveTypes:
     Sized + From<WorldChainNodeConfig> + Clone + Debug + Unpin + Send + Sync + 'static
 where
@@ -43,9 +42,10 @@ where
 {
     /// Primitive block, receipt, and signed transaction types used by the node.
     type Primitives: NodePrimitives<
+            SignedTx = OpTxEnvelope,
             BlockHeader = Header,
-            Block = Block<TxTy<Self::Primitives>>,
-            BlockBody = BlockBody<TxTy<Self::Primitives>>,
+            Block = Block<OpTxEnvelope>,
+            BlockBody = BlockBody<OpTxEnvelope>,
         >;
 
     /// Engine payload types used by the node.
@@ -78,9 +78,7 @@ pub trait WorldChainNodeContext<N: FullNodeTypes<Types = WorldChainNode<Self>>>:
 
     /// The transaction pool type used by this node context.
     ///
-    /// Production nodes use the existing World Chain pool. Native-AA test
-    /// contexts can introduce a pool parameterized over `WorldChainTxEnvelope`
-    /// in a stacked change without changing the node type itself.
+    /// Production nodes use the World Chain pool with OP transaction envelopes.
     type Pool: TransactionPool + Unpin + 'static;
 
     /// The network builder for establishing P2P connections and protocol handling.
@@ -233,7 +231,7 @@ where
 impl<T: WorldChainNodePrimitiveTypes> NodeTypes for WorldChainNode<T> {
     type Primitives = T::Primitives;
     type ChainSpec = T::ChainSpec;
-    type Storage = OpStorage<TxTy<T::Primitives>>;
+    type Storage = OpStorage;
     type Payload = T::Payload;
 }
 

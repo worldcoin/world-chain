@@ -73,9 +73,7 @@ pub trait PayloadBuilderCtx: Send + Sync {
     ///
     /// Contains the target timestamp, fee recipient, gas limit, and other parameters
     /// that the consensus client has determined for this block slot.
-    fn attributes(
-        &self,
-    ) -> &OpPayloadBuilderAttributes<TxTy<<Self::Evm as ConfigureEvm>::Primitives>>;
+    fn attributes(&self) -> &OpPayloadBuilderAttributes;
 
     /// Calculates transaction selection criteria based on current network conditions.
     ///

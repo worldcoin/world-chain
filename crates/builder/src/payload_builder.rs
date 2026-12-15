@@ -49,14 +49,14 @@ use world_chain_primitives::access_list::FlashblockAccessList;
 
 use reth_optimism_node::{OpNextBlockEnvAttributes, OpRethReceiptBuilder, txpool::OpPooledTx};
 use reth_optimism_payload_builder::{
-    builder::{ExecutionInfo, OpPayloadTransactions},
+    builder::ExecutionInfo,
     config::OpBuilderConfig,
     payload::{OpBuiltPayload, OpPayloadAttrs, OpPayloadBuilderAttributes},
 };
 use reth_optimism_primitives::{
     OpPrimitives, OpReceipt, OpTransactionSigned, transaction::OpTransaction,
 };
-use reth_payload_util::{NoopPayloadTransactions, PayloadTransactions};
+use reth_payload_util::{BestPayloadTransactions, NoopPayloadTransactions, PayloadTransactions};
 use reth_provider::{
     BlockExecutionOutput, ChainSpecProvider, ProviderError, StateProvider, StateProviderFactory,
 };
@@ -71,7 +71,7 @@ use world_chain_chainspec::WorldChainSpec;
 ///
 /// A payload builder
 #[derive(Debug, Clone)]
-pub struct FlashblocksPayloadBuilder<Pool, Client, CtxBuilder, Txs = ()> {
+pub struct FlashblocksPayloadBuilder<Pool, Client, CtxBuilder> {
     /// The type responsible for creating the evm.
     pub evm_config: WorldChainEvmConfig,
     /// Transaction pool.
@@ -82,18 +82,15 @@ pub struct FlashblocksPayloadBuilder<Pool, Client, CtxBuilder, Txs = ()> {
     pub builder_config: OpBuilderConfig,
     /// Whether to enable Block Access List (BAL) generation.
     pub bal_enabled: bool,
-    /// Iterator over best transactions from the pool.
-    pub best_transactions: Txs,
     /// Context builder for the payload.
     pub ctx_builder: CtxBuilder,
     /// Metrics recorder for the payload build pipeline.
     pub metrics: Arc<PayloadBuildMetrics>,
 }
 
-impl<Pool, Client, CtxBuilder, Txs> FlashblocksPayloadBuilder<Pool, Client, CtxBuilder, Txs>
+impl<Pool, Client, CtxBuilder> FlashblocksPayloadBuilder<Pool, Client, CtxBuilder>
 where
     Client: StateProviderFactory + ChainSpecProvider<ChainSpec = WorldChainSpec> + Clone,
-    Txs: OpPayloadTransactions<Pool::Transaction>,
     Pool: TransactionPool<Transaction: OpPooledTx<Consensus = OpTxEnvelope>>,
     CtxBuilder: PayloadBuilderCtxBuilder<
             Client,
@@ -112,7 +109,7 @@ where
     /// a result indicating success with the payload or an error in case of failure.    
     fn build_payload<'a, T>(
         &self,
-        args: BuildArguments<OpPayloadBuilderAttributes<OpTxEnvelope>, OpBuiltPayload>,
+        args: BuildArguments<OpPayloadBuilderAttributes, OpBuiltPayload>,
         best: impl Fn(BestTransactionsAttributes) -> T + Send + Sync + 'a,
         committed_payload: Option<&OpBuiltPayload>,
     ) -> Result<(BuildOutcome<OpBuiltPayload>, Option<FlashblockAccessList>), PayloadBuilderError>
@@ -173,12 +170,11 @@ where
     }
 }
 
-impl<Pool, Client, CtxBuilder, Txs> PayloadBuilder
-    for FlashblocksPayloadBuilder<Pool, Client, CtxBuilder, Txs>
+impl<Pool, Client, CtxBuilder> PayloadBuilder
+    for FlashblocksPayloadBuilder<Pool, Client, CtxBuilder>
 where
     Client: Clone + StateProviderFactory + ChainSpecProvider<ChainSpec = WorldChainSpec>,
     Pool: TransactionPool<Transaction: OpPooledTx<Consensus = OpTxEnvelope>>,
-    Txs: OpPayloadTransactions<Pool::Transaction>,
     CtxBuilder: PayloadBuilderCtxBuilder<
             Client,
             WorldChainEvmConfig,
@@ -197,8 +193,7 @@ where
         self.build_payload(
             converted_args,
             |attrs| {
-                self.best_transactions
-                    .best_transactions(self.pool.clone(), attrs)
+                BestPayloadTransactions::new(self.pool.best_transactions_with_attributes(attrs))
             },
             None,
         )
@@ -238,12 +233,11 @@ where
     }
 }
 
-impl<Pool, Client, CtxBuilder, Txs> FlashblockPayloadBuilder
-    for FlashblocksPayloadBuilder<Pool, Client, CtxBuilder, Txs>
+impl<Pool, Client, CtxBuilder> FlashblockPayloadBuilder
+    for FlashblocksPayloadBuilder<Pool, Client, CtxBuilder>
 where
     Client: Clone + StateProviderFactory + ChainSpecProvider<ChainSpec = WorldChainSpec>,
     Pool: TransactionPool<Transaction: OpPooledTx<Consensus = OpTxEnvelope>>,
-    Txs: OpPayloadTransactions<Pool::Transaction>,
     CtxBuilder: PayloadBuilderCtxBuilder<
             Client,
             WorldChainEvmConfig,
@@ -273,8 +267,7 @@ where
         self.build_payload(
             converted_args,
             |attrs| {
-                self.best_transactions
-                    .best_transactions(self.pool.clone(), attrs)
+                BestPayloadTransactions::new(self.pool.best_transactions_with_attributes(attrs))
             },
             committed_payload,
         )
@@ -285,10 +278,7 @@ where
 /// the RPC transaction bytes into typed transactions.
 fn convert_build_args(
     args: BuildArguments<OpPayloadAttrs, OpBuiltPayload>,
-) -> Result<
-    BuildArguments<OpPayloadBuilderAttributes<OpTxEnvelope>, OpBuiltPayload>,
-    PayloadBuilderError,
-> {
+) -> Result<BuildArguments<OpPayloadBuilderAttributes, OpBuiltPayload>, PayloadBuilderError> {
     let BuildArguments {
         config,
         cached_reads,

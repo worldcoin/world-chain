@@ -67,7 +67,7 @@ where
             PayloadBuilderCtx: PayloadBuilderCtx<Transaction = Pool::Transaction>,
         > + 'static,
 {
-    type PayloadBuilder = FlashblocksPayloadBuilder<Pool, Node::Provider, CtxBuilder, ()>;
+    type PayloadBuilder = FlashblocksPayloadBuilder<Pool, Node::Provider, CtxBuilder>;
 
     async fn build_payload_builder(
         self,
@@ -85,7 +85,6 @@ where
             client: ctx.provider().clone(),
             builder_config: self.builder_config.inner,
             bal_enabled: self.builder_config.bal_enabled,
-            best_transactions: (),
             ctx_builder: self.ctx_builder,
             metrics: Arc::new(PayloadBuildMetrics::default()),
         };

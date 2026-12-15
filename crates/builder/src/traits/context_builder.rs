@@ -1,5 +1,4 @@
 use crate::traits::context::PayloadBuilderCtx;
-use op_alloy_consensus::OpTxEnvelope;
 use reth_basic_payload_builder::PayloadConfig;
 use reth_evm::ConfigureEvm;
 use reth_optimism_node::{OpBuiltPayload, OpPayloadBuilderAttributes};
@@ -33,7 +32,7 @@ use reth_tasks::CancelOnDrop;
 ///         evm: WorldChainEvmConfig,
 ///         da_config: OpDAConfig,
 ///         chain_spec: Arc<WorldChainSpec>,
-///         config: PayloadConfig<OpPayloadBuilderAttributes<OpTxEnvelope>, Header>,
+///         config: PayloadConfig<OpPayloadBuilderAttributes, Header>,
 ///         cancel: &CancelOnDrop,
 ///         best_payload: Option<OpBuiltPayload>,
 ///     ) -> Self::PayloadBuilderCtx {
@@ -85,11 +84,11 @@ pub trait PayloadBuilderCtxBuilder<Provider, EvmConfig: ConfigureEvm, ChainSpec>
         evm: EvmConfig,
         builder_config: OpBuilderConfig,
         config: PayloadConfig<
-            OpPayloadBuilderAttributes<OpTxEnvelope>,
+            OpPayloadBuilderAttributes,
             HeaderTy<<EvmConfig as ConfigureEvm>::Primitives>,
         >,
         cancel: &CancelOnDrop,
-        best_payload: Option<OpBuiltPayload<<EvmConfig as ConfigureEvm>::Primitives>>,
+        best_payload: Option<OpBuiltPayload>,
     ) -> Self::PayloadBuilderCtx
     where
         Self: Sized;

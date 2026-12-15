@@ -2,7 +2,7 @@ use alloy_consensus::{SignableTransaction, TxEip1559, TxEip2930, TxEip7702, TxLe
 use alloy_eips::Encodable2718;
 use alloy_primitives::{Bytes, Signature};
 use op_alloy_consensus::{OpTxEnvelope, TxDeposit, build_post_exec_tx};
-use world_chain_chainspec::WorldChainSpec;
+use world_chain_chainspec::{WorldChainSpec, WorldChainSpecExt};
 use world_chain_primitives::{
     flashblocks::{Flashblock, recovered_block_from_flashblocks},
     primitives::{ExecutionPayloadBaseV1, ExecutionPayloadFlashblockDeltaV1, FlashblocksPayloadV1},

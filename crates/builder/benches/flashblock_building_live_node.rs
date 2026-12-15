@@ -87,7 +87,7 @@ fn build_live_payload_builder<Pool, Client>(
     client: Client,
     evm_config: WorldChainEvmConfig,
     bal_enabled: bool,
-) -> FlashblocksPayloadBuilder<Pool, Client, WorldChainPayloadBuilderCtxBuilder, ()>
+) -> FlashblocksPayloadBuilder<Pool, Client, WorldChainPayloadBuilderCtxBuilder>
 where
     Pool: Clone,
     Client: Clone,
@@ -98,7 +98,6 @@ where
         client,
         builder_config: OpBuilderConfig::default(),
         bal_enabled,
-        best_transactions: (),
         ctx_builder: WorldChainPayloadBuilderCtxBuilder {
             verified_blockspace_capacity: 70,
             pbh_entry_point: PBH_DEV_ENTRYPOINT,

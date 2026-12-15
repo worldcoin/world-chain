@@ -1,29 +1,23 @@
 //! World Chain node add-ons.
 
-use core::marker::PhantomData;
 use crossbeam_channel::Receiver;
 use eyre::eyre::eyre;
 
-use alloy_consensus::{Block, BlockBody, Header};
-use alloy_primitives::Sealed;
-use op_alloy_consensus::{OpTransaction, TxPostExec};
+use alloy_consensus::Header;
 use reth_chainspec::{ChainSpecProvider, EthChainSpec};
 use reth_evm::{ConfigureEvm, EvmFactory, block::BlockExecutorFactory};
-use reth_node_api::{BuildNextEnv, FullNodeComponents, NodeAddOns, NodeTypes, PrimitivesTy};
+use reth_node_api::{FullNodeComponents, NodeAddOns};
 use reth_node_builder::rpc::{
     BasicEngineValidatorBuilder, EngineApiBuilder, EngineValidatorAddOn, EngineValidatorBuilder,
     EthApiBuilder, Identity, PayloadValidatorBuilder, RethRpcAddOns, RethRpcMiddleware,
     RethRpcServerHandles, RpcAddOns, RpcContext, RpcHandle,
 };
 use reth_optimism_chainspec::OpHardfork;
-use reth_optimism_evm::ConfigurePostExecEvm;
+use reth_optimism_evm::{ConfigurePostExecEvm, OpNextBlockEnvAttributes};
 use reth_optimism_forks::OpHardforks;
-use reth_optimism_node::{OpEngineApiBuilder, txpool::OpPooledTx};
-use reth_optimism_payload_builder::{
-    OpPayloadBuilderAttributes, OpPayloadPrimitives,
-    config::{OpDAConfig, OpGasLimitConfig},
-};
-use reth_optimism_primitives::{OpReceipt, OpTransactionSigned};
+use reth_optimism_node::{OpEngineApiBuilder, OpNodeTypes, txpool::OpPooledTx};
+use reth_optimism_payload_builder::config::{OpDAConfig, OpGasLimitConfig};
+use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
 use reth_optimism_rpc::{
     SequencerClient as OpSequencerClient,
     eth::ext::OpEthExtApi,
@@ -31,7 +25,6 @@ use reth_optimism_rpc::{
     miner::{MinerApiExtServer, OpMinerExtApi},
     witness::{DebugExecutionWitnessApiServer, OpDebugWitnessApi},
 };
-use reth_primitives_traits::{FullSignedTx, NodePrimitives};
 use reth_provider::{
     BlockReaderIdExt, CanonStateSubscriptions, HeaderProvider, StateProviderFactory,
 };
@@ -63,35 +56,6 @@ use world_chain_rpc::{
 };
 use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
 
-/// Primitive bounds required by the OP RPC extensions used by World Chain.
-pub trait WorldChainRpcPrimitives<Tx>:
-    OpPayloadPrimitives<_Header = Header, _TX = Tx>
-    + NodePrimitives<
-        Receipt = OpReceipt,
-        SignedTx = Tx,
-        BlockHeader = Header,
-        BlockBody = BlockBody<Tx>,
-        Block = Block<Tx>,
-    >
-where
-    Tx: FullSignedTx + OpTransaction,
-{
-}
-
-impl<T, Tx> WorldChainRpcPrimitives<Tx> for T
-where
-    Tx: FullSignedTx + OpTransaction,
-    T: OpPayloadPrimitives<_Header = Header, _TX = Tx>
-        + NodePrimitives<
-            Receipt = OpReceipt,
-            SignedTx = Tx,
-            BlockHeader = Header,
-            BlockBody = BlockBody<Tx>,
-            Block = Block<Tx>,
-        >,
-{
-}
-
 /// Add-ons w.r.t. World Chain.
 ///
 /// This mirrors OP-Reth's add-ons while installing World Chain RPC extensions during add-on
@@ -101,10 +65,9 @@ pub struct WorldChainAddOns<
     N: FullNodeComponents,
     EthB: EthApiBuilder<N>,
     PVB,
-    EB = OpEngineApiBuilder<PVB>,
+    EB = OpEngineApiBuilder,
     EVB = BasicEngineValidatorBuilder<PVB>,
     RpcMiddleware = Identity,
-    Tx = OpTransactionSigned,
 > {
     /// Rpc add-ons responsible for launching the RPC servers and instantiating the RPC handlers
     /// and eth-api.
@@ -138,12 +101,9 @@ pub struct WorldChainAddOns<
     /// Witness oracle plumbing: the shared cache and the receiver drained by the collector thread.
     /// `Some` only when `--witness.collect` is set.
     witness: Option<(ExecutionWitnessHandle, Receiver<BlockExecutionWitness>)>,
-    /// Transaction type carried by the node primitives.
-    _tx: PhantomData<fn() -> Tx>,
 }
 
-impl<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx>
-    WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx>
+impl<N, EthB, PVB, EB, EVB, RpcMiddleware> WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware>
 where
     N: FullNodeComponents,
     EthB: EthApiBuilder<N>,
@@ -183,13 +143,11 @@ where
             flashblock_evidence,
             flashblocks_coordinator,
             witness,
-            _tx: PhantomData,
         }
     }
 }
 
-impl<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx>
-    WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx>
+impl<N, EthB, PVB, EB, EVB, RpcMiddleware> WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware>
 where
     N: FullNodeComponents,
     EthB: EthApiBuilder<N>,
@@ -198,7 +156,7 @@ where
     pub fn with_engine_api<T>(
         self,
         engine_api_builder: T,
-    ) -> WorldChainAddOns<N, EthB, PVB, T, EVB, RpcMiddleware, Tx> {
+    ) -> WorldChainAddOns<N, EthB, PVB, T, EVB, RpcMiddleware> {
         let Self {
             rpc_add_ons,
             da_config,
@@ -240,7 +198,7 @@ where
     pub fn with_payload_validator<T>(
         self,
         payload_validator_builder: T,
-    ) -> WorldChainAddOns<N, EthB, T, EB, EVB, RpcMiddleware, Tx> {
+    ) -> WorldChainAddOns<N, EthB, T, EB, EVB, RpcMiddleware> {
         let Self {
             rpc_add_ons,
             da_config,
@@ -282,7 +240,7 @@ where
     pub fn with_engine_validator<T>(
         self,
         engine_validator_builder: T,
-    ) -> WorldChainAddOns<N, EthB, PVB, EB, T, RpcMiddleware, Tx> {
+    ) -> WorldChainAddOns<N, EthB, PVB, EB, T, RpcMiddleware> {
         let Self {
             rpc_add_ons,
             da_config,
@@ -324,7 +282,7 @@ where
     pub fn with_rpc_middleware<T>(
         self,
         rpc_middleware: T,
-    ) -> WorldChainAddOns<N, EthB, PVB, EB, EVB, T, Tx> {
+    ) -> WorldChainAddOns<N, EthB, PVB, EB, EVB, T> {
         let Self {
             rpc_add_ons,
             da_config,
@@ -383,21 +341,17 @@ where
     }
 }
 
-impl<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx> NodeAddOns<N>
-    for WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx>
+impl<N, EthB, PVB, EB, EVB, RpcMiddleware> NodeAddOns<N>
+    for WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware>
 where
     N: FullNodeComponents<
-            Types: NodeTypes<ChainSpec = WorldChainSpec>,
+            Types: OpNodeTypes,
             Evm: ConfigurePostExecEvm<
-                NextBlockEnvCtx: BuildNextEnv<
-                    OpPayloadBuilderAttributes<Tx>,
-                    Header,
-                    WorldChainSpec,
-                >,
+                Primitives = OpPrimitives,
+                NextBlockEnvCtx = OpNextBlockEnvAttributes,
             >,
-            Pool: TransactionPool<Transaction: OpPooledTx<Consensus = Tx>>,
+            Pool: TransactionPool<Transaction: OpPooledTx<Consensus = OpTransactionSigned>>,
         >,
-    PrimitivesTy<N::Types>: WorldChainRpcPrimitives<Tx>,
     N::Provider: BlockReaderIdExt
         + ChainSpecProvider<ChainSpec = WorldChainSpec>
         + HeaderProvider<Header = Header>
@@ -412,7 +366,6 @@ where
     EB: EngineApiBuilder<N>,
     EVB: EngineValidatorBuilder<N>,
     RpcMiddleware: RethRpcMiddleware,
-    Tx: FullSignedTx + OpTransaction + From<Sealed<TxPostExec>>,
     <<N::Evm as ConfigureEvm>::BlockExecutorFactory as BlockExecutorFactory>::EvmFactory:
         EvmFactory<Tx = OpTx>,
 {
@@ -517,7 +470,7 @@ where
             ctx.node.provider().clone(),
             evm_config.clone(),
         );
-        let debug_ext = OpDebugWitnessApi::<_, _, _, OpPayloadBuilderAttributes<Tx>>::new(
+        let debug_ext = OpDebugWitnessApi::new(
             ctx.node.provider().clone(),
             ctx.node.task_executor().clone(),
             builder,
@@ -689,21 +642,17 @@ where
     }
 }
 
-impl<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx> RethRpcAddOns<N>
-    for WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx>
+impl<N, EthB, PVB, EB, EVB, RpcMiddleware> RethRpcAddOns<N>
+    for WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware>
 where
     N: FullNodeComponents<
-            Types: NodeTypes<ChainSpec = WorldChainSpec>,
+            Types: OpNodeTypes,
             Evm: ConfigurePostExecEvm<
-                NextBlockEnvCtx: BuildNextEnv<
-                    OpPayloadBuilderAttributes<Tx>,
-                    Header,
-                    WorldChainSpec,
-                >,
+                Primitives = OpPrimitives,
+                NextBlockEnvCtx = OpNextBlockEnvAttributes,
             >,
-            Pool: TransactionPool<Transaction: OpPooledTx<Consensus = Tx>>,
+            Pool: TransactionPool<Transaction: OpPooledTx<Consensus = OpTransactionSigned>>,
         >,
-    PrimitivesTy<N::Types>: WorldChainRpcPrimitives<Tx>,
     N::Provider: BlockReaderIdExt
         + ChainSpecProvider<ChainSpec = WorldChainSpec>
         + HeaderProvider<Header = Header>
@@ -717,7 +666,6 @@ where
     EB: EngineApiBuilder<N>,
     EVB: EngineValidatorBuilder<N>,
     RpcMiddleware: RethRpcMiddleware,
-    Tx: FullSignedTx + OpTransaction + From<Sealed<TxPostExec>>,
     <<N::Evm as ConfigureEvm>::BlockExecutorFactory as BlockExecutorFactory>::EvmFactory:
         EvmFactory<Tx = OpTx>,
 {
@@ -728,8 +676,8 @@ where
     }
 }
 
-impl<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx> EngineValidatorAddOn<N>
-    for WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware, Tx>
+impl<N, EthB, PVB, EB, EVB, RpcMiddleware> EngineValidatorAddOn<N>
+    for WorldChainAddOns<N, EthB, PVB, EB, EVB, RpcMiddleware>
 where
     N: FullNodeComponents,
     EthB: EthApiBuilder<N>,

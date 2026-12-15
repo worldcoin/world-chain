@@ -15,7 +15,7 @@ use tracing::{debug, info, warn};
 use world_chain_chainspec::{
     JOVIAN_UPGRADE_TIMESTAMP_MAINNET, JOVIAN_UPGRADE_TIMESTAMP_SEPOLIA,
     KARST_UPGRADE_TIMESTAMP_MAINNET, KARST_UPGRADE_TIMESTAMP_SEPOLIA, WorldChainHardfork,
-    WorldChainSpec,
+    WorldChainSpec, WorldChainSpecExt,
 };
 
 pub mod builder;
@@ -685,7 +685,9 @@ mod tests {
             .as_mut()
             .expect("Flashblocks")
             .authorizer_vk = Some(ed25519_dalek::SigningKey::from_bytes(&[8; 32]).verifying_key());
-        let mut node = NodeConfig::new(Arc::new(WorldChainSpec::from_genesis(Genesis::default())));
+        let mut node = NodeConfig::new(Arc::new(WorldChainSpec::from_world_genesis(
+            Genesis::default(),
+        )));
         assert!(
             mismatched
                 .into_config(&mut node)
@@ -723,7 +725,7 @@ mod tests {
     }
 
     fn into_world_config(parsed: CommandParserWithRpc) -> WorldChainNodeConfig {
-        let spec = WorldChainSpec::from_genesis(Genesis::default());
+        let spec = WorldChainSpec::from_world_genesis(Genesis::default());
         let mut node_config = NodeConfig::new(Arc::new(spec));
         node_config.rpc = parsed.rpc;
         parsed.world.into_config(&mut node_config).unwrap()
@@ -767,8 +769,9 @@ mod tests {
             argv.extend(extras);
             let parsed =
                 CommandParser::try_parse_from(argv).expect("structurally valid mixed flags");
-            let mut node =
-                NodeConfig::new(Arc::new(WorldChainSpec::from_genesis(Genesis::default())));
+            let mut node = NodeConfig::new(Arc::new(WorldChainSpec::from_world_genesis(
+                Genesis::default(),
+            )));
             let error = parsed
                 .world
                 .into_config(&mut node)
@@ -817,8 +820,9 @@ mod tests {
                 argv.extend(["--pbh.verified-blockspace-capacity", capacity]);
             }
             let parsed = CommandParser::try_parse_from(argv).expect("publication CLI");
-            let mut node =
-                NodeConfig::new(Arc::new(WorldChainSpec::from_genesis(Genesis::default())));
+            let mut node = NodeConfig::new(Arc::new(WorldChainSpec::from_world_genesis(
+                Genesis::default(),
+            )));
             let error = parsed
                 .world
                 .into_config(&mut node)
@@ -841,7 +845,9 @@ mod tests {
             "0000000000000000000000000000000000000000000000000000000000000001",
         ])
         .expect("mixed PBH/publication CLI");
-        let mut node = NodeConfig::new(Arc::new(WorldChainSpec::from_genesis(Genesis::default())));
+        let mut node = NodeConfig::new(Arc::new(WorldChainSpec::from_world_genesis(
+            Genesis::default(),
+        )));
         let error = parsed
             .world
             .into_config(&mut node)
@@ -926,7 +932,7 @@ mod tests {
 
         assert_eq!(args.builder.gas_limit, Some(25_000_000));
 
-        let spec = WorldChainSpec::from_genesis(Genesis::default());
+        let spec = WorldChainSpec::from_world_genesis(Genesis::default());
         let mut node_config = NodeConfig::new(Arc::new(spec));
 
         node_config.builder = args.builder;
@@ -973,6 +979,8 @@ mod tests {
             "v2",
             "--proofs-history.window",
             "302400",
+            "--proofs-history.prefetch-threads",
+            "4",
         ])
         .world;
 
@@ -982,6 +990,7 @@ mod tests {
             Some(reth_optimism_node::args::ProofsStorageVersion::V2)
         );
         assert_eq!(args.rollup.proofs_history_window.window, 302_400);
+        assert_eq!(args.rollup.proofs_history_prefetch_threads, 4);
         assert!(
             CommandParser::try_parse_from(["bin", "--proofs-history.storage-version", "v1",])
                 .is_err()
@@ -1060,7 +1069,7 @@ mod tests {
         ])
         .world;
 
-        let spec = WorldChainSpec::from_genesis(Genesis::default());
+        let spec = WorldChainSpec::from_world_genesis(Genesis::default());
         let mut node_config = NodeConfig::new(Arc::new(spec));
         let expected_path = node_config
             .datadir()
@@ -1129,7 +1138,7 @@ mod tests {
             unsafe_block_evidence_url: None,
         };
 
-        let spec = WorldChainSpec::from_genesis(Genesis::default());
+        let spec = WorldChainSpec::from_world_genesis(Genesis::default());
         let mut node_config = NodeConfig::new(Arc::new(spec));
         let config = args.into_config(&mut node_config).unwrap();
 
@@ -1153,7 +1162,7 @@ mod tests {
         assert!(parsed.world.preconfirmed_logs);
         let mut args = parsed.world;
         args.flashblocks.as_mut().unwrap().enabled = false;
-        let spec = WorldChainSpec::from_genesis(Genesis::default());
+        let spec = WorldChainSpec::from_world_genesis(Genesis::default());
         let mut config = NodeConfig::new(Arc::new(spec));
         assert!(args.into_config(&mut config).is_err());
     }
@@ -1210,8 +1219,9 @@ mod tests {
             "http://127.0.0.1:9545",
         ])
         .world;
-        let mut config =
-            NodeConfig::new(Arc::new(WorldChainSpec::from_genesis(Genesis::default())));
+        let mut config = NodeConfig::new(Arc::new(WorldChainSpec::from_world_genesis(
+            Genesis::default(),
+        )));
         config.rpc.rpc_max_response_size = 23.into();
         assert!(args.clone().into_config(&mut config).is_err());
         config.rpc.rpc_max_response_size = 24.into();

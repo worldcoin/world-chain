@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use eyre::eyre::{Result, bail};
 use reth_chainspec::{EthereumHardfork, ForkCondition};
-use world_chain_chainspec::{WorldChainHardfork, WorldChainSpec};
+use world_chain_chainspec::{WorldChainHardfork, WorldChainSpec, WorldChainSpecExt};
 
 /// Canonical hardfork order for local World Chain devnets.
 pub const WORLD_CHAIN_DEVNET_HARDFORK_ORDER: [WorldChainHardfork; 12] = [

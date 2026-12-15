@@ -612,8 +612,7 @@ fn deposit_tx_from_log(log: &Log) -> eyre::Result<Option<TxDeposit>> {
         opaque.len()
     );
 
-    let mint = u128::try_from(U256::from_be_slice(&opaque[..32]))
-        .context("EIP-7825 deposit bypass: deposit mint does not fit in u128")?;
+    let mint = U256::from_be_slice(&opaque[..32]);
     let value = U256::from_be_slice(&opaque[32..64]);
     let gas_limit = u64::from_be_bytes(opaque[64..72].try_into()?);
     let is_creation = match opaque[72] {

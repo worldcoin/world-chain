@@ -243,7 +243,7 @@ impl ChainSpecProvider for WorldChainNoopProvider {
 
     fn chain_spec(&self) -> Arc<WorldChainSpec> {
         let inner = MAINNET.clone().as_ref().to_owned();
-        Arc::new(WorldChainSpec::new(inner))
+        Arc::new(WorldChainSpec::from(inner))
     }
 }
 
@@ -626,8 +626,8 @@ impl StateProofProvider for WorldChainNoopProvider {
 
     fn multiproof_v2(
         &self,
-        _input: TrieInput,
         _targets: MultiProofTargetsV2,
+        _requires_masks: bool,
     ) -> ProviderResult<DecodedMultiProofV2> {
         Ok(DecodedMultiProofV2::default())
     }

@@ -33,7 +33,7 @@ use reth_optimism_payload_builder::{
 use reth_optimism_primitives::OpTransactionSigned;
 use reth_payload_primitives::BuildNextEnv;
 use reth_payload_util::PayloadTransactions;
-use reth_primitives_traits::{HeaderTy, Recovered, SealedHeader, TxTy};
+use reth_primitives_traits::{HeaderTy, Recovered, SealedHeader};
 use reth_provider::{BlockReaderIdExt, ChainSpecProvider, StateProviderFactory};
 use reth_tasks::CancelOnDrop;
 use reth_transaction_pool::{BestTransactionsAttributes, PoolTransaction, TransactionPool};
@@ -56,8 +56,7 @@ mod tests;
 /// Container type that holds all necessities to build a new payload.
 #[derive(Debug, Clone)]
 pub struct WorldChainPayloadBuilderCtx<Client: ChainSpecProvider> {
-    pub inner:
-        Arc<OpPayloadBuilderCtx<WorldChainEvmConfig, <Client as ChainSpecProvider>::ChainSpec>>,
+    pub inner: Arc<OpPayloadBuilderCtx<WorldChainEvmConfig>>,
     pub verified_blockspace_capacity: u8,
     pub pbh_entry_point: Address,
     pub pbh_signature_aggregator: Address,
@@ -81,7 +80,7 @@ impl<Client> WorldChainPayloadBuilderCtx<Client>
 where
     Client: StateProviderFactory
         + BlockReaderIdExt<Block = Block<OpTransactionSigned>>
-        + ChainSpecProvider<ChainSpec: OpHardforks>
+        + ChainSpecProvider<ChainSpec = WorldChainSpec>
         + Clone,
 {
     /// After computing the execution result and state we can commit changes to the database
@@ -113,7 +112,7 @@ impl<Client> PayloadBuilderCtx for WorldChainPayloadBuilderCtx<Client>
 where
     Client: StateProviderFactory
         + BlockReaderIdExt<Block = Block<OpTransactionSigned>>
-        + ChainSpecProvider<ChainSpec: OpHardforks>
+        + ChainSpecProvider<ChainSpec = WorldChainSpec>
         + Clone,
 {
     type Evm = WorldChainEvmConfig;
@@ -142,9 +141,7 @@ where
         self.inner.parent()
     }
 
-    fn attributes(
-        &self,
-    ) -> &OpPayloadBuilderAttributes<TxTy<<Self::Evm as ConfigureEvm>::Primitives>> {
+    fn attributes(&self) -> &OpPayloadBuilderAttributes {
         self.inner.attributes()
     }
 
@@ -485,11 +482,11 @@ where
         evm_config: WorldChainEvmConfig,
         builder_config: OpBuilderConfig,
         config: PayloadConfig<
-            OpPayloadBuilderAttributes<TxTy<<WorldChainEvmConfig as ConfigureEvm>::Primitives>>,
+            OpPayloadBuilderAttributes,
             HeaderTy<<WorldChainEvmConfig as ConfigureEvm>::Primitives>,
         >,
         cancel: &CancelOnDrop,
-        best_payload: Option<OpBuiltPayload<<WorldChainEvmConfig as ConfigureEvm>::Primitives>>,
+        best_payload: Option<OpBuiltPayload>,
     ) -> Self::PayloadBuilderCtx
     where
         Self: Sized,
@@ -534,7 +531,7 @@ pub fn spend_nullifiers_tx<DB, EVM, Client>(
 ) -> eyre::Result<Recovered<OpTransactionSigned>>
 where
     Client: StateProviderFactory
-        + ChainSpecProvider<ChainSpec: OpHardforks>
+        + ChainSpecProvider<ChainSpec = WorldChainSpec>
         + Send
         + Sync
         + BlockReaderIdExt<Block = Block<OpTransactionSigned>>

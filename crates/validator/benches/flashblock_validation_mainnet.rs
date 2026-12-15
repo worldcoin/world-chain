@@ -14,8 +14,8 @@ use reth_provider::{
     providers::{BlockchainProvider, RocksDBProvider, StaticFileProviderBuilder},
 };
 use reth_tasks::Runtime as RethRuntime;
-use world_chain_chainspec::WorldChainSpec;
-use world_chain_evm::{OpRethReceiptBuilder, WorldChainEvmConfig};
+use world_chain_chainspec::{WorldChainSpec, WorldChainSpecExt};
+use world_chain_evm::WorldChainEvmConfig;
 use world_chain_node::{context::WorldChainDefaultContext, node::WorldChainNode};
 use world_chain_p2p::protocol::{
     handler::FlashblocksHandle,
@@ -285,7 +285,7 @@ fn bench_process_flashblock_mainnet_block(c: &mut Criterion) {
     let rt = tokio::runtime::Runtime::new().expect("failed to build tokio runtime");
     let chain_spec = world_chain_mainnet_spec();
     let paths = bench_paths(chain_spec.clone());
-    let evm_config = WorldChainEvmConfig::new(chain_spec.clone(), OpRethReceiptBuilder::default());
+    let evm_config = WorldChainEvmConfig::optimism(chain_spec.clone());
     let provider = open_mainnet_provider(chain_spec.clone(), &paths)
         .expect("failed to open default World Chain mainnet node database");
     let block_number = bench_block_number();

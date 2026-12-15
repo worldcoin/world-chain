@@ -35,7 +35,7 @@ pub struct FlashblocksBlockBuilder<'a, N: NodePrimitives, Evm, R: OpReceiptBuild
         'a,
         OpBlockExecutorFactory<R>,
         OpBlockExecutor<Evm, R, WorldChainSpec>,
-        OpBlockAssembler<WorldChainSpec>,
+        OpBlockAssembler,
         N,
     >,
     pub committed_bundle: BundleState,

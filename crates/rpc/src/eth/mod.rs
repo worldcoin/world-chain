@@ -21,7 +21,7 @@ use reth_optimism_node::payload::OpExecData;
 use reth_optimism_primitives::OpPrimitives;
 use reth_optimism_rpc::{OpEthApi, OpEthApiBuilder, OpEthApiError, eth::OpRpcConvert};
 use reth_rpc_eth_api::{
-    EthApiTypes, FromEvmError, FullEthApiServer, RpcConvert, RpcNodeCore, RpcNodeCoreExt, RpcTypes,
+    EthApiTypes, FromEvmError, FullEthApiServer, RpcConvert, RpcNodeCore, RpcNodeCoreExt,
     helpers::{
         EthApiSpec, EthFees, EthState, EthSubscriptions, GetBlockAccessList, LoadFee,
         SpawnBlocking, Trace, pending_block::BuildPendingEnv,
@@ -277,25 +277,16 @@ where
 }
 
 /// Builds [`OpEthApi`] for Optimism.
-#[derive(Debug)]
-pub struct FlashblocksEthApiBuilder<NetworkT = Optimism> {
-    inner: OpEthApiBuilder<NetworkT>,
+#[derive(Debug, Default)]
+pub struct FlashblocksEthApiBuilder {
+    inner: OpEthApiBuilder,
     pending_block: Option<tokio::sync::watch::Receiver<Option<ExecutedBlock<OpPrimitives>>>>,
 }
 
-impl<NetworkT> Default for FlashblocksEthApiBuilder<NetworkT> {
-    fn default() -> Self {
-        Self {
-            inner: OpEthApiBuilder::default(),
-            pending_block: None,
-        }
-    }
-}
-
-impl<NetworkT> FlashblocksEthApiBuilder<NetworkT> {
+impl FlashblocksEthApiBuilder {
     /// Creates a [`OpEthApiBuilder`] instance from core components.
     pub const fn new(
-        inner: OpEthApiBuilder<NetworkT>,
+        inner: OpEthApiBuilder,
         pending_block: Option<tokio::sync::watch::Receiver<Option<ExecutedBlock<OpPrimitives>>>>,
     ) -> Self {
         Self {
@@ -305,7 +296,7 @@ impl<NetworkT> FlashblocksEthApiBuilder<NetworkT> {
     }
 }
 
-impl<N, NetworkT> EthApiBuilder<N> for FlashblocksEthApiBuilder<NetworkT>
+impl<N> EthApiBuilder<N> for FlashblocksEthApiBuilder
 where
     N: FullNodeComponents<
             Evm: ConfigureEvm<
@@ -318,15 +309,12 @@ where
                 Payload: PayloadTypes<ExecutionData = OpExecData>,
             >,
         >,
-    NetworkT: RpcTypes,
-    OpRpcConvert<N, NetworkT>: RpcConvert<Network = NetworkT> + Clone,
-    OpEthApi<N, OpRpcConvert<N, NetworkT>>:
-        FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
-    FlashblocksEthApi<N, OpRpcConvert<N, NetworkT>>:
-        FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
-    OpEthApiBuilder<NetworkT>: EthApiBuilder<N, EthApi = OpEthApi<N, OpRpcConvert<N, NetworkT>>>,
+    OpRpcConvert<N>: RpcConvert<Network = Optimism> + Clone,
+    OpEthApi<N, OpRpcConvert<N>>: FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
+    FlashblocksEthApi<N, OpRpcConvert<N>>: FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
+    OpEthApiBuilder: EthApiBuilder<N, EthApi = OpEthApi<N, OpRpcConvert<N>>>,
 {
-    type EthApi = FlashblocksEthApi<N, OpRpcConvert<N, NetworkT>>;
+    type EthApi = FlashblocksEthApi<N, OpRpcConvert<N>>;
 
     async fn build_eth_api(self, ctx: EthApiCtx<'_, N>) -> eyre::Result<Self::EthApi> {
         let inner = self.inner.build_eth_api(ctx).await?;

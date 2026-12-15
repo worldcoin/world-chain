@@ -1,3 +1,4 @@
+use crate::WorldChainSpecExt;
 use alloy_chains::Chain;
 use alloy_genesis::Genesis;
 use alloy_hardforks::Hardfork;

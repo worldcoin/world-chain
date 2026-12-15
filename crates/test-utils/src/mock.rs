@@ -42,7 +42,7 @@ use reth_trie::{
     StorageProof, TrieInput, updates::TrieUpdates,
 };
 use reth_trie_common::{DecodedMultiProofV2, ExecutionWitnessMode, MultiProofTargetsV2};
-use world_chain_chainspec::WorldChainSpec;
+use world_chain_chainspec::{WorldChainSpec, WorldChainSpecExt};
 
 /// A mock implementation for Provider interfaces.
 #[derive(Debug, Clone)]
@@ -73,7 +73,7 @@ impl Default for MockEthProvider {
             blocks: Default::default(),
             headers: Default::default(),
             accounts: Default::default(),
-            chain_spec: Arc::new(WorldChainSpec::from_genesis(Genesis::default())),
+            chain_spec: Arc::new(WorldChainSpec::from_world_genesis(Genesis::default())),
             state_roots: Default::default(),
         }
     }
@@ -692,8 +692,8 @@ impl StateProofProvider for MockEthProvider {
 
     fn multiproof_v2(
         &self,
-        _input: TrieInput,
         _targets: MultiProofTargetsV2,
+        _requires_masks: bool,
     ) -> ProviderResult<DecodedMultiProofV2> {
         Ok(DecodedMultiProofV2::default())
     }

@@ -87,8 +87,7 @@ pub struct BlockExecutionWitness {
 
 /// The underlying OP EVM configuration that [`WorldChainEvmConfig`] defaults to, fixed to World
 /// Chain's production primitives.
-pub(crate) type OpConfig =
-    OpEvmConfig<WorldChainSpec, OpPrimitives, OpRethReceiptBuilder, OpEvmFactory<OpTx>>;
+pub(crate) type OpConfig = OpEvmConfig;
 
 /// The bounds an inner EVM config `E` must satisfy to be wrapped by [`WorldChainEvmConfig`].
 ///
@@ -145,23 +144,16 @@ impl<E: EvmBounds> core::fmt::Debug for WorldChainEvmConfig<E> {
 }
 
 impl WorldChainEvmConfig<OpConfig> {
-    /// Creates a new configuration with the given chain spec and receipt builder.
+    /// Creates a configuration with World Chain's fork schedule and the OP receipt builder.
     ///
     /// Witness capture is disabled; arm it with [`with_witness_sender`](Self::with_witness_sender).
-    pub fn new(chain_spec: Arc<WorldChainSpec>, receipt_builder: OpRethReceiptBuilder) -> Self {
-        let inner = OpConfig::new(chain_spec, receipt_builder);
+    pub fn optimism(chain_spec: Arc<WorldChainSpec>) -> Self {
+        let inner = OpConfig::optimism(chain_spec);
         let factory = WorldChainBlockExecutorFactory::<OpConfig>::new(
             inner.block_executor_factory().clone(),
             None,
         );
         Self { inner, factory }
-    }
-
-    /// Creates a new configuration for OP chains with the default receipt builder.
-    ///
-    /// Witness capture is disabled; arm it with [`with_witness_sender`](Self::with_witness_sender).
-    pub fn optimism(chain_spec: Arc<WorldChainSpec>) -> Self {
-        Self::new(chain_spec, OpRethReceiptBuilder::default())
     }
 
     /// Returns the chain spec associated with this configuration.
@@ -324,16 +316,14 @@ where
     type EVM = WorldChainEvmConfig;
 
     async fn build_evm(self, ctx: &BuilderContext<Node>) -> eyre::Result<Self::EVM> {
-        Ok(
-            WorldChainEvmConfig::new(ctx.chain_spec(), OpRethReceiptBuilder::default())
-                .with_witness_sender(self.0),
-        )
+        Ok(WorldChainEvmConfig::optimism(ctx.chain_spec()).with_witness_sender(self.0))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use world_chain_chainspec::WorldChainSpecExt;
 
     #[test]
     fn world_chain_config_passthrough_construction() {

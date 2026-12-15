@@ -241,7 +241,7 @@ lazy_static::lazy_static! {
 
     /// EVM configuration for tests
     pub static ref EVM_CONFIG: WorldChainEvmConfig =
-        WorldChainEvmConfig::new(CHAIN_SPEC.clone(), OpRethReceiptBuilder::default());
+        WorldChainEvmConfig::optimism(CHAIN_SPEC.clone());
 
     pub static ref BLOCK_EXECUTION_CTX: OpBlockExecutionCtx = OpBlockExecutionCtx {
         parent_beacon_block_root: Some(FixedBytes::ZERO),
@@ -1205,8 +1205,8 @@ impl reth_provider::StateProofProvider for TestStateProvider {
 
     fn multiproof_v2(
         &self,
-        _input: reth_trie_common::TrieInput,
         _targets: reth_trie_common::MultiProofTargetsV2,
+        _requires_masks: bool,
     ) -> ProviderResult<reth_trie_common::DecodedMultiProofV2> {
         unimplemented!()
     }
@@ -1482,10 +1482,10 @@ impl reth_provider::StateProofProvider for BenchProvider {
 
     fn multiproof_v2(
         &self,
-        input: reth_trie_common::TrieInput,
         targets: reth_trie_common::MultiProofTargetsV2,
+        requires_masks: bool,
     ) -> ProviderResult<reth_trie_common::DecodedMultiProofV2> {
-        self.inner.multiproof_v2(input, targets)
+        self.inner.multiproof_v2(targets, requires_masks)
     }
 
     fn witness(

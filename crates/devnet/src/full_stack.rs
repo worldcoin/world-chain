@@ -34,7 +34,7 @@ use tokio::{
 };
 use tracing::{debug, info};
 use url::{Host, Url};
-use world_chain_chainspec::{WorldChainHardfork, WorldChainSpec};
+use world_chain_chainspec::{WorldChainHardfork, WorldChainSpec, WorldChainSpecExt};
 use world_chain_test_utils::DEV_CHAIN_ID;
 
 use crate::{
@@ -993,7 +993,7 @@ fn l2_base_fee_params(rollup_config: &serde_json::Map<String, Value>) -> Result<
 fn l2_genesis_hash(genesis: &Value) -> Result<String> {
     let genesis: Genesis = serde_json::from_value(genesis.clone())
         .wrap_err("failed to parse patched L2 genesis for hash derivation")?;
-    let spec = WorldChainSpec::from_genesis(genesis);
+    let spec = WorldChainSpec::from_world_genesis(genesis);
     Ok(format!("{:#x}", spec.genesis_hash()))
 }
 

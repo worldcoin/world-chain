@@ -1,14 +1,9 @@
 use alloy_rpc_types::engine::ClientVersionV1;
 use ed25519_dalek::VerifyingKey;
-use reth_node_api::{
-    AddOnsContext, EngineApiValidator, EngineTypes, FullNodeComponents, NodeTypes,
-};
+use reth_node_api::{AddOnsContext, EngineApiValidator, FullNodeComponents};
 use reth_node_builder::rpc::{EngineApiBuilder, PayloadValidatorBuilder};
-use reth_node_core::{
-    primitives::EthereumHardforks,
-    version::{CLIENT_CODE, version_metadata},
-};
-use reth_optimism_node::{OP_NAME_CLIENT, payload::OpExecData};
+use reth_node_core::version::{CLIENT_CODE, version_metadata};
+use reth_optimism_node::{OP_NAME_CLIENT, OpEngineTypes, OpNodeTypes};
 use reth_optimism_rpc::{OP_ENGINE_CAPABILITIES, OpEngineApi};
 use reth_payload_builder::PayloadStore;
 use reth_rpc_engine_api::{EngineApi, EngineCapabilities};
@@ -45,22 +40,11 @@ impl<EV: Default> Default for FlashblocksEngineApiBuilder<EV> {
 
 impl<N, EV> EngineApiBuilder<N> for FlashblocksEngineApiBuilder<EV>
 where
-    N: FullNodeComponents<
-        Types: NodeTypes<
-            ChainSpec: EthereumHardforks + Clone,
-            Payload: EngineTypes<ExecutionData = OpExecData>,
-        >,
-    >,
+    N: FullNodeComponents<Types: OpNodeTypes>,
     EV: PayloadValidatorBuilder<N>,
-    EV::Validator: EngineApiValidator<<N::Types as NodeTypes>::Payload> + Clone,
+    EV::Validator: EngineApiValidator<OpEngineTypes> + Clone,
 {
-    type EngineApi = OpEngineApiExt<
-        N::Provider,
-        <N::Types as NodeTypes>::Payload,
-        N::Pool,
-        EV::Validator,
-        <N::Types as NodeTypes>::ChainSpec,
-    >;
+    type EngineApi = OpEngineApiExt<N::Provider, N::Pool, EV::Validator>;
 
     async fn build_engine_api(
         self,

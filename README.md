@@ -47,11 +47,11 @@ World Chain is a blockchain designed for humans. It prioritizes scalability and 
 
 ## Versioning
 
-World Chain's major and minor version numbers are aligned with the underlying reth release line. For a World Chain `X.Y.Z` release, `X.Y` must match reth's `X.Y`. World Chain patch versions are released independently and do not need to match the reth patch version.
+World Chain's major and minor version numbers are aligned with the upstream op-reth release line. For a World Chain `X.Y.Z` release, `X.Y` must match op-reth's `X.Y`. World Chain patch versions are released independently and do not need to match the op-reth patch version.
 
 The planned World Chain, OP-only and combined distributions for builders and RPC operators follow the [distribution input and asset contract](docs/distribution.md). OP components retain their own upstream-based versions.
 
-See the [v2.9.0 upgrade notes](docs/upgrading-v2.9.0.md) for RPC compatibility, resource defaults and rollout checks.
+See the [v2.12.0 upgrade notes](docs/upgrading-v2.12.0.md) for RPC compatibility, resource defaults and rollout checks.
 
 ## Development
 

@@ -158,7 +158,7 @@ pub struct BalBlockBuilder<'a, R: OpReceiptBuilder, N: NodePrimitives, Evm> {
     pub ctx: OpBlockExecutionCtx,
     pub transactions: Vec<Recovered<N::SignedTx>>,
     pub parent: &'a SealedHeader<N::BlockHeader>,
-    pub assembler: OpBlockAssembler<WorldChainSpec>,
+    pub assembler: OpBlockAssembler,
     pub access_list_sender: crossbeam_channel::Sender<FlashblockAccessList>,
     pub counter: BlockAccessIndexCounter,
     pub committed_bundle: BundleState,
