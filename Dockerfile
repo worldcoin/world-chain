@@ -14,8 +14,12 @@ ENV CARGO_HOME=/usr/local/cargo \
     RUSTC_WRAPPER=sccache \
     SCCACHE_DIR=/sccache
 
-FROM base AS planner
 WORKDIR /app
+# Select the same compiler before cargo-chef invokes Cargo and for the final build.
+COPY rust-toolchain.toml ./
+RUN rustc -Vv
+
+FROM base AS planner
 
 COPY . .
 
@@ -25,7 +29,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
   cargo chef prepare --recipe-path recipe.json
 
 FROM base AS builder
-WORKDIR /app
 
 # cast ships in the runtime image; 1.8.6+ carries the eMudhra distrust (rustls-webpki 0.103.16).
 RUN curl -L https://foundry.paradigm.xyz | bash && \
@@ -48,7 +51,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=secret,id=aws_secret_access_key,env=AWS_SECRET_ACCESS_KEY \
     --mount=type=secret,id=aws_session_token,env=AWS_SESSION_TOKEN \
     if [ -z "$SCCACHE_BUCKET" ]; then unset SCCACHE_BUCKET SCCACHE_REGION SCCACHE_S3_KEY_PREFIX; fi && \
-    cargo chef cook --locked --profile ${PROFILE} --bin ${WORLD_CHAIN_BUILDER_BIN} --features ${FEATURES} --recipe-path recipe.json
+    cargo chef cook --locked --profile ${PROFILE} --bin ${WORLD_CHAIN_BUILDER_BIN} --features ${FEATURES} --recipe-path recipe.json \
+    && sccache --show-stats
 
 ARG VERGEN_GIT_SHA
 ARG WORLD_CHAIN_RELEASE_VERSION
@@ -61,7 +65,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=secret,id=aws_secret_access_key,env=AWS_SECRET_ACCESS_KEY \
     --mount=type=secret,id=aws_session_token,env=AWS_SESSION_TOKEN \
     if [ -z "$SCCACHE_BUCKET" ]; then unset SCCACHE_BUCKET SCCACHE_REGION SCCACHE_S3_KEY_PREFIX; fi && \
-    cargo build --locked --profile ${PROFILE} --features ${FEATURES} --bin ${WORLD_CHAIN_BUILDER_BIN}
+    cargo build --locked --profile ${PROFILE} --features ${FEATURES} --bin ${WORLD_CHAIN_BUILDER_BIN} \
+    && sccache --show-stats
 
 # Deployments depend on sh wget and awscli v2
 FROM public.ecr.aws/docker/library/debian:bookworm-slim AS runtime-tools
