@@ -1,0 +1,47 @@
+name: Docker PR build
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "bin/world-chain/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".dockerignore"
+      - "Dockerfile"
+      - ".github/workflows/docker-pr.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build with the development profile
+    runs-on: arc-public-8xlarge-amd64-runner
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Compile World Chain
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          target: builder
+          platforms: linux/amd64
+          build-args: |
+            PROFILE=dev
+            VERGEN_GIT_SHA=${{ github.sha }}
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=world-chain-dev-amd64
+          cache-to: type=gha,scope=world-chain-dev-amd64,mode=max
