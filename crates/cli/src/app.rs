@@ -51,6 +51,21 @@ pub struct Cli<
 const STATE_MASKING_ARG: &str = "num_state_masking_blocks";
 const STATE_MASKING_UNSUPPORTED_HELP: &str =
     "--engine.num-state-masking-blocks must be 0 on world-chain: state masking is not supported";
+const SNAP_V2_ARG: &str = "snap_v2";
+
+fn configure_subcommand(cmd: clap::Command) -> clap::Command {
+    let node = cmd.get_name() == "node";
+    cmd.mut_args(|arg| {
+        if arg.get_id() == SNAP_V2_ARG || (node && arg.get_id() == STATE_MASKING_ARG) {
+            arg.hide(true)
+        } else if node && arg.get_id() == "chain" && arg.get_default_values().is_empty() {
+            arg.required_unless_present("dev")
+        } else {
+            arg
+        }
+    })
+    .mut_subcommands(configure_subcommand)
+}
 
 impl<C, Ext, Rpc> Cli<C, Ext, Rpc>
 where
@@ -58,28 +73,16 @@ where
     Ext: clap::Args + fmt::Debug,
     Rpc: RpcModuleValidator,
 {
-    /// Returns the clap command with state masking disabled and hidden, matching op-reth.
+    /// Builds the CLI with state masking disabled and unsupported flags hidden.
     pub fn command_with_state_masking_disabled() -> clap::Command {
         // If defaults were initialized elsewhere, the effective-value check still rejects masking.
         let _ = DefaultEngineValues::default()
             .with_num_state_masking_blocks(0)
             .try_init();
-        <Self as clap::CommandFactory>::command().mut_subcommands(|cmd| {
-            if cmd.get_name() == "node" {
-                cmd.mut_args(|arg| {
-                    if arg.get_id() == STATE_MASKING_ARG {
-                        arg.hide(true)
-                    } else {
-                        arg
-                    }
-                })
-            } else {
-                cmd
-            }
-        })
+        <Self as clap::CommandFactory>::command().mut_subcommands(configure_subcommand)
     }
 
-    /// Parses CLI arguments with state masking disabled, matching op-reth.
+    /// Parses CLI arguments, rejecting unsupported settings.
     pub fn parse_args() -> Self {
         match Self::try_parse_args_from(std::env::args_os()) {
             Ok(cli) => cli,
@@ -87,7 +90,7 @@ where
         }
     }
 
-    /// Parses CLI arguments from the given iterator, rejecting state masking.
+    /// Parses CLI arguments from the given iterator, rejecting state masking and snap/2.
     pub fn try_parse_args_from<I, T>(itr: I) -> Result<Self, clap::error::Error>
     where
         I: IntoIterator<Item = T>,
@@ -95,6 +98,17 @@ where
     {
         let mut cmd = Self::command_with_state_masking_disabled();
         let mut matches = cmd.try_get_matches_from_mut(itr)?;
+        // NetworkArgs also appears on nested commands such as stage run and p2p header.
+        let mut current = &matches;
+        while let Some((_, sub)) = current.subcommand() {
+            if matches!(sub.try_get_one::<bool>(SNAP_V2_ARG), Ok(Some(true))) {
+                return Err(cmd.error(
+                    clap::error::ErrorKind::ValueValidation,
+                    "--snap.v2 requires canonical block access lists that World Chain blocks do not carry",
+                ));
+            }
+            current = sub;
+        }
         // Check the effective value, including environment variables and previously set defaults.
         if let Some(node) = matches.subcommand_matches("node")
             && node
@@ -333,6 +347,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn commands_require_a_chain_unless_dev_is_selected() {
+        type TestCli = Cli<WorldChainSpecParser, WorldChainArgs>;
+        let err =
+            TestCli::try_parse_args_from(["world-chain", "node"]).expect_err("no implicit network");
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(err.to_string().contains("--chain"));
+        for command in ["init", "dump-genesis"] {
+            let err = TestCli::try_parse_args_from(["world-chain", command])
+                .expect_err("no implicit network");
+            assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        }
+        TestCli::try_parse_args_from(["world-chain", "node", "--dev"]).expect("dev chain");
+    }
+
+    #[test]
+    fn snap_v2_is_hidden_and_rejected_on_network_commands() {
+        type TestCli = Cli<WorldChainSpecParser, WorldChainArgs>;
+        for args in [
+            &["world-chain", "node"][..],
+            &[
+                "world-chain",
+                "stage",
+                "run",
+                "--from",
+                "0",
+                "--to",
+                "1",
+                "headers",
+            ],
+            &["world-chain", "p2p", "header", "1"],
+            &["world-chain", "p2p", "body", "1"],
+        ] {
+            let mut args = args.to_vec();
+            args.extend(["--chain", "dev"]);
+            TestCli::try_parse_args_from(&args).expect("default network options");
+            let help = TestCli::try_parse_args_from(args.iter().copied().chain(["--help"]))
+                .expect_err("help");
+            assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+            assert!(!help.to_string().contains("--snap.v2"));
+            args.push("--snap.v2");
+            let err = TestCli::try_parse_args_from(args).expect_err("snap/2 is unsupported");
+            assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+            assert!(err.to_string().contains("--snap.v2"));
+        }
+    }
+
+    #[test]
     fn rpc_concurrency_limits_require_positive_values() {
         for flag in [
             "--rpc.max-tracing-requests",
@@ -343,6 +404,8 @@ mod tests {
                 Cli::<WorldChainSpecParser, WorldChainArgs>::try_parse_args_from([
                     "world-chain",
                     "node",
+                    "--chain",
+                    "dev",
                     flag,
                     "0"
                 ])
@@ -352,6 +415,8 @@ mod tests {
             Cli::<WorldChainSpecParser, WorldChainArgs>::try_parse_args_from([
                 "world-chain",
                 "node",
+                "--chain",
+                "dev",
                 flag,
                 "1",
             ])
@@ -362,7 +427,14 @@ mod tests {
     #[test]
     fn state_masking_is_disabled() {
         for explicit_zero in [false, true] {
-            let mut args = vec!["world-chain", "node", "--engine.persistence-threshold", "7"];
+            let mut args = vec![
+                "world-chain",
+                "node",
+                "--chain",
+                "dev",
+                "--engine.persistence-threshold",
+                "7",
+            ];
             if explicit_zero {
                 args.extend(["--engine.num-state-masking-blocks", "0"]);
             }
@@ -382,6 +454,8 @@ mod tests {
             let err = Cli::<WorldChainSpecParser, WorldChainArgs>::try_parse_args_from([
                 "world-chain",
                 "node",
+                "--chain",
+                "dev",
                 "--engine.num-state-masking-blocks",
                 value,
             ])

@@ -316,6 +316,7 @@ tracing-test = { version = "0.2", features = ["no-env-filter"] }
 lazy_static = "1.4"
 proptest = "1.9.0"
 
+# Keep op-reth and World Chain on one Reth revision so shared types and backports match.
 [patch."https://github.com/ethereum-optimism/reth"]
 reth-basic-payload-builder = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }
 reth-chain-state = { git = "https://github.com/worldcoin/reth", rev = "6dacadfdc8c74586c2bccf74ef807d87c1e045fb" }

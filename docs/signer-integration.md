@@ -28,11 +28,10 @@ local key or remote configuration. Nodes without either hold no PBH signer and
 fail explicitly if asked to sign a nullifier transaction. There is no embedded
 default PBH private key or fallback after a remote failure.
 
-Either remote signer option enables protected mode. For PBH and publication,
-supply both signer configurations:
+Set `CHAIN` to the intended World Chain preset or genesis file. Either remote signer option enables protected mode. For PBH and publication, supply both signer configurations.
 
 ```sh
-world-chain node --builder.enabled \
+world-chain node --chain "$CHAIN" --builder.enabled \
   --builder.signer-config /run/secrets/pbh-signer.json \
   --flashblocks.enabled \
   --flashblocks.signer-config /run/secrets/publisher-signer.json
@@ -49,7 +48,7 @@ For publication on a network with PBH disabled, omit the PBH builder and its
 credentials and set zero reserved capacity explicitly:
 
 ```sh
-world-chain node --flashblocks.enabled \
+world-chain node --chain "$CHAIN" --flashblocks.enabled \
   --flashblocks.signer-config /run/secrets/publisher-signer.json \
   --flashblocks.authorizer-vk "$REVIEWED_AUTHORIZER_PUBLIC_KEY" \
   --pbh.verified-blockspace-capacity 0

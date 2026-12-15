@@ -11,3 +11,6 @@ pub use spec::{
     KARST_UPGRADE_TIMESTAMP_MAINNET, KARST_UPGRADE_TIMESTAMP_SEPOLIA, WorldChainSpec,
     WorldChainSpecExt,
 };
+
+/// Presets compatible with World Chain's fork schedule.
+pub const SUPPORTED_CHAINS: &[&str] = &["worldchain", "worldchain-sepolia", "dev"];

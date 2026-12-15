@@ -186,17 +186,17 @@ where
             self.config.builder_config.inner.da_config.clone(),
             self.config.builder_config.inner.gas_limit_config.clone(),
             self.config.args.rollup.sequencer.clone(),
-            Default::default(),
-            Default::default(),
-            false,
-            1_000_000,
-            false,
-            false,
-            None,
-            false,
-            None,
-            None,
-            None,
+            vec![],    // sequencer_headers
+            None,      // historical_rpc
+            false,     // enable_tx_conditional
+            1_000_000, // min_suggested_priority_fee
+            false,     // simulate_enabled
+            false,     // preconfirmed_logs
+            None,      // unsafe_block_evidence_url
+            false,     // flashblock_receipt_proofs
+            None,      // flashblock_evidence
+            None,      // flashblocks_coordinator
+            None,      // witness
         )
     }
 

@@ -47,8 +47,11 @@ pub trait WorldChainSpecExt: Sized {
 }
 
 impl WorldChainSpecExt for WorldChainSpec {
-    /// Parses a built-in OP stack chain spec and wraps it as a World Chain spec.
+    /// Only normalize presets that use World Chain's fork policy.
     fn parse_chain(s: &str) -> Option<Arc<Self>> {
+        if !crate::SUPPORTED_CHAINS.contains(&s) {
+            return None;
+        }
         generated_chain_value_parser(s)
             .map(|spec| Arc::new(Self::from_world_spec(spec.inner.clone())))
     }
@@ -463,12 +466,57 @@ fn fork_activation_order(condition: &ForkCondition) -> (u8, u64) {
 #[cfg(test)]
 mod tests {
     use alloy_genesis::Genesis;
-    use reth_chainspec::{Hardforks, Head};
+    use alloy_primitives::b256;
+    use reth_chainspec::{ForkHash, ForkId, Hardforks, Head};
     use reth_optimism_forks::{OpHardfork, OpHardforks};
 
     use crate::WorldChainSpecBuilder;
 
     use super::*;
+
+    #[test]
+    fn world_chain_genesis_and_fork_ids() {
+        // EIP-2124 CRC32 over registry genesis and distinct activation times, independent of normalization.
+        for (spec, genesis, jovian, karst, [isthmus_hash, jovian_hash, karst_hash]) in [
+            (
+                WorldChainSpec::mainnet(),
+                b256!("70d316d2e0973b62332ba2e9768dd7854298d7ffe77f0409ffdb8d859f2d3fa3"),
+                1_777_593_600,
+                1_789_992_000,
+                [0xfce41200_u32, 0x8f0e4ee7, 0xf113248b],
+            ),
+            (
+                WorldChainSpec::sepolia(),
+                b256!("f1deb67ee953f94d8545d2647918687fa8ba1f30fa6103771f11b7c483984070"),
+                1_777_161_600,
+                1_788_868_800,
+                [0x1053a4a6, 0x9d7efa8f, 0xd25ce337],
+            ),
+        ] {
+            assert_eq!(spec.genesis_hash(), genesis);
+            for (timestamp, hash, next) in [
+                (jovian - 1, isthmus_hash, jovian),
+                (jovian, jovian_hash, karst),
+                (karst - 1, jovian_hash, karst),
+                (karst, karst_hash, 0),
+            ] {
+                let head = Head {
+                    number: (timestamp - spec.genesis_header().timestamp) / 2,
+                    timestamp,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    spec.fork_id(&head),
+                    ForkId {
+                        hash: ForkHash(hash.to_be_bytes()),
+                        next
+                    },
+                    "{} at {timestamp}",
+                    spec.chain()
+                );
+            }
+        }
+    }
 
     #[test]
     fn world_networks_do_not_inherit_upstream_lagoon_activation() {
