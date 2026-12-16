@@ -270,6 +270,25 @@ Keep `distribution-inputs.json`, `build-record.json`, and the two ZIPs byte-iden
 The manual exact-artifact path below remains available for releases that already have a qualified payload. The workflow path supports release candidates and keeps the intermediate payloads in the private staging registry.
 
 
+### Verify staged images independently
+
+Dispatch **Release Qualification** from main after a successful preparation run.
+Supply that run ID, the full World Chain source commit and the canonical release
+version. The workflow verifies the preparation receipts, pulls each platform
+manifest by digest, checks installed executables, notices and CLI versions, and
+reopens the synthetic execution database after a clean restart. It records
+image verification evidence for Linux AMD64 and ARM64.
+
+Configure the qualification environment for main only. Set the
+`RELEASE_QUALIFICATION_REGION` variable and the
+`RELEASE_QUALIFICATION_REGISTRY` and `RELEASE_QUALIFICATION_ROLE` secrets.
+Give the workflow identity read access to the staging repository and keep
+release, package publishing, and deployment credentials outside that environment.
+
+The `release-image-verification-*` artifacts cover image identity and a local
+Engine API restart. Record the separate runtime acceptance result for the same
+digests before promotion.
+
 ### Binary payload assembly
 
 The binary assembler runs on a POSIX host with Python 3.9 or later and consumes

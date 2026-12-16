@@ -40,4 +40,5 @@ jobs:
           .github/workflows/review-policy-tests.yml
           .github/workflows/rust-ci.yml
           .github/workflows/release.yml
+          .github/workflows/release-qualification.yml
           .github/workflows/foundry.yml

@@ -1,0 +1,128 @@
+name: Release Qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful release preparation run ID
+        required: true
+        type: string
+      source_commit:
+        description: Full candidate Git commit
+        required: true
+        type: string
+      version:
+        description: Candidate release version including the v prefix
+        required: true
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+  INPUT_REF: ${{ inputs.source_commit }}
+  INPUT_VERSION: ${{ inputs.version }}
+
+jobs:
+  resolve:
+    name: Resolve approved build receipts
+    if: github.repository == 'worldcoin/world-chain' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate source and resolve the trusted build run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B .github/scripts/distribution-verify-source.py
+          python3 -B .github/scripts/distribution-verify-images.py \
+            --candidate-run "$CANDIDATE_RUN_ID" --commit "$INPUT_REF" --version "$INPUT_VERSION" \
+            --output "$RUNNER_TEMP/qualification-inputs" resolve
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qualification-inputs
+          path: ${{ runner.temp }}/qualification-inputs/*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  verify:
+    name: Verify installed images (${{ matrix.arch }})
+    needs: resolve
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: arc-public-8xlarge-amd64-runner
+          - arch: arm64
+            runner: arc-public-8xlarge-arm64-runner
+    runs-on: ${{ matrix.runner }}
+    environment:
+      name: release-qualification
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.RELEASE_QUALIFICATION_REGION }}
+      STAGING_IMAGE: ${{ secrets.RELEASE_QUALIFICATION_REGISTRY }}
+      STAGING_ROLE: ${{ secrets.RELEASE_QUALIFICATION_ROLE }}
+      PLATFORM: linux/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: qualification-inputs
+          path: ${{ runner.temp }}/qualification-inputs
+      - name: Require the dedicated read-only staging identity
+        run: |
+          if [[ -z "$STAGING_ROLE" || -z "$AWS_REGION" || -z "$STAGING_IMAGE" ]]; then
+            echo "::error::Release qualification registry access is not configured"
+            exit 1
+          fi
+          host="${STAGING_IMAGE%%/*}"
+          if [[ ! "$host" =~ ^[0-9]{12}\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com$ || "${BASH_REMATCH[1]}" != "$AWS_REGION" ]]; then
+            echo "::error::Release qualification requires a private ECR repository in the configured region"
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ env.STAGING_ROLE }}
+          mask-aws-account-id: true
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Read back pinned bytes and restart an isolated dev node
+        run: |
+          host="${STAGING_IMAGE%%/*}"
+          aws ecr get-login-password --region "$AWS_REGION" | \
+            docker login --username AWS --password-stdin "$host"
+          trap 'docker logout "$host" >/dev/null' EXIT
+          python3 -B .github/scripts/distribution-verify-images.py \
+            --candidate-run "$CANDIDATE_RUN_ID" --commit "$INPUT_REF" --version "$INPUT_VERSION" \
+            --output "$RUNNER_TEMP/release-image-verification.json" verify \
+            --registry "$STAGING_IMAGE" --platform "$PLATFORM" \
+            --receipt "$RUNNER_TEMP/qualification-inputs/${PLATFORM#linux/}.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-image-verification-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-image-verification.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
