@@ -184,6 +184,17 @@ def resolve(args):
             candidate.package.atomic_write(args.output / f"{arch}.json", candidate.package.json_bytes(receipt))
 
 
+def pull_platform(registry, target, pins):
+    reference = f'{registry}@{pins["manifest_digest"]}'
+    docker("pull", "--platform", target, reference, timeout=480)
+    repo_digests = json.loads(docker("image", "inspect", "--format", "{{json .RepoDigests}}", reference))
+    if not isinstance(repo_digests, list) or reference not in repo_digests:
+        raise ValueError("loaded image does not have the verified platform manifest reference")
+    if docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", reference) != target:
+        raise ValueError("loaded image platform does not match the qualification target")
+    return reference
+
+
 def verify(args):
     if not REGISTRY.fullmatch(args.registry):
         raise ValueError("expected a private ECR repository")
@@ -203,15 +214,11 @@ def verify(args):
         observed = {}
         for variant, index in receipt["images"].items():
             pins = candidate.images.platform_manifest(args.registry, index, target)
-            reference = f'{args.registry}@{pins["manifest_digest"]}'
-            docker("pull", "--platform", target, reference, timeout=480)
-            image = docker("image", "inspect", "--format", "{{.Id}}", reference)
-            if image != pins["config_digest"]:
-                raise ValueError(f"loaded {variant} config differs from the verified platform manifest")
-            candidate.check_image(variant, image, variant, target, hashes, version, args.commit,
+            reference = pull_platform(args.registry, target, pins)
+            candidate.check_image(variant, reference, variant, target, hashes, version, args.commit,
                                   manifest["components"])
             observed[variant] = {"index_digest": index, **pins}
-        smoke = dev_smoke(observed["combined"]["config_digest"], target)
+        smoke = dev_smoke(f'{args.registry}@{observed["combined"]["manifest_digest"]}', target)
         candidate.package.atomic_write(args.output, candidate.package.json_bytes({
             "schema_version": 1,
             "kind": "release-image-verification",

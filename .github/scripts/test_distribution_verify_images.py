@@ -79,5 +79,28 @@ class ReleaseImageReceipts(unittest.TestCase):
             self.resolve()
 
 
+class DockerPlatformReference(unittest.TestCase):
+    registry = "registry.example/staging"
+    pins = {"manifest_digest": digest(1), "config_digest": digest(2)}
+    reference = f'{registry}@{pins["manifest_digest"]}'
+
+    def test_pulls_and_returns_the_manifest_reference(self):
+        with patch.object(verify_images, "docker", side_effect=["", json.dumps([self.reference]), "linux/arm64"]) as docker:
+            self.assertEqual(self.reference, verify_images.pull_platform(self.registry, "linux/arm64", self.pins))
+        self.assertEqual(docker.call_args_list[0].args, ("pull", "--platform", "linux/arm64", self.reference))
+        self.assertTrue(all(call.args[-1] == self.reference for call in docker.call_args_list))
+
+    def test_rejects_an_image_without_the_verified_manifest(self):
+        different = self.registry + "@" + self.pins["config_digest"]
+        with patch.object(verify_images, "docker", side_effect=["", json.dumps([different])]):
+            with self.assertRaisesRegex(ValueError, "verified platform manifest"):
+                verify_images.pull_platform(self.registry, "linux/arm64", self.pins)
+
+    def test_rejects_the_wrong_image_platform(self):
+        with patch.object(verify_images, "docker", side_effect=["", json.dumps([self.reference]), "linux/amd64"]):
+            with self.assertRaisesRegex(ValueError, "platform does not match"):
+                verify_images.pull_platform(self.registry, "linux/arm64", self.pins)
+
+
 if __name__ == "__main__":
     unittest.main()
