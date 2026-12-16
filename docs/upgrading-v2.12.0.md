@@ -25,6 +25,10 @@ For a canary, retain an untouched follower or a consistent offline snapshot of t
 
 Review [Reth v2.8.0](https://github.com/paradigmxyz/reth/releases/tag/v2.8.0) for trace output, loopback HTTP compression and thread settings. The OP upgrade also [widens deposit mint values to 256 bits](https://github.com/ethereum-optimism/optimism/pull/24257). Protected builders target [signer v0.2.1](signer-integration.md). JSON-RPC remains the default and binary transport is opt-in.
 
+## Proof-history RPC
+
+Enable the `eth` namespace on the transport used for `eth_getProof`. The authenticated Engine endpoint continues to serve that method with JWT authentication. Enable `debug` on a private transport for any proof client that uses `debug_executePayload`, `debug_executionWitness` or `debug_proofsSyncStatus`. Verify each client can reach its intended transport before switching traffic. Keep access to the IPC socket restricted by filesystem permissions.
+
 ## Dispute game compatibility
 
 The v2.12.0-rc.1 source distribution retires the custom WIP-1006 game and workers. The native devnet and withdrawal helper use the OP Stack permissioned dispute game (type 1). The node upgrade does not change deployed contracts, respected game types or signer configuration.
