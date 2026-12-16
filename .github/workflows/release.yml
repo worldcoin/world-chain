@@ -130,7 +130,8 @@ jobs:
           fi
       - name: Resolve the reviewed source and changes
         run: |
-          source_commit=$(git rev-parse --verify --end-of-options "${INPUT_REF}^{commit}")
+          python3 .github/scripts/distribution-verify-source.py
+          source_commit="$INPUT_REF"
           version="v${INPUT_VERSION#v}"
           manifest_version=$(git cat-file blob "${source_commit}:Cargo.toml" | sed -n 's/^version = "\([^"]*\)"/\1/p')
           if [[ "$version" != "v$manifest_version" ]]; then
@@ -145,9 +146,14 @@ jobs:
           fi
           echo "SOURCE_COMMIT=$source_commit" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          previous=$(git describe --tags --match 'v*' --abbrev=0 "${source_commit}^" 2>/dev/null || true)
-          range="${previous:+$previous..}$source_commit"
-          git log --no-show-signature --pretty=format:'- %s' "$range" > prepared-changes.md
+          if [[ "$version" == v2.12.0-rc.1 ]]; then
+            cp docs/changes-v2.12.0-rc.1.md prepared-changes.md
+            echo "DOCUMENTATION_COMMIT=$source_commit" >> "$GITHUB_ENV"
+          else
+            previous=$(git describe --tags --match 'v*' --abbrev=0 "${source_commit}^" 2>/dev/null || true)
+            range="${previous:+$previous..}$source_commit"
+            git log --no-show-signature --pretty=format:'- %s' "$range" > prepared-changes.md
+          fi
       - name: Verify every asset and published OCI binding
         timeout-minutes: 40
         env:
@@ -262,9 +268,8 @@ jobs:
           persist-credentials: false
       - name: Check source version
         run: |
-          source_commit=$(git rev-parse --verify --end-of-options "${INPUT_REF}^{commit}")
-          test "$source_commit" = "$INPUT_REF"
-          git merge-base --is-ancestor "$source_commit" "${GITHUB_SHA}"
+          python3 .github/scripts/distribution-verify-source.py
+          source_commit="$INPUT_REF"
           version="v${INPUT_VERSION#v}"
           manifest_version=$(git cat-file blob "${source_commit}:Cargo.toml" | sed -n 's/^version = "\([^"]*\)"/\1/p')
           test "${version%-rc.*}" = "v$manifest_version"

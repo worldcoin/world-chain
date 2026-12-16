@@ -316,7 +316,10 @@ class WorkflowModeTest(unittest.TestCase):
         self.assertIn("name: dev", image_job)
         self.assertIn("packages: write", image_job)
         self.assertIn("distribution-publish-images.py", image_job)
-        self.assertIn("git merge-base --is-ancestor", image_job)
+        for job in (prepared_job, image_job):
+            self.assertIn("ref: ${{ github.workflow_sha }}", job)
+            self.assertIn("python3 .github/scripts/distribution-verify-source.py", job)
+        self.assertIn("cp docs/changes-v2.12.0-rc.1.md prepared-changes.md", prepared_job)
         self.assertNotIn("type=raw,value=latest", image_job)
 
 
