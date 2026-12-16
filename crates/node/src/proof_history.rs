@@ -12,6 +12,7 @@ use reth_optimism_rpc::{
     eth::proofs::{EthApiExt, EthApiOverrideServer},
 };
 use reth_optimism_trie::{OpProofsStorage, OpProofsStore, db::MdbxProofsStorage};
+use reth_rpc_server_types::RethRpcModule;
 use reth_tasks::TaskExecutor;
 use std::{sync::Arc, time::Duration};
 use tokio::time::sleep;
@@ -101,7 +102,7 @@ where
                 .boxed())
         })
         .extend_rpc_modules(move |ctx| {
-            info!(target: "reth::cli", "Installing proofs-history RPC overrides (eth_getProof, debug_executePayload)");
+            info!(target: "reth::cli", "Installing namespace-scoped proofs-history RPC overrides");
 
             let eth_api = EthApiExt::new(ctx.registry.eth_api().clone(), proofs_storage.clone());
             let auth_eth_api =
@@ -114,12 +115,12 @@ where
                 ctx.node().evm_config().clone(),
             );
 
-            let eth_replaced = ctx.modules.replace_configured(eth_api.into_rpc())?;
-            let auth_eth_replaced = ctx
-                .auth_module
+            ctx.modules
+                .add_or_replace_if_module_configured(RethRpcModule::Eth, eth_api.into_rpc())?;
+            ctx.auth_module
                 .replace_auth_methods(auth_eth_api.into_rpc())?;
-            let debug_replaced = ctx.modules.replace_configured(debug_api.into_rpc())?;
-            info!(target: "reth::cli", eth_replaced, auth_eth_replaced, debug_replaced, "Proofs-history RPC overrides installed");
+            ctx.modules
+                .add_or_replace_if_module_configured(RethRpcModule::Debug, debug_api.into_rpc())?;
             Ok(())
         })
         .launch_with_debug_capabilities()
