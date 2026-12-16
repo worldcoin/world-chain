@@ -150,7 +150,7 @@ def check_image(reference, image, variant, platform, file_hashes, version, commi
             if expected not in cli.splitlines():
                 raise ValueError(f"release identity is incorrect for {reference}")
 
-    if variant == "op":
+    if variant != "world-chain":
         for name, entry in components.items():
             output = run(*probe, "--entrypoint", f"/usr/local/bin/{name}", image, "--version", capture=True)
             version = re.escape(entry["version"])
