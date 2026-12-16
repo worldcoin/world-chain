@@ -6,12 +6,16 @@ This candidate uses [op-reth v2.12.0](https://github.com/ethereum-optimism/optim
 
 For a canary, retain an untouched follower or a consistent offline snapshot of the execution database, static files, RocksDB, proof history and op-node data. Start the new pair on a copy. Keep the existing storage layout. Check unsafe, safe and finalized heads, compare the safe output root with a trusted follower, and verify historical state and proofs before and after restart. Check transaction forwarding, WebSocket connectivity and error rates before routing traffic. If any check fails, return traffic to the untouched follower or restore the complete snapshot with the previous binaries. An unchanged database marker does not guarantee downgrade safety.
 
+**Rollback limitation.** In a synthetic test, v2.9.0-rc.1 (`ed6a716`) reopened both DBv1 and DBv2 after v2.12.0-rc.1 imported a deposit with a mint of `2^128 + 10`. On both layouts, the old client returned `-32603` for `eth_getTransactionByHash` on that deposit. The test bypassed the L1 portal. Restore the pre-upgrade snapshot before starting the previous client and verify historical reads before serving traffic.
+
 [op-reth v2.11.0](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth%2Fv2.11.0) includes a fix for a storage-v2 full-node restart failure. [Historical proof fixes](https://github.com/ethereum-optimism/optimism/releases/tag/op-reth%2Fv2.10.0) preserve the 1,024-key limit and correct new unwinds. If a previous unwind damaged the proof store, preserve it and initialize a fresh proof directory with `world-chain proofs init` while the node is stopped. Verify the available history window before serving requests. See the [earlier upgrade guide](upgrading-v2.9.0.md) for changes since v2.8.3.
 
 ## RPC and node settings
 
 | Flag | Operator action |
 | --- | --- |
+| `--chain` | Specify `worldchain`, `worldchain-sepolia`, `dev` or a custom genesis file. The previous implicit `optimism` default and other OP presets are unsupported. Local `--dev` still selects the dev chain. |
+| `--snap.v2` | Remove this flag. World Chain rejects snap/2 because OP blocks lack canonical block access lists. Flashblock access lists cannot supply them. |
 | `--ws.origins` | Check browser origins on shared and dedicated listeners. Disallowed and duplicate origins return HTTP 403. |
 | `--gpo.ignoreprice` | The default is now 2 wei. Use 0 to retain the previous sampling threshold. |
 | `--txpool.minimum-priority-fee` | Check legacy and EIP-2930 admission against the configured floor. |
