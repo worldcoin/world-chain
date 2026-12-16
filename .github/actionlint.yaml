@@ -1,3 +1,4 @@
 self-hosted-runner:
   labels:
     - arc-public-8xlarge-amd64-runner
+    - arc-public-8xlarge-arm64-runner
