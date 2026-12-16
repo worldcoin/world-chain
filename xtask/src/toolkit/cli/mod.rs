@@ -26,8 +26,7 @@ pub enum Cmd {
     ///
     /// For the identity in testing the simplest way is to use a predefined identity secret via `-I 11ff11` flag or `export IDENTITY=11ff11` env var
     ///
-    /// For the inclusion proof you can fetch it dynamically from the (staging) sequencer API via `--inclusion-proof-url https://signup-orb-ethereum.stage-crypto.worldcoin.dev/inclusionProof`
-    /// or `export INCLUSION_PROOF_URL=https://signup-orb-ethereum.stage-crypto.worldcoin.dev/inclusionProof` env var
+    /// Use `--inclusion-proof-url` or `INCLUSION_PROOF_URL` to fetch the proof from the sequencer.
     Prove(ProveArgs),
 }
 

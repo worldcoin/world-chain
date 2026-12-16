@@ -79,8 +79,8 @@ cargo nextest run --profile ci -p world-chain-tests \
 Example with Rundler checks enabled against chain `69420`:
 
 ```sh
-ACCEPTANCE_RPC_URL=https://tx-proxy-devnet-eu-central-2.worldcoin.dev \
-ACCEPTANCE_BUNDLER_RPC_URL=https://rundler-devnet-eu-central-2.worldcoin.dev \
+ACCEPTANCE_RPC_URL=http://127.0.0.1:8545 \
+ACCEPTANCE_BUNDLER_RPC_URL=http://127.0.0.1:4337 \
 ACCEPTANCE_CHAIN_ID=69420 \
 cargo nextest run --profile ci -p world-chain-tests \
   -E 'test(/acceptance_tests::test_network/)'

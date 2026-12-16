@@ -16,14 +16,12 @@ Use World Chain's `admin_tracingDirectives` RPC to change a running node's log f
 
 ## Connect and apply
 
-Builders require VPN access and pod port-forwarding in `world-chain-builder`. Contexts are `tfh-crypto-{dev,stage,prod}-eu-central-2`. Load the matching JWT from the configured secret store without printing it; port 8545 also requires authentication in this deployment.
-
-Stage example; change the context, pod, and credential together for another target:
+Use the approved cluster context, namespace, pod and matching JWT. Keep the port forward on loopback and protect the credential.
 
 ```bash
-kubectl --context tfh-crypto-stage-eu-central-2 -n world-chain-builder \
+kubectl --context "$CONTEXT" -n "$NAMESPACE" \
   port-forward --address 127.0.0.1 --pod-running-timeout=30s \
-  pod/world-chain-builder-0 18545:8545
+  "pod/$POD" 18545:8545
 ```
 
 Keep that process running while collecting logs. Select targets from the deployed code's `target:` fields; examples in this repository include `flashblocks::p2p`, `flashblocks::payload_builder`, and `flashblocks::state_executor`.
@@ -31,7 +29,7 @@ Keep that process running while collecting logs. Select targets from the deploye
 The following example assumes the stdout baseline is `info`. Preserve any required baseline directives in the replacement filter:
 
 ```bash
-ETH_RPC_JWT_SECRET="$JWT_STAGE" cast rpc admin_tracingDirectives \
+ETH_RPC_JWT_SECRET="$JWT_SECRET" cast rpc admin_tracingDirectives \
   '{"directives":"info,flashblocks::p2p=debug","ttlSecs":120}' \
   --rpc-url http://localhost:18545 --rpc-timeout 15
 ```

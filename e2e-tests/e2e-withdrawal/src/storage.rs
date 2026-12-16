@@ -152,7 +152,7 @@ pub async fn open(location: &str) -> eyre::Result<(Box<dyn BlobStore>, String)> 
         if let Some(provider) = config.credentials_provider() {
             provider.provide_credentials().await.wrap_err(
                 "AWS credentials unavailable; set AWS_PROFILE to an SSO profile \
-                 (e.g. tfh-crypto-dev-poweruseraccess) and run \
+                 and run \
                  `aws sso login --profile <profile>`",
             )?;
         }

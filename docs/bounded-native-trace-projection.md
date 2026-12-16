@@ -1,6 +1,6 @@
 # Bounded native trace projection
 
-`world_chain_rpc::bounded_trace` is an inert result adapter for BLO-1124. It
+`world_chain_rpc::bounded_trace` is an inert result adapter. It
 does not register RPC methods, select a client profile, run an EVM, acquire a
 worker permit or establish a native execution deadline. Existing node and
 tracer behavior is unchanged.
@@ -50,8 +50,8 @@ remains an internal source and must not be logged as a raw chain. Successful
 results preserve the pinned native builder's call/log/revert/gas and ordinary/
 diff prestate semantics, including its filtering order.
 
-BLO-1125 still owns EVM/replay cancellation, finite admission, physical worker
-and permit lifetime, JSON-encoded depth/size, and cleanup. A synchronous
+The caller remains responsible for EVM and replay cancellation, admission limits,
+worker and permit lifetime, JSON depth and size limits, and cleanup. A synchronous
 provider call, frame helper, payload comparison or drop already in progress is
 not preempted by these checkpoints. Projection tests cannot qualify the whole
 native operation's deadline or a deployed client. No image/config activation

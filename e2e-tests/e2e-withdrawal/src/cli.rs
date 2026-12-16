@@ -4,7 +4,7 @@ use crate::{
 };
 use clap::Parser;
 
-/// Cli struct for the alphanet-withdrawal binary.
+/// Command-line arguments for e2e-withdrawal.
 #[derive(Debug, Parser)]
 pub struct Cli {
     /// The command to run.

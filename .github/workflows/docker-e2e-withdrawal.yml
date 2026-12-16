@@ -20,7 +20,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}-e2e-withdrawal
   REGISTRY: ghcr.io
   AWS_REGION: us-east-1
-  SCCACHE_BUCKET: crypto-dev-us-east-1-workflow-build-cache
+  SCCACHE_BUCKET: ${{ vars.SCCACHE_BUCKET }}
 
 permissions:
   contents: read

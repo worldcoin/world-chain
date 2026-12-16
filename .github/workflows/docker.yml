@@ -14,7 +14,6 @@ on:
         default: nightly
         options:
           - nightly
-          - alphanet
           - tag
   push:
     branches: [main]
@@ -37,7 +36,7 @@ env:
   CARGO_TERM_COLOR: always
   REGISTRY: ghcr.io
   AWS_REGION: us-east-1
-  SCCACHE_BUCKET: crypto-dev-us-east-1-workflow-build-cache
+  SCCACHE_BUCKET: ${{ vars.SCCACHE_BUCKET }}
 
 permissions:
   contents: read
@@ -89,5 +88,4 @@ jobs:
           tags: |
             type=sha
             type=raw,value=nightly,enable=${{ inputs.image_tag == 'nightly' }}
-            type=raw,value=alphanet,enable=${{ inputs.image_tag == 'alphanet' }}
             type=ref,event=tag,enable=${{ inputs.image_tag == 'tag' }}

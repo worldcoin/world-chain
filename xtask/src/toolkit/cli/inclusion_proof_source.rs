@@ -31,7 +31,7 @@ pub struct InclusionProofSource {
 
     /// Endpoint to fetch the inclusion proof from
     ///
-    /// i.e. https://world-tree.crypto.worldcoin.dev/inclusionProof
+    /// i.e. https://example.org/inclusionProof
     #[clap(
         long,
         env,

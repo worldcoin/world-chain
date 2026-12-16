@@ -1,6 +1,6 @@
 # Protected World Chain signing
 
-World Chain targets [KMS TEE Signer v0.2.1](https://github.com/worldcoin/kms-tee-signer/releases/tag/v0.2.1) at `d2bc2f6df9b80e980455664147dfe35a83706ed2` for both transports. JSON-RPC is the default. Binary transport is opt-in. See the [V1 protocol](https://github.com/worldcoin/kms-tee-signer/blob/d2bc2f6df9b80e980455664147dfe35a83706ed2/docs/signer-protocol-v1.md) and [pairing runbook](https://github.com/worldcoin/kms-tee-signer/blob/d2bc2f6df9b80e980455664147dfe35a83706ed2/docs/runbooks/host-client-pairing.md).
+World Chain targets KMS TEE Signer v0.2.1 at `d2bc2f6df9b80e980455664147dfe35a83706ed2` for both V1 transports. JSON-RPC is the default. Binary transport is opt-in.
 
 Verify the release signature against an independently trusted key and check the EIF SHA-256 and PCRs against the signed release manifest before provisioning. A loopback test does not qualify a deployed enclave.
 
@@ -105,8 +105,7 @@ reachability probe. Signer
 availability is not a new process-liveness dependency; failures affect the owning
 build/publication operation.
 
-For a remote host or Nitro relay, follow the release's
-[remote connection runbook](https://github.com/worldcoin/kms-tee-signer/blob/d2bc2f6df9b80e980455664147dfe35a83706ed2/docs/runbooks/remote-signing.md).
+For a remote host or Nitro relay, use the remote connection instructions supplied with the signer.
 The endpoint hostname is also the verified TLS name; use the documented loopback
 tunnel or a matching certificate, preserving end-to-end mTLS.
 

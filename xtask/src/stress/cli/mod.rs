@@ -48,11 +48,7 @@ pub struct LoadTestArgs {
     #[clap(long, env = "RPC_URL")]
     pub rpc_url: String,
     /// The URL to the target signup sequencer.
-    #[clap(
-        long,
-        short,
-        default_value = "https://signup-orb-ethereum.stage-crypto.worldcoin.dev"
-    )]
+    #[clap(long, short, env = "SIGNUP_SEQUENCER_URL")]
     pub signup_sequencer_url: String,
     /// The path to a json holding information pertaining to the Safes, and Module
     #[clap(long, env = "CONFIG_PATH", default_value = "load_test_config.json")]
@@ -92,11 +88,7 @@ pub struct GenerateArgs {
     #[clap(long, short, default_value = "test_identities.json")]
     pub path: String,
     /// The URL to the target signup sequencer.
-    #[clap(
-        long,
-        short,
-        default_value = "https://signup-orb-ethereum.stage-crypto.worldcoin.dev"
-    )]
+    #[clap(long, short, env = "SIGNUP_SEQUENCER_URL")]
     pub sequencer_url: String,
     /// The Username to authenticate with the signup sequencer.
     #[clap(long, short, required = true)]
@@ -115,11 +107,7 @@ pub struct BundleArgs {
     #[clap(long, default_value = "test_identities.json")]
     pub identities_path: String,
     /// The URL to the target signup sequencer.
-    #[clap(
-        long,
-        short,
-        default_value = "https://signup-orb-ethereum.stage-crypto.worldcoin.dev"
-    )]
+    #[clap(long, short, env = "SIGNUP_SEQUENCER_URL")]
     pub sequencer_url: String,
     /// The Chain ID of the network.
     #[clap(long, default_value_t = 4801)]
@@ -194,11 +182,7 @@ pub struct SendAAArgs {
     #[clap(long, default_value = "test_identities.json")]
     pub identities_path: String,
     /// The URL to the target signup sequencer.
-    #[clap(
-        long,
-        short,
-        default_value = "https://signup-orb-ethereum.stage-crypto.worldcoin.dev"
-    )]
+    #[clap(long, short, env = "SIGNUP_SEQUENCER_URL")]
     pub sequencer_url: String,
     /// The Chain ID of the network.
     #[clap(long, default_value_t = 4801)]
@@ -266,11 +250,7 @@ pub struct SendInvalidProofPBHArgs {
     #[clap(long, default_value = "test_identities.json")]
     pub identities_path: String,
     /// The URL to the target signup sequencer.
-    #[clap(
-        long,
-        short,
-        default_value = "https://signup-orb-ethereum.stage-crypto.worldcoin.dev"
-    )]
+    #[clap(long, short, env = "SIGNUP_SEQUENCER_URL")]
     pub sequencer_url: String,
     /// The Chain ID of the network.
     #[clap(long, default_value_t = 4801)]

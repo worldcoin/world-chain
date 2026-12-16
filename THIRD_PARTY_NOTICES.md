@@ -18,7 +18,6 @@
 - License expression: `MIT OR Apache-2.0`; this material is used under MIT.
   The upstream [LICENSE-MIT](https://github.com/paradigmxyz/revm-inspectors/blob/453c67d7ccdf51327c9e7687ac6ba0b8651e7f87/LICENSE-MIT)
   is retained verbatim in [third-party/revm-inspectors/LICENSE-MIT](third-party/revm-inspectors/LICENSE-MIT).
-- Tracking: [BLO-1124](https://linear.app/worldcoin/issue/BLO-1124).
 
 No upstream test body or unrelated formatter is copied. The existing Cargo
 dependency versions remain pinned; this record concerns retained source
