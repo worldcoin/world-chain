@@ -296,7 +296,8 @@ class WorkflowModeTest(unittest.TestCase):
         ):
             env = dict(os.environ, INPUT_VERSION=version, PREPARED_RELEASE_ID=identifier,
                        PREPARED_MANIFEST_SHA256=digest, QUALIFIED_IMAGE_DIGESTS=images,
-                       GITHUB_REF=ref, INPUT_REF="1" * 40)
+                       GITHUB_REF=ref, INPUT_REF="1" * 40, GITHUB_OUTPUT=os.devnull,
+                       CANDIDATE_INPUTS_DIGEST="", CANDIDATE_RUN_ID="", IMAGE_RUN_ID="")
             result = subprocess.run([sys.executable, "-c", program], env=env, capture_output=True, timeout=5)
             with self.subTest(version=version, identifier=identifier, ref=ref):
                 self.assertEqual(result.returncode == 0, success, result.stderr.decode())

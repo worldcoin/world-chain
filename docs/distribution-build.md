@@ -239,6 +239,37 @@ the current executable's version.
 
 ## Coordinated release builds
 
+### Prepare a release candidate in GitHub Actions
+
+Use the existing `release` workflow on `main`. The two native build jobs compile World Chain at the reviewed source commit, check the installed binaries and notices, and stage the World Chain, OP and combined images in the private registry.
+
+The input producer publishes a private multi-platform OCI carrier. Build the carrier in the maintained component repository from the selected, independently reviewed payloads. Supply the immutable index digest in `candidate_inputs_digest`. Each platform image has this data-only layout:
+
+```text
+/release/
+  distribution-inputs.json
+  build-record.json
+  sources.zip
+  examples.zip
+  payload/
+    README.md
+    bin/          # selected OP components, forge and cast
+    licenses/     # reviewed notices for the complete platform payload
+```
+
+Keep `distribution-inputs.json`, `build-record.json`, and the two ZIPs byte-identical across the carrier platforms. Under `materials.op_executables_sha256` in the build record, provide the reviewed SHA-256 for each OP or helper executable, grouped by `linux/amd64` and `linux/arm64`. Produce the source and examples ZIPs using the existing source export recipe and complete their disclosure review before supplying the carrier for release. The carrier contains the OP/helper binaries and notices. Actions builds the World Chain executable for each architecture.
+
+| Step | Workflow inputs and result |
+| --- | --- |
+| Prepare | Dispatch `release.yml` from `main` with `ref`, `version` and `candidate_inputs_digest`. The `qualified-image-digests` Actions artifact identifies the six private image indexes. |
+| Qualify | Run native acceptance against those exact staged platform manifests. The preparation job checks identity, installed bytes and CLI versions. Independent runtime acceptance covers the release's sequencing, signing and recovery requirements. |
+| Promote | Dispatch with `ref`, `version` and the verified `qualified_image_digests` JSON. The existing release environment approval protects promotion to GHCR. Record the successful promotion run ID. |
+| Assemble | Dispatch with `ref`, `version`, `candidate_run_id` and `candidate_image_run_id`. After release approval, Actions pairs the preparation receipts with the published GHCR manifests, assembles the binary archives and stages a draft with all ten unsigned assets. The `staged-rc-draft` receipt contains the draft ID, URL and manifest SHA-256. |
+| Sign | Independently review the draft assets and manifest hash. Use the existing prepared release signing mode with that draft ID and manifest hash. Publication uses the existing release approval process. |
+
+The manual exact-artifact path below remains available for releases that already have a qualified payload. The workflow path supports release candidates and keeps the intermediate payloads in the private staging registry.
+
+
 ### Binary payload assembly
 
 The binary assembler runs on a POSIX host with Python 3.9 or later and consumes

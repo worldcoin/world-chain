@@ -20,6 +20,8 @@ jobs:
           persist-credentials: false
       - name: Test policy and GitHub orchestration
         run: node --test scripts/review-policy/*.test.cjs
+      - name: Test release distribution
+        run: python3 -m unittest discover -s .github/scripts -p 'test_distribution*.py' -v
       - name: Install actionlint
         run: |
           archive="$RUNNER_TEMP/actionlint.tar.gz"

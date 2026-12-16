@@ -23,9 +23,18 @@ on:
       qualified_image_digests:
         description: RC-only JSON map of six immutable staged image digests for GHCR publication
         type: string
+      candidate_inputs_digest:
+        description: Approved private OCI input carrier digest for a native RC build
+        type: string
+      candidate_run_id:
+        description: Successful native candidate build run ID for unsigned draft assembly
+        type: string
+      candidate_image_run_id:
+        description: Successful GHCR image promotion run ID for the same candidate
+        type: string
 
 concurrency:
-  group: release
+  group: ${{ inputs.candidate_inputs_digest != '' && 'release-prepare-candidate' || 'release' }}
   cancel-in-progress: false
 
 env:
@@ -35,6 +44,7 @@ env:
   REGISTRY: ghcr.io
   AWS_REGION: us-east-1
   SCCACHE_BUCKET: crypto-dev-us-east-1-workflow-build-cache
+  STAGING_IMAGE: 348981876543.dkr.ecr.us-east-1.amazonaws.com/world-chain-builder
 
 permissions:
   contents: read
@@ -46,14 +56,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
+    outputs:
+      mode: ${{ steps.validate.outputs.mode }}
     steps:
       - name: Validate release mode
+        id: validate
         env:
           INPUT_VERSION: ${{ inputs.version }}
           PREPARED_RELEASE_ID: ${{ inputs.prepared_release_id }}
           PREPARED_MANIFEST_SHA256: ${{ inputs.prepared_manifest_sha256 }}
           QUALIFIED_IMAGE_DIGESTS: ${{ inputs.qualified_image_digests }}
           INPUT_REF: ${{ inputs.ref }}
+          CANDIDATE_INPUTS_DIGEST: ${{ inputs.candidate_inputs_digest }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          IMAGE_RUN_ID: ${{ inputs.candidate_image_run_id }}
         run: |
           python3 - <<'PY'
           import os, re
@@ -62,27 +78,197 @@ jobs:
               raise SystemExit('Invalid release version')
           identifier, digest = os.environ['PREPARED_RELEASE_ID'], os.environ['PREPARED_MANIFEST_SHA256']
           images = os.environ['QUALIFIED_IMAGE_DIGESTS']
-          if images:
-              if identifier or digest or os.environ['GITHUB_REF'] != 'refs/heads/main':
+          carrier = os.environ['CANDIDATE_INPUTS_DIGEST']
+          runs = (os.environ['CANDIDATE_RUN_ID'], os.environ['IMAGE_RUN_ID'])
+          source = os.environ['INPUT_REF']
+          on_main = os.environ['GITHUB_REF'] == 'refs/heads/main'
+          immutable_source = re.fullmatch(r'[0-9a-f]{40}', source) and source != '0' * 40
+          rc = re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*', version)
+          if carrier or any(runs):
+              if identifier or digest or images or not on_main or not immutable_source or not rc:
+                  raise SystemExit('Candidate preparation and draft assembly require exclusive RC inputs from main')
+              if carrier:
+                  if any(runs) or not re.fullmatch(r'sha256:[0-9a-f]{64}', carrier):
+                      raise SystemExit('Preparation requires one immutable input carrier digest')
+                  mode = 'prepare-candidate'
+              else:
+                  if runs[0] == runs[1] or not all(re.fullmatch(r'[1-9][0-9]{0,19}', run) for run in runs):
+                      raise SystemExit('Draft assembly requires distinct candidate and image promotion run IDs')
+                  mode = 'assemble-candidate-draft'
+          elif images:
+              if identifier or digest or not on_main:
                   raise SystemExit('RC image publication must run alone from main')
-              if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*', version):
+              if not rc:
                   raise SystemExit('Qualified image publication is RC-only')
-              if not re.fullmatch(r'[0-9a-f]{40}', os.environ['INPUT_REF']):
+              if not immutable_source:
                   raise SystemExit('Qualified image publication requires a full immutable source commit')
+              mode = 'publish-images'
           elif identifier:
-              if os.environ['GITHUB_REF'] != 'refs/heads/main':
+              if not on_main:
                   raise SystemExit('Dispatch the prepared-assets workflow from main')
               if not re.fullmatch(r'[1-9][0-9]{0,19}', identifier) or not re.fullmatch(r'[0-9a-f]{64}', digest):
                   raise SystemExit('Prepared mode requires a numeric draft ID and approved manifest SHA-256')
-              source = os.environ['INPUT_REF']
-              if not re.fullmatch(r'[0-9a-f]{40}', source) or source == '0' * 40:
+              if not immutable_source:
                   raise SystemExit('Prepared mode requires a full immutable source commit')
-          elif digest or tuple(map(int, version.split('-')[0].split('.'))) >= (2, 9, 0):
-              raise SystemExit('v2.9.0 and later require the qualified prepared-assets path')
+              mode = 'sign-prepared'
+          else:
+              if digest or tuple(map(int, version.split('-')[0].split('.'))) >= (2, 9, 0):
+                  raise SystemExit('v2.9.0 and later require the qualified prepared-assets path')
+              mode = 'legacy'
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f'mode={mode}', file=output)
           PY
 
+  prepare-candidate:
+    name: Stage native RC candidate (${{ matrix.arch }})
+    if: needs.validate-mode.outputs.mode == 'prepare-candidate'
+    needs: validate-mode
+    timeout-minutes: 90
+    environment:
+      name: dev
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: arc-public-8xlarge-amd64-runner
+          - arch: arm64
+            runner: arc-public-8xlarge-arm64-runner
+    runs-on: ${{ matrix.runner }}
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+      INPUT_REF: ${{ inputs.ref }}
+      INPUT_CARRIER: ${{ inputs.candidate_inputs_digest }}
+      PLATFORM: linux/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea5fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 .github/scripts/distribution-verify-source.py
+      - uses: actions/checkout@d23441a48e516b6c34aea5fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.ref }}
+          path: candidate-source
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::348981876543:role/oidc/github-deploy
+      - name: Authenticate to the private staging registry
+        run: aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${STAGING_IMAGE%%/*}"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build, check and stage candidate
+        run: |
+          python3 -B .github/scripts/distribution-candidate.py prepare \
+            --registry "$STAGING_IMAGE" --source candidate-source --platform "$PLATFORM" \
+            --input-digest "$INPUT_CARRIER" --version "v${INPUT_VERSION#v}" \
+            --commit "$INPUT_REF" --output "$RUNNER_TEMP/receipt.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-${{ matrix.arch }}
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  summarize-candidate:
+    name: Record staged RC image digests
+    needs: prepare-candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+      INPUT_REF: ${{ inputs.ref }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea5fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: candidate-*
+          path: ${{ runner.temp }}/candidate-receipts
+      - name: Summarize the native image digests for qualification
+        run: |
+          python3 -B .github/scripts/distribution-candidate.py summarize \
+            --receipts "$RUNNER_TEMP/candidate-receipts" --version "v${INPUT_VERSION#v}" \
+            --commit "$INPUT_REF" --output "$RUNNER_TEMP/qualified-image-digests.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qualified-image-digests
+          path: ${{ runner.temp }}/qualified-image-digests.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  approve-candidate-draft:
+    name: Approve assembly of the unsigned RC draft
+    if: needs.validate-mode.outputs.mode == 'assemble-candidate-draft'
+    needs: validate-mode
+    runs-on: ubuntu-latest
+    environment: release
+    permissions: {}
+    steps:
+      - run: true
+
+  assemble-candidate-draft:
+    name: Assemble and stage unsigned RC draft
+    needs: approve-candidate-draft
+    runs-on: arc-public-8xlarge-amd64-runner
+    timeout-minutes: 60
+    environment:
+      name: dev
+      deployment: false
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+      INPUT_REF: ${{ inputs.ref }}
+      CANDIDATE_RUN: ${{ inputs.candidate_run_id }}
+      IMAGE_RUN: ${{ inputs.candidate_image_run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea5fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 .github/scripts/distribution-verify-source.py
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::348981876543:role/oidc/github-deploy
+      - name: Authenticate to the private staging registry
+        run: aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${STAGING_IMAGE%%/*}"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Assemble, upload and verify the unsigned draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B .github/scripts/distribution-candidate.py assemble-draft \
+            --registry "$STAGING_IMAGE" --version "v${INPUT_VERSION#v}" --commit "$INPUT_REF" \
+            --repo "$GITHUB_REPOSITORY" --candidate-run "$CANDIDATE_RUN" --images-run "$IMAGE_RUN" \
+            --output "$RUNNER_TEMP/unsigned-release" --receipt "$RUNNER_TEMP/staged-draft.json"
+          jq -r '"Draft: \(.draft_url)\n\nDraft ID: \(.draft_id)\n\nManifest SHA-256: \(.manifest_sha256)"' \
+            "$RUNNER_TEMP/staged-draft.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: staged-rc-draft
+          path: ${{ runner.temp }}/staged-draft.json
+          if-no-files-found: error
+          retention-days: 7
+
   approve-release:
-    if: inputs.prepared_release_id == '' && inputs.qualified_image_digests == ''
+    if: needs.validate-mode.outputs.mode == 'legacy'
     needs: validate-mode
     name: approve release
     runs-on: ubuntu-latest
@@ -92,7 +278,7 @@ jobs:
 
   prepared-release:
     name: sign prepared distribution draft
-    if: inputs.prepared_release_id != '' && inputs.qualified_image_digests == ''
+    if: needs.validate-mode.outputs.mode == 'sign-prepared'
     needs: validate-mode
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -233,7 +419,7 @@ jobs:
 
   approve-qualified-images:
     name: approve qualified RC image publication
-    if: inputs.qualified_image_digests != ''
+    if: needs.validate-mode.outputs.mode == 'publish-images'
     needs: validate-mode
     runs-on: ubuntu-latest
     environment: release
@@ -258,7 +444,6 @@ jobs:
       INPUT_VERSION: ${{ inputs.version }}
       INPUT_REF: ${{ inputs.ref }}
       QUALIFIED_IMAGE_DIGESTS: ${{ inputs.qualified_image_digests }}
-      STAGING_IMAGE: 348981876543.dkr.ecr.us-east-1.amazonaws.com/world-chain-builder
       DESTINATION_IMAGE: ghcr.io/${{ github.repository }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
