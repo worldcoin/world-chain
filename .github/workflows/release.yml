@@ -145,13 +145,13 @@ jobs:
       INPUT_CARRIER: ${{ inputs.candidate_inputs_digest }}
       PLATFORM: linux/${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea5fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
       - run: python3 .github/scripts/distribution-verify-source.py
-      - uses: actions/checkout@d23441a48e516b6c34aea5fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
           path: candidate-source
@@ -188,7 +188,7 @@ jobs:
       INPUT_VERSION: ${{ inputs.version }}
       INPUT_REF: ${{ inputs.ref }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea5fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -237,7 +237,7 @@ jobs:
       CANDIDATE_RUN: ${{ inputs.candidate_run_id }}
       IMAGE_RUN: ${{ inputs.candidate_image_run_id }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea5fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
