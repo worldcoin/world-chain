@@ -158,14 +158,25 @@ def check_image(reference, image, variant, platform, file_hashes, version, commi
                 raise ValueError(f"{name} did not report the pinned version")
 
 
-def stage_image(source, registry, tag, variant, platform, payload, metadata):
-    # The Docker load exporter drops the provenance attestation.
-    run("docker", "buildx", "build", "--push", "--provenance=mode=min", "--platform", platform,
-        "--target", f"distribution-{variant}", "--no-cache-filter", "distribution-world-chain,distribution-op",
-        "--build-context", f"qualified-payload={payload}", "--tag", f"{registry}:{tag}-{variant}",
-        "--metadata-file", str(metadata), str(source), timeout=900)
-    record = release.load_record(regular_file(metadata))
-    index = digest(record.get("containerimage.digest"))
+def stage_image(source, registry, tag, variant, platform, payload, public_reference):
+    # Export attested OCI bytes under the public name before applying the private staging tag.
+    with tempfile.TemporaryDirectory(prefix="distribution-oci-") as directory:
+        archive = Path(directory) / "image.tar"
+        metadata = Path(directory) / "image.json"
+        run("docker", "buildx", "build", "--output", f"type=oci,dest={archive}", "--provenance=mode=min",
+            "--platform", platform, "--target", f"distribution-{variant}",
+            "--no-cache-filter", "distribution-world-chain,distribution-op",
+            "--build-context", f"qualified-payload={payload}", "--tag", public_reference,
+            "--metadata-file", str(metadata), str(source), timeout=900)
+        record = release.load_record(regular_file(metadata))
+        index = digest(record.get("containerimage.digest"))
+        run("docker", "load", "--input", str(archive), timeout=480)
+    staged = f"{registry}:{tag}-{variant}"
+    run("docker", "tag", public_reference, staged)
+    run("docker", "push", staged, timeout=600)
+    actual, _ = images.inspect(staged)
+    if index != f"sha256:{actual}":
+        raise ValueError("private registry changed the staged OCI index")
     pins = images.platform_manifest(registry, index, platform)
     images.attestation_manifest(registry, index, pins["manifest_digest"])
     reference = f'{registry}@{pins["manifest_digest"]}'
@@ -209,7 +220,7 @@ def prepare(args):
         staged = {}
         for variant, data in plan["images"].items():
             index, reference = stage_image(args.source, args.registry, tag, variant, platform,
-                                           image_payload, root / f"{variant}-image.json")
+                                           image_payload, data["reference"])
             check_image(data["reference"], reference, variant, platform, hashes, args.version,
                         args.commit, manifest["components"])
             staged[variant] = index

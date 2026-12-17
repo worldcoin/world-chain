@@ -104,10 +104,50 @@ class PublishImagesTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unbound"):
                 publisher.verify_published(reference, expected, attestations)
 
+    def test_provenance_requires_the_public_repository_tag_and_platform(self):
+        private = "staging.example/repo"
+        public = "ghcr.io/worldcoin/world-chain:v2.12.0-rc.1"
+        attestation = "sha256:" + "a" * 64
+        image = "sha256:" + "b" * 64
+        layer = "sha256:" + "c" * 64
+        predicate_type = "https://slsa.dev/provenance/v1"
+        manifest = {"layers": [{"mediaType": "application/vnd.in-toto+json", "digest": layer,
+                                "annotations": {"in-toto.io/predicate-type": predicate_type}}]}
+        subject = {"name": "pkg:docker/ghcr.io/worldcoin/world-chain@v2.12.0-rc.1?platform=linux%2Famd64",
+                   "digest": {"sha256": image[7:]}}
+        record = {"predicateType": predicate_type, "subject": [subject], "predicate": {}}
+        public_name = subject["name"]
+        with patch.object(publisher, "inspect", return_value=(attestation[7:], manifest)), \
+                patch.object(publisher, "read_provenance_blob", return_value=record):
+            publisher.verify_public_provenance(private, attestation, public, "linux/amd64", image)
+            for name in ("pkg:docker/staging.example/repo@candidate-42?platform=linux%2Famd64",
+                         "pkg:docker/ghcr.io/worldcoin/world-chain@v2.12.0-rc.1?platform=linux%2Farm64",
+                         "pkg:docker/ghcr.io/worldcoin/world-chain@v2.12.0-rc.2?platform=linux%2Famd64"):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "public release image"):
+                    subject["name"] = name
+                    publisher.verify_public_provenance(private, attestation, public, "linux/amd64", image)
+            subject["name"] = public_name
+            record["predicate"]["artifact"] = private
+            with self.assertRaisesRegex(ValueError, "unexpected metadata"):
+                publisher.verify_public_provenance(private, attestation, public, "linux/amd64", image)
+
+    def test_every_attestation_is_validated_before_the_first_publication(self):
+        pins = {"manifest_digest": "sha256:" + "a" * 64, "config_digest": "sha256:" + "b" * 64}
+        with patch.object(publisher, "platform_manifest", return_value=pins), \
+                patch.object(publisher, "attestation_manifest", return_value="sha256:" + "d" * 64), \
+                patch.object(publisher, "verify_public_provenance", side_effect=[None] * 5 + [ValueError("private")]), \
+                patch.object(publisher, "verify_published") as verify, patch.object(publisher, "command") as command:
+            with self.assertRaisesRegex(ValueError, "private"):
+                publisher.publish("v2.9.0-rc.1", self.source, self.digests,
+                                  "staging.example/repo", "ghcr.io/worldcoin/world-chain", Path("unused"))
+            verify.assert_not_called()
+            command.assert_not_called()
+
     def test_existing_different_tag_is_not_overwritten(self):
         with patch.object(publisher, "platform_manifest", return_value={"manifest_digest": "sha256:" + "a" * 64,
                                                                          "config_digest": "sha256:" + "b" * 64}), \
                 patch.object(publisher, "attestation_manifest", return_value="sha256:" + "d" * 64), \
+                patch.object(publisher, "verify_public_provenance"), \
                 patch.object(publisher, "verify_published", side_effect=ValueError("changed")), \
                 patch.object(publisher, "command") as command:
             with self.assertRaisesRegex(ValueError, "changed"):
@@ -120,6 +160,7 @@ class PublishImagesTest(unittest.TestCase):
         missing = subprocess.CalledProcessError(1, "inspect", stderr=b"manifest unknown")
         with patch.object(publisher, "platform_manifest", return_value=pins), \
                 patch.object(publisher, "attestation_manifest", return_value="sha256:" + "d" * 64), \
+                patch.object(publisher, "verify_public_provenance"), \
                 patch.object(publisher, "verify_published", side_effect=[missing, "sha256:" + "c" * 64] * 3), \
                 patch.object(publisher, "command") as command, \
                 patch.object(Path, "write_text"):
@@ -134,6 +175,7 @@ class PublishImagesTest(unittest.TestCase):
         pins = {"manifest_digest": "sha256:" + "a" * 64, "config_digest": "sha256:" + "b" * 64}
         with patch.object(publisher, "platform_manifest", return_value=pins), \
                 patch.object(publisher, "attestation_manifest", return_value="sha256:" + "d" * 64), \
+                patch.object(publisher, "verify_public_provenance"), \
                 patch.object(publisher, "verify_published", return_value="sha256:" + "c" * 64), \
                 patch.object(publisher, "command") as command, \
                 patch.object(Path, "write_text"):
