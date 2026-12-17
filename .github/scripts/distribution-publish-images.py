@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import unquote, urlsplit
+from urllib.request import urlopen
 
 
 PLATFORMS = ("linux/amd64", "linux/arm64")
@@ -15,6 +17,9 @@ SHA256 = re.compile(r"sha256:[0-9a-f]{64}\Z")
 RC_VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*\Z")
 INDEX_TYPES = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
 MANIFEST_TYPES = {"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"}
+ECR_REPOSITORY = re.compile(r"([0-9]{12})\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com/([a-z0-9][a-z0-9/_-]*)")
+PROVENANCE_TYPES = {"https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1"}
+MAX_PROVENANCE_BYTES = 256 * 1024
 
 
 def unique_object(pairs):
@@ -115,6 +120,60 @@ def attestation_manifest(registry, digest, platform_digest):
     return attestation
 
 
+def read_provenance_blob(registry, layer_digest):
+    match = ECR_REPOSITORY.fullmatch(registry)
+    if not match:
+        raise ValueError("attestation verification requires a private ECR repository")
+    account, region, repository = match.groups()
+    result = json.loads(command("aws", "ecr", "get-download-url-for-layer", "--registry-id", account,
+                                "--region", region, "--repository-name", repository,
+                                "--layer-digest", layer_digest, "--output", "json", timeout=45))
+    url = result.get("downloadUrl", "")
+    location = urlsplit(url)
+    if (location.scheme != "https" or not location.hostname or not location.hostname.endswith(".amazonaws.com")
+            or location.username is not None or location.password is not None):
+        raise ValueError("ECR returned an invalid provenance blob URL")
+    try:
+        with urlopen(url, timeout=20) as response:
+            data = response.read(MAX_PROVENANCE_BYTES + 1)
+    except OSError:
+        raise ValueError("could not read the ECR provenance blob") from None
+    if len(data) > MAX_PROVENANCE_BYTES or f"sha256:{hashlib.sha256(data).hexdigest()}" != layer_digest:
+        raise ValueError("ECR provenance blob exceeds its size limit or disagrees with its digest")
+    return json.loads(data, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
+def verify_public_provenance(registry, attestation, reference, platform, platform_digest):
+    actual, image = inspect(f"{registry}@{attestation}")
+    if f"sha256:{actual}" != attestation:
+        raise ValueError("staged attestation manifest does not match its digest")
+    layers = image.get("layers")
+    if not isinstance(layers, list) or len(layers) != 1 or not isinstance(layers[0], dict):
+        raise ValueError("staged image must have one provenance layer")
+    layer = layers[0]
+    digest = layer.get("digest")
+    if (layer.get("mediaType") != "application/vnd.in-toto+json"
+            or not isinstance(digest, str) or not SHA256.fullmatch(digest)):
+        raise ValueError("staged image has an invalid provenance layer")
+    if not isinstance(layer.get("annotations"), dict):
+        raise ValueError("staged provenance layer is missing its predicate type")
+    provenance_type = layer["annotations"].get("in-toto.io/predicate-type")
+    if not isinstance(provenance_type, str) or provenance_type not in PROVENANCE_TYPES:
+        raise ValueError("staged image requires SLSA build provenance")
+    record = read_provenance_blob(registry, digest)
+    repository, tag = reference.rsplit(":", 1)
+    subject_name = f"pkg:docker/{repository}@{tag}?platform={platform}"
+    subjects = record.get("subject") if isinstance(record, dict) else None
+    if (not isinstance(subjects, list) or len(subjects) != 1 or not isinstance(subjects[0], dict)
+            or not isinstance(subjects[0].get("name"), str)
+            or unquote(subjects[0]["name"]) != subject_name
+            or subjects[0].get("digest") != {"sha256": platform_digest[7:]}):
+        raise ValueError(f"{platform} provenance does not identify the public release image")
+    if (record.get("predicateType") != provenance_type or not isinstance(record.get("predicate"), dict)
+            or registry.split("/", 1)[0] in unquote(json.dumps(record))):
+        raise ValueError(f"{platform} provenance has unexpected metadata")
+
+
 def verify_published(reference, expected, attestations=None):
     index_hash, index = inspect(reference)
     if index.get("mediaType") not in INDEX_TYPES or not isinstance(index.get("manifests"), list):
@@ -158,13 +217,18 @@ def publish(version, source, digests, staging, destination, output):
     validate_inputs(version, source, digests)
     images = {}
     attestations = {}
+    verified = {}
     for variant, prefix in VARIANTS.items():
+        reference = f"{destination}:{prefix}{version}"
         pins = {platform: platform_manifest(staging, digests[variant][platform], platform)
                 for platform in PLATFORMS}
         staged_attestations = {platform: attestation_manifest(staging, digests[variant][platform],
                                                                pins[platform]["manifest_digest"])
                                for platform in PLATFORMS}
-        reference = f"{destination}:{prefix}{version}"
+        for platform, attestation in staged_attestations.items():
+            verify_public_provenance(staging, attestation, reference, platform, pins[platform]["manifest_digest"])
+        verified[variant] = reference, pins, staged_attestations
+    for variant, (reference, pins, staged_attestations) in verified.items():
         try:
             verify_published(reference, pins, staged_attestations)
         except subprocess.CalledProcessError as error:

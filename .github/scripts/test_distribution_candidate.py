@@ -28,32 +28,46 @@ DIGEST = "sha256:" + "a" * 64
 class CandidateTest(unittest.TestCase):
     def test_stage_uses_attested_registry_export_and_pulls_the_verified_manifest(self):
         registry = "staging.example/repo"
+        public = "ghcr.io/worldcoin/world-chain:combined-v2.12.0-rc.2"
+        staged = f"{registry}:candidate-42-1-arm64-combined"
         platform = "linux/arm64"
         child = "sha256:" + "b" * 64
         reference = f"{registry}@{child}"
+
+        def fake_run(*args, **_):
+            if args[:3] == ("docker", "buildx", "build"):
+                metadata = Path(args[args.index("--metadata-file") + 1])
+                metadata.write_text(json.dumps({"containerimage.digest": DIGEST}))
+
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            metadata = root / "image.json"
-            metadata.write_text(json.dumps({"containerimage.digest": DIGEST}))
-            with patch.object(candidate, "run") as run, \
+            with patch.object(candidate, "run", side_effect=fake_run) as run, \
+                    patch.object(candidate.images, "inspect", return_value=(DIGEST[7:], {})) as readback, \
                     patch.object(candidate.images, "platform_manifest", return_value={"manifest_digest": child}) as inspect, \
                     patch.object(candidate.images, "attestation_manifest") as attest:
                 self.assertEqual(
-                    candidate.stage_image(root, registry, "candidate-42-1-arm64", "combined", platform, root, metadata),
+                    candidate.stage_image(root, registry, "candidate-42-1-arm64", "combined", platform, root, public),
                     (DIGEST, reference),
                 )
-                build, pull = run.call_args_list
-                self.assertEqual(build.args[:5], ("docker", "buildx", "build", "--push", "--provenance=mode=min"))
-                self.assertIn(f"{registry}:candidate-42-1-arm64-combined", build.args)
+                build, load, tag, push, pull = run.call_args_list
+                self.assertEqual(build.args[:4], ("docker", "buildx", "build", "--output"))
+                self.assertEqual(build.args[4], f"type=oci,dest={load.args[3]}")
+                self.assertEqual(load.args[:3], ("docker", "load", "--input"))
+                self.assertIn("--provenance=mode=min", build.args)
+                self.assertIn(public, build.args)
+                self.assertNotIn(staged, build.args)
+                self.assertEqual(tag.args, ("docker", "tag", public, staged))
+                self.assertEqual(push.args, ("docker", "push", staged))
                 self.assertEqual(pull.args, ("docker", "pull", "--platform", platform, reference))
+                readback.assert_called_once_with(staged)
                 inspect.assert_called_once_with(registry, DIGEST, platform)
                 attest.assert_called_once_with(registry, DIGEST, child)
 
                 run.reset_mock()
                 attest.side_effect = ValueError("unbound attestation")
                 with self.assertRaisesRegex(ValueError, "unbound attestation"):
-                    candidate.stage_image(root, registry, "candidate-42-1-arm64", "combined", platform, root, metadata)
-                self.assertEqual(run.call_count, 1)
+                    candidate.stage_image(root, registry, "candidate-42-1-arm64", "combined", platform, root, public)
+                self.assertEqual(run.call_count, 4)
 
     def test_receipt_rejects_platform_or_image_swap(self):
         value = {
