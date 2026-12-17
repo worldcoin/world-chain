@@ -67,8 +67,10 @@ def validate_inputs(version, source, digests):
 
 def platform_manifest(registry, digest, platform):
     actual, index = inspect(f"{registry}@{digest}")
-    if digest != f"sha256:{actual}" or index.get("mediaType") not in INDEX_TYPES:
+    if digest != f"sha256:{actual}":
         raise ValueError(f"staged {platform} image index does not match its digest")
+    if index.get("mediaType") not in INDEX_TYPES:
+        raise ValueError(f"staged {platform} image must be an index with a runnable manifest and attestation")
     descriptors = index.get("manifests")
     if not isinstance(descriptors, list):
         raise ValueError("staged image index has no descriptors")

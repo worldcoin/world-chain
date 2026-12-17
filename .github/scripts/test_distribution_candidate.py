@@ -26,6 +26,35 @@ DIGEST = "sha256:" + "a" * 64
 
 
 class CandidateTest(unittest.TestCase):
+    def test_stage_uses_attested_registry_export_and_pulls_the_verified_manifest(self):
+        registry = "staging.example/repo"
+        platform = "linux/arm64"
+        child = "sha256:" + "b" * 64
+        reference = f"{registry}@{child}"
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            metadata = root / "image.json"
+            metadata.write_text(json.dumps({"containerimage.digest": DIGEST}))
+            with patch.object(candidate, "run") as run, \
+                    patch.object(candidate.images, "platform_manifest", return_value={"manifest_digest": child}) as inspect, \
+                    patch.object(candidate.images, "attestation_manifest") as attest:
+                self.assertEqual(
+                    candidate.stage_image(root, registry, "candidate-42-1-arm64", "combined", platform, root, metadata),
+                    (DIGEST, reference),
+                )
+                build, pull = run.call_args_list
+                self.assertEqual(build.args[:5], ("docker", "buildx", "build", "--push", "--provenance=mode=min"))
+                self.assertIn(f"{registry}:candidate-42-1-arm64-combined", build.args)
+                self.assertEqual(pull.args, ("docker", "pull", "--platform", platform, reference))
+                inspect.assert_called_once_with(registry, DIGEST, platform)
+                attest.assert_called_once_with(registry, DIGEST, child)
+
+                run.reset_mock()
+                attest.side_effect = ValueError("unbound attestation")
+                with self.assertRaisesRegex(ValueError, "unbound attestation"):
+                    candidate.stage_image(root, registry, "candidate-42-1-arm64", "combined", platform, root, metadata)
+                self.assertEqual(run.call_count, 1)
+
     def test_receipt_rejects_platform_or_image_swap(self):
         value = {
             "schema_version": 1, "commit": COMMIT, "version": VERSION,

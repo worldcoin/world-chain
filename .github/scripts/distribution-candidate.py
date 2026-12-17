@@ -158,14 +158,19 @@ def check_image(reference, image, variant, platform, file_hashes, version, commi
                 raise ValueError(f"{name} did not report the pinned version")
 
 
-def stage_reference(registry, image, tag):
-    reference = f"{registry}:{tag}"
-    run("docker", "tag", image, reference)
-    run("docker", "push", reference, timeout=600)
-    published, _ = images.inspect(reference)
-    if f"sha256:{published}" != image:
-        raise ValueError("private registry changed the staged OCI index")
-    return image
+def stage_image(source, registry, tag, variant, platform, payload, metadata):
+    # The Docker load exporter drops the provenance attestation.
+    run("docker", "buildx", "build", "--push", "--provenance=mode=min", "--platform", platform,
+        "--target", f"distribution-{variant}", "--no-cache-filter", "distribution-world-chain,distribution-op",
+        "--build-context", f"qualified-payload={payload}", "--tag", f"{registry}:{tag}-{variant}",
+        "--metadata-file", str(metadata), str(source), timeout=900)
+    record = release.load_record(regular_file(metadata))
+    index = digest(record.get("containerimage.digest"))
+    pins = images.platform_manifest(registry, index, platform)
+    images.attestation_manifest(registry, index, pins["manifest_digest"])
+    reference = f'{registry}@{pins["manifest_digest"]}'
+    run("docker", "pull", "--platform", platform, reference, timeout=480)
+    return index, reference
 
 
 def prepare(args):
@@ -203,16 +208,11 @@ def prepare(args):
         (image_payload / "distribution-inputs.json").write_bytes(package.json_bytes(manifest))
         staged = {}
         for variant, data in plan["images"].items():
-            reference = data["reference"]
-            run("docker", "buildx", "build", "--load", "--platform", platform, "--target",
-                f"distribution-{variant}", "--no-cache-filter", "distribution-world-chain,distribution-op",
-                "--build-context", f"qualified-payload={image_payload}", "--tag", reference,
-                str(args.source), timeout=900)
-            image = digest(run("docker", "image", "inspect", "--format", "{{.Id}}", reference, capture=True))
-            check_image(reference, image, variant, platform, hashes, args.version, args.commit, manifest["components"])
-            staged[variant] = stage_reference(args.registry, image, f"{tag}-{variant}")
-            pins = images.platform_manifest(args.registry, image, platform)
-            images.attestation_manifest(args.registry, image, pins["manifest_digest"])
+            index, reference = stage_image(args.source, args.registry, tag, variant, platform,
+                                           image_payload, root / f"{variant}-image.json")
+            check_image(data["reference"], reference, variant, platform, hashes, args.version,
+                        args.commit, manifest["components"])
+            staged[variant] = index
         (image_payload / "distribution-inputs.json").unlink()
 
         # Keep release payloads in the private registry. Only the small digest receipt is public.
