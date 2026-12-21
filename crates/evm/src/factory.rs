@@ -1,61 +1,53 @@
 use crossbeam_channel::Sender;
-use reth_evm::{
-    ConfigureEvm, EvmFactory,
-    block::{BlockExecutorFactory, BlockExecutorFor, StateDB},
+use evm2::evm::DynDatabase;
+use op_evm2::OpEvm;
+use reth_evm::BlockExecutorFactory;
+use reth_optimism_evm::{
+    OpBlockExecutionCtx, OpBlockExecutorFactory, OpEvmEnv, OpRethEvmTypes, OpTxEnv,
 };
-use revm::Inspector;
+use reth_optimism_primitives::{OpReceipt, OpTransactionSigned};
 
 use crate::{BlockExecutionWitness, execution::WorldChainBlockExecutor};
 
-/// A [`BlockExecutorFactory`] that wraps the executors produced by `E`'s block executor factory in
-/// a [`WorldChainBlockExecutor`], threading through an optional capture channel.
+/// Adds optional witness capture to the upstream OP executor.
 #[derive(Debug, Clone)]
-pub struct WorldChainBlockExecutorFactory<E: ConfigureEvm + 'static> {
-    /// The inner factory whose executors are wrapped.
-    pub(crate) inner: E::BlockExecutorFactory,
-    /// Optional channel that receives a [`BlockExecutionWitness`] for every executed block.
+pub struct WorldChainBlockExecutorFactory {
+    pub(crate) inner: OpBlockExecutorFactory,
     pub(crate) sender: Option<Sender<BlockExecutionWitness>>,
 }
 
-impl<E: ConfigureEvm + 'static> WorldChainBlockExecutorFactory<E> {
-    /// Creates a new [`WorldChainBlockExecutorFactory`] over the given inner factory.
-    pub const fn new(
-        inner: E::BlockExecutorFactory,
-        sender: Option<Sender<BlockExecutionWitness>>,
-    ) -> Self {
-        Self { inner, sender }
-    }
-}
+impl BlockExecutorFactory for WorldChainBlockExecutorFactory {
+    type EvmFactory = ();
+    type EvmTypes = OpRethEvmTypes;
+    type Transaction = OpTransactionSigned;
+    type Receipt = OpReceipt;
+    type Evm<'a> = OpEvm<'a, OpTxEnv>;
+    type EvmEnv = OpEvmEnv;
+    type ExecutionCtx<'a> = OpBlockExecutionCtx;
+    type Executor<'a> = WorldChainBlockExecutor<'a>;
 
-impl<E: ConfigureEvm + 'static> BlockExecutorFactory for WorldChainBlockExecutorFactory<E> {
-    type EvmFactory = <E::BlockExecutorFactory as BlockExecutorFactory>::EvmFactory;
-    type TxExecutionResult = <E::BlockExecutorFactory as BlockExecutorFactory>::TxExecutionResult;
-    type ExecutionCtx<'a> = <E::BlockExecutorFactory as BlockExecutorFactory>::ExecutionCtx<'a>;
-    type Transaction = <E::BlockExecutorFactory as BlockExecutorFactory>::Transaction;
-    type Receipt = <E::BlockExecutorFactory as BlockExecutorFactory>::Receipt;
-
-    type Executor<'a, DB, I>
-        = WorldChainBlockExecutor<BlockExecutorFor<'a, E::BlockExecutorFactory, DB, I>>
-    where
-        DB: StateDB,
-        I: Inspector<<Self::EvmFactory as EvmFactory>::Context<DB>>;
-
-    fn evm_factory(&self) -> &Self::EvmFactory {
-        self.inner.evm_factory()
-    }
-
-    fn create_executor<'a, DB, I>(
+    fn create_executor<'a>(
         &'a self,
-        evm: <Self::EvmFactory as EvmFactory>::Evm<DB, I>,
+        evm: Self::Evm<'a>,
         ctx: Self::ExecutionCtx<'a>,
-    ) -> Self::Executor<'a, DB, I>
+    ) -> Self::Executor<'a>
     where
-        DB: StateDB,
-        I: Inspector<<Self::EvmFactory as EvmFactory>::Context<DB>>,
+        Self: 'a,
     {
         WorldChainBlockExecutor {
             inner: self.inner.create_executor(evm, ctx),
             sender: self.sender.clone(),
         }
+    }
+
+    fn evm_factory(&self) -> &Self::EvmFactory {
+        self.inner.evm_factory()
+    }
+
+    fn evm_with_env<'a, DB>(&self, db: DB, evm_env: Self::EvmEnv) -> Self::Evm<'a>
+    where
+        DB: DynDatabase + 'a,
+    {
+        self.inner.evm_with_env(db, evm_env)
     }
 }

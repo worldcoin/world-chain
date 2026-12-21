@@ -1,13 +1,12 @@
 use crate::payload_builder_metrics::PayloadBuildAttemptMetrics;
 use alloy_eips::eip4895::Withdrawals;
-use alloy_op_evm::block::PreRefundGasUsed;
 use alloy_primitives::U256;
 use alloy_rpc_types_engine::PayloadId;
 use op_alloy_consensus::EIP1559ParamError;
-use op_revm::OpSpecId;
 use reth_chainspec::EthereumHardforks;
-use reth_evm::{ConfigureEvm, Evm, EvmEnv, block::BlockExecutor, execute::BlockBuilder};
+use reth_evm::{BlockBuilder, BlockExecutor, ConfigureEvm, Evm};
 use reth_node_api::PayloadBuilderError;
+use reth_optimism_evm::{OpEvmEnv, OpRethEvmTypes};
 use reth_optimism_forks::OpHardforks;
 use reth_optimism_node::txpool::OpPooledTx;
 use reth_optimism_payload_builder::{
@@ -16,8 +15,6 @@ use reth_optimism_payload_builder::{
 use reth_payload_util::PayloadTransactions;
 use reth_primitives_traits::{SealedHeader, TxTy};
 use reth_transaction_pool::{BestTransactionsAttributes, PoolTransaction, TransactionPool};
-use revm::context::BlockEnv;
-use revm_database::State;
 use world_chain_evm::utils::effective_gas_limit;
 
 /// Context trait for building payloads with flashblock support.
@@ -52,7 +49,7 @@ pub trait PayloadBuilderCtx: Send + Sync {
     ///
     /// Sets up block-level context (timestamp, difficulty, gas limit) and applies
     /// Optimism-specific configuration like fee parameters and L1 data availability costs.
-    fn evm_env(&self) -> Result<EvmEnv<OpSpecId>, EIP1559ParamError>;
+    fn evm_env(&self) -> Result<OpEvmEnv, EIP1559ParamError>;
 
     /// Exposes the chain specification to determine active hardforks and network rules.
     ///
@@ -79,7 +76,7 @@ pub trait PayloadBuilderCtx: Send + Sync {
     ///
     /// Determines the minimum gas price, priority fee requirements, and other filters
     /// that transactions must meet to be considered for inclusion in this block.
-    fn best_transaction_attributes(&self, block_env: &BlockEnv) -> BestTransactionsAttributes;
+    fn best_transaction_attributes(&self, block_env: &OpEvmEnv) -> BestTransactionsAttributes;
 
     /// Returns the unique identifier that tracks this specific payload building job.
     ///
@@ -111,17 +108,13 @@ pub trait PayloadBuilderCtx: Send + Sync {
     /// and maintains all the data structures needed to finalize the block.
     fn block_builder<'a, DB>(
         &'a self,
-        db: &'a mut State<DB>,
+        db: DB,
     ) -> Result<
-        impl BlockBuilder<
-            Executor: BlockExecutor<Evm: Evm<DB = &'a mut State<DB>, BlockEnv = BlockEnv>>,
-            Primitives = <Self::Evm as ConfigureEvm>::Primitives,
-        > + 'a,
+        impl BlockBuilder<Primitives = <Self::Evm as ConfigureEvm>::Primitives> + 'a,
         PayloadBuilderError,
     >
     where
-        DB: reth_evm::Database + 'a,
-        DB::Error: Send + Sync + 'static;
+        DB: reth_evm::Database + 'a;
 
     /// Processes mandatory system transactions that must be included before user transactions.
     ///
@@ -130,10 +123,7 @@ pub trait PayloadBuilderCtx: Send + Sync {
     /// be processed in the exact order specified by the L1 chain.
     fn execute_sequencer_transactions(
         &self,
-        builder: &mut impl BlockBuilder<
-            Primitives = <Self::Evm as ConfigureEvm>::Primitives,
-            Executor: BlockExecutor<Evm: Evm<DB: reth_evm::block::StateDB + reth_evm::Database>>,
-        >,
+        builder: &mut impl BlockBuilder<Primitives = <Self::Evm as ConfigureEvm>::Primitives>,
     ) -> Result<ExecutionInfo, PayloadBuilderError>;
 
     /// Processes user transactions from the mempool until `effective_gas_limit` is reached.
@@ -153,13 +143,8 @@ pub trait PayloadBuilderCtx: Send + Sync {
         Pool: TransactionPool,
         Builder: BlockBuilder<
                 Primitives = <Self::Evm as ConfigureEvm>::Primitives,
-                Executor: BlockExecutor<
-                    Evm: Evm<
-                        DB: reth_evm::block::StateDB + reth_evm::Database,
-                        BlockEnv = BlockEnv,
-                    >,
-                    Result: PreRefundGasUsed,
-                >,
+                EvmEnv = OpEvmEnv,
+                Executor: BlockExecutor<Evm: Evm<EvmTypes = OpRethEvmTypes>>,
             >,
         Txs: PayloadTransactions<Transaction = Self::Transaction>;
 

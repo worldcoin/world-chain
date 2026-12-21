@@ -1,15 +1,14 @@
 use super::*;
-use alloy_op_evm::{OpEvmFactory, OpTx};
 use alloy_primitives::{B256, Bytes, TxKind};
 use alloy_sol_types::SolCall;
-use reth_evm::EvmFactory;
+use evm2::{
+    bytecode::Bytecode,
+    evm::{AccountInfo, Database, Db, InMemoryDB},
+};
+use reth_evm::BlockExecutorFactory;
+use reth_optimism_evm::OpBlockExecutorFactory;
 use reth_optimism_primitives::OpPrimitives;
 use reth_provider::test_utils::NoopProvider;
-use revm::{
-    database::InMemoryDB,
-    database_interface::ErasedError,
-    state::{AccountInfo, Bytecode},
-};
 use serde::Deserialize;
 use world_chain_signer::LocalPbhSigner;
 use world_chain_test_utils::builder::{CHAIN_SPEC, EVM_CONFIG, EVM_ENV, SEALED_HEADER};
@@ -41,27 +40,27 @@ async fn production_nullifier_transaction_uses_the_remote_signer_without_changin
         handle.block_on(async move {
             let mut db = InMemoryDB::default();
             db.insert_account_info(
-                ctx.builder_wallet.as_ref().expect("PBH signer").address(),
+                &ctx.builder_wallet.as_ref().expect("PBH signer").address(),
                 AccountInfo {
                     nonce: 7,
                     ..Default::default()
                 },
             );
-            let mut env = EVM_ENV.clone();
-            env.cfg_env.chain_id = 480;
-            env.block_env.basefee = 1_000_000_000;
-            let mut evm = OpEvmFactory::<OpTx>::default().create_evm(&mut db, env);
+            let mut env = *EVM_ENV;
+            env.version_mut().chain_id = 480;
+            env.block.basefee = U256::from(1_000_000_000u64);
+            let mut evm = OpBlockExecutorFactory::new(CHAIN_SPEC.clone()).evm_with_env(db, env);
             cancel.request_finalization();
-            let signed = spend_nullifiers_tx(&ctx, &mut evm, HashSet::from([Field::from(1)]))
+            let signed = spend_nullifiers_tx(&ctx, &mut evm, &env, HashSet::from([Field::from(1)]))
                 .expect("finalization still spends required nullifiers");
             ctx.signing_deadline = None;
             assert!(
-                spend_nullifiers_tx(&ctx, &mut evm, HashSet::from([Field::from(1)])).is_err(),
+                spend_nullifiers_tx(&ctx, &mut evm, &env, HashSet::from([Field::from(1)])).is_err(),
                 "no fresh timeout fallback without a payload deadline"
             );
             drop(cancel);
             assert!(
-                spend_nullifiers_tx(&ctx, &mut evm, HashSet::from([Field::from(1)])).is_err(),
+                spend_nullifiers_tx(&ctx, &mut evm, &env, HashSet::from([Field::from(1)])).is_err(),
                 "cancelled build cannot sign"
             );
             signed.encoded_2718()
@@ -145,19 +144,20 @@ fn pbh_signing_matches_independent_transaction_vectors() {
         let mut db = InMemoryDB::default();
         if let Some(nonce) = vector.account_nonce {
             db.insert_account_info(
-                vectors.signer,
+                &vectors.signer,
                 AccountInfo {
                     nonce,
                     ..Default::default()
                 },
             );
         }
-        let mut env = EVM_ENV.clone();
-        env.cfg_env.chain_id = vector.chain_id;
-        env.block_env.basefee = vector.base_fee;
-        let mut evm = OpEvmFactory::<OpTx>::default().create_evm(&mut db, env);
-        let transaction = spend_nullifiers_tx(&ctx, &mut evm, HashSet::from([vector.nullifier]))
-            .expect("PBH transaction signs");
+        let mut env = *EVM_ENV;
+        env.version_mut().chain_id = vector.chain_id;
+        env.block.basefee = U256::from(vector.base_fee);
+        let mut evm = OpBlockExecutorFactory::new(CHAIN_SPEC.clone()).evm_with_env(db, env);
+        let transaction =
+            spend_nullifiers_tx(&ctx, &mut evm, &env, HashSet::from([vector.nullifier]))
+                .expect("PBH transaction signs");
         assert_eq!(transaction.signer(), vectors.signer);
         assert_eq!(
             transaction.recover_signer().expect("recover sender"),
@@ -198,22 +198,23 @@ fn pbh_signing_uses_pending_nonce_and_preserves_nullifier_set() {
     let address = ctx.builder_wallet.as_ref().expect("PBH signer").address();
     let mut db = InMemoryDB::default();
     db.insert_account_info(
-        address,
+        &address,
         AccountInfo {
             nonce: 7,
             ..Default::default()
         },
     );
     db.insert_account_info(
-        Address::repeat_byte(0x22),
+        &Address::repeat_byte(0x22),
         AccountInfo {
             nonce: 99,
             ..Default::default()
         },
     );
-    let mut evm = OpEvmFactory::<OpTx>::default().create_evm(&mut db, EVM_ENV.clone());
+    let mut evm = OpBlockExecutorFactory::new(CHAIN_SPEC.clone()).evm_with_env(db, *EVM_ENV);
     let nullifiers = HashSet::from([Field::from(1), Field::from(2)]);
-    let first = spend_nullifiers_tx(&ctx, &mut evm, nullifiers.clone()).expect("first transaction");
+    let first = spend_nullifiers_tx(&ctx, &mut evm, &EVM_ENV, nullifiers.clone())
+        .expect("first transaction");
     assert_eq!(first.nonce(), 7);
     assert_eq!(first.gas_limit(), 140_000);
     let call = spendNullifierHashesCall::abi_decode_validate(first.input()).expect("PBH calldata");
@@ -222,45 +223,38 @@ fn pbh_signing_uses_pending_nonce_and_preserves_nullifier_set() {
         nullifiers
     );
 
-    evm.db_mut().insert_account_info(
-        address,
+    evm.overlay_db_mut().insert_account_info(
+        &address,
         AccountInfo {
             nonce: 8,
             ..Default::default()
         },
     );
-    let second = spend_nullifiers_tx(&ctx, &mut evm, nullifiers).expect("next transaction");
+    let second =
+        spend_nullifiers_tx(&ctx, &mut evm, &EVM_ENV, nullifiers).expect("next transaction");
     assert_eq!(second.nonce(), 8);
 }
 
 #[derive(Debug)]
 struct UnavailableDatabase;
 
-impl RevmDatabase for UnavailableDatabase {
-    type Error = ErasedError;
+impl Database for UnavailableDatabase {
+    type Error = std::io::Error;
 
-    fn basic(&mut self, _address: Address) -> Result<Option<AccountInfo>, Self::Error> {
-        Err(ErasedError::new(std::io::Error::other(
-            "test nonce read unavailable",
-        )))
+    fn get_account(&mut self, _address: &Address) -> Result<Option<AccountInfo>, Self::Error> {
+        Err(std::io::Error::other("test nonce read unavailable"))
     }
 
-    fn code_by_hash(&mut self, _code_hash: B256) -> Result<Bytecode, Self::Error> {
-        Err(ErasedError::new(std::io::Error::other(
-            "test code read unavailable",
-        )))
+    fn get_code_by_hash(&mut self, _code_hash: &B256) -> Result<Bytecode, Self::Error> {
+        Err(std::io::Error::other("test code read unavailable"))
     }
 
-    fn storage(&mut self, _address: Address, _index: U256) -> Result<U256, Self::Error> {
-        Err(ErasedError::new(std::io::Error::other(
-            "test storage read unavailable",
-        )))
+    fn get_storage(&mut self, _address: &Address, _index: &U256) -> Result<U256, Self::Error> {
+        Err(std::io::Error::other("test storage read unavailable"))
     }
 
-    fn block_hash(&mut self, _number: u64) -> Result<B256, Self::Error> {
-        Err(ErasedError::new(std::io::Error::other(
-            "test block read unavailable",
-        )))
+    fn get_block_hash(&mut self, _number: &U256) -> Result<B256, Self::Error> {
+        Err(std::io::Error::other("test block read unavailable"))
     }
 }
 
@@ -268,8 +262,9 @@ impl RevmDatabase for UnavailableDatabase {
 fn pbh_signing_without_configured_signer_fails_before_reading_nonce() {
     let (mut ctx, _cancel) = context(Address::repeat_byte(0x11));
     ctx.builder_wallet = None;
-    let mut evm = OpEvmFactory::<OpTx>::default().create_evm(UnavailableDatabase, EVM_ENV.clone());
-    let error = spend_nullifiers_tx(&ctx, &mut evm, HashSet::from([Field::from(1)]))
+    let mut evm = OpBlockExecutorFactory::new(CHAIN_SPEC.clone())
+        .evm_with_env(Db::new(UnavailableDatabase), *EVM_ENV);
+    let error = spend_nullifiers_tx(&ctx, &mut evm, &EVM_ENV, HashSet::from([Field::from(1)]))
         .expect_err("an unconfigured node must not sign a nullifier transaction");
     assert_eq!(
         error.to_string(),
@@ -280,8 +275,9 @@ fn pbh_signing_without_configured_signer_fails_before_reading_nonce() {
 #[test]
 fn pbh_signing_propagates_nonce_read_failure() {
     let (ctx, _cancel) = context(Address::repeat_byte(0x11));
-    let mut evm = OpEvmFactory::<OpTx>::default().create_evm(UnavailableDatabase, EVM_ENV.clone());
-    let error = spend_nullifiers_tx(&ctx, &mut evm, HashSet::from([Field::from(1)]))
+    let mut evm = OpBlockExecutorFactory::new(CHAIN_SPEC.clone())
+        .evm_with_env(Db::new(UnavailableDatabase), *EVM_ENV);
+    let error = spend_nullifiers_tx(&ctx, &mut evm, &EVM_ENV, HashSet::from([Field::from(1)]))
         .expect_err("a failed nonce read must not produce a signed transaction");
     assert_eq!(
         error.root_cause().to_string(),

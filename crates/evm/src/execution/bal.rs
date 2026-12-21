@@ -1,49 +1,21 @@
 //! A block executor and builder for flashblocks that constructs a BAL (Block Access List) sidecar.
 
-use alloy_op_evm::{
-    OpBlockExecutionCtx, OpBlockExecutor, OpBlockExecutorFactory, OpTx,
-    block::receipt_builder::OpReceiptBuilder, post_exec::PostExecEvm,
-};
+use alloy_consensus::{BlockHeader, transaction::TxHashRef};
+use alloy_primitives::{FixedBytes, U256};
+use evm2::{block::BundleState, evm::Bal};
 use op_alloy_consensus::OpReceipt;
-use op_revm::{
-    OpHaltReason, OpSpecId,
-    constants::{
-        DA_FOOTPRINT_GAS_SCALAR_SLOT, ECOTONE_L1_BLOB_BASE_FEE_SLOT, ECOTONE_L1_FEE_SCALARS_SLOT,
-        L1_BASE_FEE_SLOT, L1_BLOCK_CONTRACT, L1_OVERHEAD_SLOT, L1_SCALAR_SLOT,
-    },
+use op_evm2::constants::{
+    DA_FOOTPRINT_GAS_SCALAR_SLOT, ECOTONE_L1_BLOB_BASE_FEE_SLOT, ECOTONE_L1_FEE_SCALARS_SLOT,
+    L1_BASE_FEE_SLOT, L1_BLOCK_CONTRACT, L1_OVERHEAD_SLOT, L1_SCALAR_SLOT,
 };
-use reth_evm::{
-    Database, Evm, RecoveredTx,
-    block::{BlockExecutionError, BlockExecutor, InternalBlockExecutionError},
-};
-use reth_node_api::NodePrimitives;
+use reth_evm::{BlockExecutionError, RecoveredTx};
 use reth_optimism_payload_builder::OpBuiltPayload;
 use reth_optimism_primitives::OpTransactionSigned;
 use reth_payload_primitives::BuiltPayload;
-use reth_primitives_traits::{Recovered, RecoveredBlock, SealedHeader};
-use reth_trie_common::updates::TrieUpdates;
-use revm::{context::BlockEnv, database::BundleState};
-use revm_database::State;
-use tracing::trace;
-
-use crate::{
-    BlockBuilderExt, FlashblockExecutionMetrics, OpBlockAssembler, OpRethReceiptBuilder,
-    PayloadBuildStage,
-};
-use alloy_consensus::{Block, BlockHeader, Header, transaction::TxHashRef};
-use alloy_eip7928::{BlockAccessIndex, bal::DecodedBal};
-use alloy_primitives::{B256, FixedBytes, U256};
-use reth_evm::{
-    block::CommitChanges,
-    execute::{BlockAssemblerInput, BlockBuilder, BlockBuilderOutcome, ExecutorTx, GasOutput},
-};
-use reth_provider::StateProvider;
-use revm::database::states::bundle_state::BundleRetention;
-use std::{sync::Arc, time::Instant};
-use world_chain_chainspec::WorldChainSpec;
+use reth_primitives_traits::Recovered;
 use world_chain_primitives::access_list::FlashblockAccessList;
 
-const OP_L1_BLOCK_BAL_READ_SLOTS: [U256; 6] = [
+pub(super) const OP_L1_BLOCK_BAL_READ_SLOTS: [U256; 6] = [
     L1_BASE_FEE_SLOT,
     L1_OVERHEAD_SLOT,
     L1_SCALAR_SLOT,
@@ -52,25 +24,12 @@ const OP_L1_BLOCK_BAL_READ_SLOTS: [U256; 6] = [
     DA_FOOTPRINT_GAS_SCALAR_SLOT,
 ];
 
-/// Records the OP L1 block predeploy slots that OP fee accounting reads through
-/// the database outside the returned transaction state.
-///
-/// The L1 info deposit updates the predeploy through normal EVM execution, but
-/// Jovian DA-footprint and post-exec fee accounting read these slots before the
-/// transaction result is committed. Upstream BAL construction only sees the
-/// committed result state, so these read-only slots need to be inserted into
-/// upstream's BAL builder explicitly.
-pub fn record_op_l1_block_bal_reads<DB>(db: &mut State<DB>) -> Result<(), BlockExecutionError> {
-    let Some(bal_builder) = &mut db.bal_state.bal_builder else {
-        return Err(BlockExecutionError::msg("missing BAL builder state"));
-    };
-
-    let account = bal_builder.accounts.entry(L1_BLOCK_CONTRACT).or_default();
+/// Includes OP fee and DA predeploy reads that occur outside a transaction's detached state.
+pub fn record_op_l1_block_bal_reads(bal: &mut Bal) {
+    let account = bal.accounts.entry(L1_BLOCK_CONTRACT).or_default();
     for slot in OP_L1_BLOCK_BAL_READ_SLOTS {
         account.storage.storage.entry(slot).or_default();
     }
-
-    Ok(())
 }
 
 /// Reconstructs pre-refund EVM gas for committed transactions.
@@ -152,273 +111,6 @@ impl BalExecutorError {
     }
 }
 
-/// A wrapper around the [`BasicBlockBuilder`] for flashblocks.
-pub struct BalBlockBuilder<'a, R: OpReceiptBuilder, N: NodePrimitives, Evm> {
-    pub executor: OpBlockExecutor<Evm, R, Arc<WorldChainSpec>>,
-    pub ctx: OpBlockExecutionCtx,
-    pub transactions: Vec<Recovered<N::SignedTx>>,
-    pub parent: &'a SealedHeader<N::BlockHeader>,
-    pub assembler: OpBlockAssembler,
-    pub access_list_sender: crossbeam_channel::Sender<FlashblockAccessList>,
-    pub counter: BlockAccessIndexCounter,
-    pub committed_bundle: BundleState,
-}
-
-impl<'a, DB, R, N: NodePrimitives, E> BalBlockBuilder<'a, R, N, E>
-where
-    R: OpReceiptBuilder<Transaction = OpTransactionSigned, Receipt = OpReceipt>,
-    DB: Database + 'a,
-    E: Evm<DB = &'a mut State<DB>, Tx = OpTx, Spec = OpSpecId, BlockEnv = BlockEnv>,
-    E: PostExecEvm,
-    OpBlockExecutor<E, R, Arc<WorldChainSpec>>:
-        BlockExecutor<Evm = E, Transaction = OpTransactionSigned, Receipt = OpReceipt>,
-{
-    /// Creates a new [`FlashblocksBlockBuilder`] with the given executor factory and assembler.
-    pub fn new(
-        ctx: OpBlockExecutionCtx,
-        parent: &'a SealedHeader<N::BlockHeader>,
-        mut executor: OpBlockExecutor<E, R, Arc<WorldChainSpec>>,
-        transactions: Vec<Recovered<N::SignedTx>>,
-        chain_spec: Arc<WorldChainSpec>,
-        tx: crossbeam_channel::Sender<FlashblockAccessList>,
-        committed_bundle: BundleState,
-    ) -> Self {
-        let start_index = if transactions.is_empty() {
-            0
-        } else {
-            transactions.len() as u64 + 1
-        };
-
-        executor
-            .evm_mut()
-            .db_mut()
-            .set_bal_index(BlockAccessIndex::new(start_index));
-        let counter = BlockAccessIndexCounter::new(start_index);
-
-        trace!(target: "bal_executor", parent = %parent.hash(), block_access_index = %start_index, "Setting initial database index for block builder");
-
-        Self {
-            executor,
-            ctx,
-            transactions,
-            parent,
-            assembler: OpBlockAssembler::new(chain_spec),
-            access_list_sender: tx,
-            counter,
-            committed_bundle,
-        }
-    }
-
-    pub fn prepare_database(&mut self) -> Result<(), BlockExecutionError> {
-        let length = self.transactions.len() as u64;
-        let db = self.executor.evm_mut().db_mut();
-        let current = self.counter.inc();
-        trace!(target: "bal_executor", block_access_index = %current,  receipts_length = %length, "Preparing database for next transaction with index");
-        db.set_bal_index(BlockAccessIndex::new(current));
-        Ok(())
-    }
-}
-
-impl<'a, DB, R, N, E> BlockBuilder for BalBlockBuilder<'a, R, N, E>
-where
-    DB: Database + 'a,
-    N: NodePrimitives<
-            Receipt = OpReceipt,
-            SignedTx = OpTransactionSigned,
-            Block = Block<OpTransactionSigned>,
-            BlockHeader = Header,
-        >,
-    E: Evm<
-            DB = &'a mut State<DB>,
-            Tx = OpTx,
-            Spec = OpSpecId,
-            HaltReason = OpHaltReason,
-            BlockEnv = BlockEnv,
-        >,
-    E: PostExecEvm,
-    R: OpReceiptBuilder<Receipt = OpReceipt, Transaction = OpTransactionSigned>,
-    OpBlockExecutor<E, R, Arc<WorldChainSpec>>:
-        BlockExecutor<Evm = E, Transaction = OpTransactionSigned, Receipt = OpReceipt>,
-{
-    type Primitives = N;
-    type Executor = OpBlockExecutor<E, R, Arc<WorldChainSpec>>;
-
-    fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
-        self.executor.apply_pre_execution_changes()?;
-        // prepare the transaction index for the next transaction 1
-        self.prepare_database()
-    }
-
-    fn execute_transaction_with_commit_condition(
-        &mut self,
-        tx: impl ExecutorTx<Self::Executor>,
-        f: impl FnOnce(&<Self::Executor as BlockExecutor>::Result) -> CommitChanges,
-    ) -> Result<Option<GasOutput>, BlockExecutionError> {
-        let (tx_env, recovered) = tx.into_parts();
-        if let Some(gas_used) = self
-            .executor
-            .execute_transaction_with_commit_condition((tx_env, &recovered), f)?
-        {
-            if !recovered.is_deposit() {
-                record_op_l1_block_bal_reads(self.executor.evm_mut().db_mut())?;
-            }
-            self.transactions.push(recovered);
-            // only prepare the database index for the next transaction if this one was committed
-            self.prepare_database()?;
-            Ok(Some(gas_used))
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn finish(
-        self,
-        _state: impl StateProvider,
-        _state_root_precomputed: Option<(B256, TrieUpdates)>,
-    ) -> Result<BlockBuilderOutcome<N>, BlockExecutionError> {
-        unimplemented!(
-            "finish is not supported on FlashblocksBlockBuilder; use finish_with_bundle instead"
-        )
-    }
-
-    fn executor_mut(&mut self) -> &mut Self::Executor {
-        &mut self.executor
-    }
-
-    fn executor(&self) -> &Self::Executor {
-        &self.executor
-    }
-
-    fn into_executor(self) -> Self::Executor {
-        self.executor
-    }
-}
-
-impl<'a, DB, R, N, E> BlockBuilderExt for BalBlockBuilder<'a, R, N, E>
-where
-    DB: Database + 'a,
-    N: NodePrimitives<
-            Receipt = OpReceipt,
-            SignedTx = OpTransactionSigned,
-            Block = Block<OpTransactionSigned>,
-            BlockHeader = Header,
-        >,
-    E: Evm<
-            DB = &'a mut State<DB>,
-            Tx = OpTx,
-            Spec = OpSpecId,
-            HaltReason = OpHaltReason,
-            BlockEnv = BlockEnv,
-        >,
-    E: PostExecEvm,
-    R: OpReceiptBuilder<Receipt = OpReceipt, Transaction = OpTransactionSigned>,
-    OpBlockExecutor<E, R, Arc<WorldChainSpec>>:
-        BlockExecutor<Evm = E, Transaction = OpTransactionSigned, Receipt = OpReceipt>,
-{
-    fn finish_with_bundle(
-        self,
-        state: impl StateProvider,
-        mut metrics: impl FlashblockExecutionMetrics,
-    ) -> Result<(BlockBuilderOutcome<Self::Primitives>, BundleState), BlockExecutionError> {
-        let (evm, result) = self.executor.finish()?;
-        let (db, evm_env) = evm.finish();
-
-        // merge all transitions into bundle state
-        let merge_started = Instant::now();
-        db.merge_transitions(BundleRetention::Reverts);
-        metrics.record_stage_duration(PayloadBuildStage::MergeTransitions, merge_started.elapsed());
-
-        // Flatten reverts into a single transition:
-        // - per account: keep earliest `previous_status`
-        // - per account: keep earliest non-`DoNothing` account-info revert
-        // - per account+slot: keep earliest revert-to value
-        // - per account: OR `wipe_storage`
-        //
-        // This keeps `bundle_state.reverts.len() == 1`, which matches the expectation that this
-        // bundle represents a single block worth of changes even if we built multiple payloads.
-        let bundle =
-            crate::utils::extend_flashblock_bundle(&self.committed_bundle, db.take_bundle());
-
-        // calculate the state root
-        let state_root_started = Instant::now();
-        let hashed_state = state
-            .hashed_post_state(&bundle)
-            .map_err(BlockExecutionError::other)?;
-        let (state_root, trie_updates) = state
-            .state_root_with_updates(hashed_state.clone())
-            .map_err(BlockExecutionError::other)?;
-        metrics.record_stage_duration(PayloadBuildStage::StateRoot, state_root_started.elapsed());
-
-        let (transactions, senders) = self
-            .transactions
-            .into_iter()
-            .map(|tx| tx.into_parts())
-            .unzip();
-
-        let block_assembly_started = Instant::now();
-        let block = self.assembler.assemble_block(BlockAssemblerInput::<
-            '_,
-            '_,
-            OpBlockExecutorFactory<OpRethReceiptBuilder, WorldChainSpec>,
-        >::new(
-            evm_env,
-            self.ctx,
-            self.parent,
-            transactions,
-            &result,
-            &bundle,
-            &state,
-            state_root,
-            None,
-        ))?;
-        metrics.record_stage_duration(
-            PayloadBuildStage::BlockAssembly,
-            block_assembly_started.elapsed(),
-        );
-
-        let block = RecoveredBlock::new_unhashed(block, senders);
-
-        let block_access_list = take_built_decoded_bal(db)?;
-        let access_list = FlashblockAccessList::from_block_access_list(
-            block_access_list.as_bal().as_slice().to_vec(),
-            self.counter.finish(),
-        );
-
-        self.access_list_sender
-            .send(access_list)
-            .map_err(BlockExecutionError::other)?;
-
-        Ok((
-            BlockBuilderOutcome {
-                execution_result: result,
-                hashed_state,
-                trie_updates,
-                block,
-                block_access_list: Some(block_access_list),
-            },
-            bundle,
-        ))
-    }
-}
-
-fn take_built_decoded_bal<DB: Database>(
-    db: &mut State<DB>,
-) -> Result<DecodedBal, BlockExecutionError> {
-    let block_access_list = db
-        .take_built_alloy_bal()
-        .ok_or_else(|| InternalBlockExecutionError::msg("missing BAL builder state"))?;
-    let mut encoded_bal = Vec::new();
-    let bal_hash = alloy_eip7928::compute_block_access_list_hash_with_buf(
-        &block_access_list,
-        &mut encoded_bal,
-    );
-    Ok(DecodedBal::new_unchecked(
-        block_access_list.into(),
-        encoded_bal.into(),
-        bal_hash,
-    ))
-}
-
 /// Simple counter to track sub pre-confirmation block access index bounds.
 pub struct BlockAccessIndexCounter {
     current_index: u64,
@@ -446,7 +138,7 @@ impl BlockAccessIndexCounter {
 /// [`CommittedState`] holds all relevant information about the intra block state committment
 /// for which we are executing on top of.
 #[derive(Default, Debug, Clone)]
-pub struct CommittedState<R: OpReceiptBuilder + Default = OpRethReceiptBuilder> {
+pub struct CommittedState {
     /// True when there is no prior committed payload (i.e. this is the first flashblock).
     pub is_first: bool,
     /// The total canonical gas used in previous committed transactions.
@@ -462,24 +154,23 @@ pub struct CommittedState<R: OpReceiptBuilder + Default = OpRethReceiptBuilder> 
     /// The bundle state accumulated so far from the State Transitions
     pub bundle: BundleState,
     /// Ordered receipts of previous committed transactions.
-    pub receipts: Vec<(u64, R::Receipt)>,
+    pub receipts: Vec<(u64, OpReceipt)>,
     /// Ordered transactions which have been executed
-    pub transactions: Vec<(u64, Recovered<R::Transaction>)>,
+    pub transactions: Vec<(u64, Recovered<OpTransactionSigned>)>,
 }
 
-impl<R> CommittedState<R>
-where
-    R: OpReceiptBuilder + Default,
-{
+impl CommittedState {
     /// Iterator over committed transactions
-    pub fn transactions_iter(&self) -> impl Iterator<Item = &'_ Recovered<R::Transaction>> + '_ {
+    pub fn transactions_iter(
+        &self,
+    ) -> impl Iterator<Item = &'_ Recovered<OpTransactionSigned>> + '_ {
         self.transactions.iter().map(|(_, tx)| tx)
     }
 
     /// Iterator over committed transaction hashes
     pub fn transaction_hashes_iter(&self) -> impl Iterator<Item = FixedBytes<32>> + '_
     where
-        R::Transaction: Clone + TxHashRef,
+        OpTransactionSigned: Clone + TxHashRef,
     {
         self.transactions
             .iter()
@@ -488,15 +179,12 @@ where
     }
 
     /// Iterator over committed receipts
-    pub fn receipts_iter(&self) -> impl Iterator<Item = &'_ R::Receipt> + '_ {
+    pub fn receipts_iter(&self) -> impl Iterator<Item = &'_ OpReceipt> + '_ {
         self.receipts.iter().map(|(_, r)| r)
     }
 }
 
-impl<R> TryFrom<Option<&OpBuiltPayload>> for CommittedState<R>
-where
-    R: OpReceiptBuilder<Transaction = OpTransactionSigned, Receipt = OpReceipt> + Default,
-{
+impl TryFrom<Option<&OpBuiltPayload>> for CommittedState {
     type Error = BalExecutorError;
 
     fn try_from(value: Option<&OpBuiltPayload>) -> Result<Self, Self::Error> {

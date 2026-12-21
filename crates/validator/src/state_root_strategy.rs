@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::execution_strategy::{ExecutionStrategy, StateRootResult};
 use alloy_primitives::B256;
-use reth_evm::{ConfigureEvm, block::BlockExecutionError};
+use reth_evm::{BlockExecutionError, ConfigureEvm};
 use reth_provider::{StateProvider, StateProviderFactory};
 use reth_trie_common::HashedPostState;
 

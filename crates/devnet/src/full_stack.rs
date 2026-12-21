@@ -1425,7 +1425,7 @@ fn op_node_bootnodes(plans: &[OpNodePlan], source_index: usize) -> Vec<String> {
 fn random_p2p_secret_key() -> String {
     loop {
         let bytes = rand::rng().random::<[u8; 32]>();
-        if SecretKey::from_byte_array(&bytes).is_ok() {
+        if SecretKey::from_secret_bytes(bytes).is_ok() {
             return hex::encode(bytes);
         }
     }
@@ -1437,7 +1437,7 @@ fn devnet_p2p_secret_key(secret_key_hex: &str) -> Result<SecretKey> {
     let bytes: [u8; 32] = bytes
         .try_into()
         .map_err(|bytes: Vec<u8>| eyre!("expected 32-byte p2p key, got {}", bytes.len()))?;
-    SecretKey::from_byte_array(&bytes).wrap_err("invalid devnet p2p private key")
+    SecretKey::from_secret_bytes(bytes).wrap_err("invalid devnet p2p private key")
 }
 
 fn devnet_enode(secret_key_hex: &str, port: u16) -> Result<String> {

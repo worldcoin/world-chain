@@ -1,6 +1,5 @@
 use alloy_consensus::BlockHeader;
 use alloy_eips::BlockNumHash;
-use alloy_op_evm::OpBlockExecutionCtx;
 use alloy_primitives::B256;
 use eyre::eyre::eyre;
 use futures::{StreamExt, future::OptionFuture};
@@ -9,7 +8,7 @@ use reth_chain_state::ExecutedBlock;
 use reth_evm::ConfigureEvm;
 use reth_node_api::{BuiltPayload as _, Events, FullNodeTypes, NodePrimitives, NodeTypes};
 use reth_node_builder::BuilderContext;
-use reth_optimism_evm::OpNextBlockEnvAttributes;
+use reth_optimism_evm::{OpBlockExecutionCtx, OpNextBlockEnvAttributes};
 use reth_optimism_node::{OpBuiltPayload, OpEngineTypes};
 use reth_optimism_primitives::OpPrimitives;
 use world_chain_p2p::protocol::{
@@ -677,7 +676,7 @@ where
     let next_payload = if has_bal {
         FlashblocksBlockValidator::<_, BalFlashblockTypes>::new(
             chain_spec.clone(),
-            evm_env.clone(),
+            evm_env,
             execution_context.clone(),
             flashblock_validation_metrics.clone(),
             FlashblocksBalExecutionStrategy,
@@ -692,7 +691,7 @@ where
     } else {
         FlashblocksBlockValidator::<_, LegacyFlashblockTypes>::new(
             chain_spec.clone(),
-            evm_env.clone(),
+            evm_env,
             execution_context.clone(),
             flashblock_validation_metrics.clone(),
             FlashblocksLegacyExecutionStrategy,

@@ -12,12 +12,12 @@ use reth_basic_payload_builder::{
     BuildArguments, BuildOutcome, HeaderForPayload, MissingPayloadBehaviour, PayloadBuilder,
     PayloadConfig, PayloadState, PayloadTaskGuard, PendingPayload, ResolveBestPayload,
 };
+use reth_evm::cached::CachedReads;
 use reth_execution_cache::SavedCache;
 use reth_optimism_payload_builder::{OpBuiltPayload, OpPayloadAttrs};
 use reth_payload_builder::{KeepPayloadJobAlive, PayloadBuilderLease, PayloadJob};
 use reth_payload_primitives::{BuiltPayload, PayloadBuilderError, PayloadKind};
 use reth_primitives_traits::BlockBody;
-use reth_revm::cached::CachedReads;
 use reth_tasks::{CancelOnDrop, Runtime};
 use reth_trie_parallel::state_root_task::PayloadStateRootHandle;
 use tokio::{

@@ -655,7 +655,7 @@ impl StateProvider for WorldChainNoopProvider {
 impl HashedPostStateProvider for WorldChainNoopProvider {
     fn hashed_post_state(
         &self,
-        _bundle_state: &reth_revm::db::BundleState,
+        _bundle_state: &reth_evm::BundleState,
     ) -> ProviderResult<HashedPostState> {
         Ok(HashedPostState::default())
     }

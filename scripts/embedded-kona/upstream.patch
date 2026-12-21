@@ -1609,3 +1609,88 @@ index ec33967ee47611fb14a52c800b7b1e05c2188010..63406bf0e5a4cfbce728cca5b51dc8d5
  }
 
  // Export the `spawn_and_wait` macro for use in other modules.
+diff --git a/rust/op-evm2/src/block/mod.rs b/rust/op-evm2/src/block/mod.rs
+index f0b83b51cdf3ebc29e9491ef3d418bcab244eedc..7bc995d5e1565cd930fe56a9df31b473a183a274 100644
+--- a/rust/op-evm2/src/block/mod.rs
++++ b/rust/op-evm2/src/block/mod.rs
+@@ -264,6 +264,28 @@ impl<'a, X: AsOpTx> OpBlockExecutor<'a, X> {
+         Ok(())
+     }
+
++    /// Resumes over an already validated prefix, retaining its block-level resource use.
++    ///
++    /// The caller merges the prefix receipts with the new receipts. New receipts include the
++    /// prefix's canonical gas in their cumulative totals.
++    pub fn resume_with_gas_totals(
++        &mut self,
++        first_tx_index: u64,
++        gas_used: u64,
++        evm_gas_used: u64,
++        da_footprint_used: u64,
++    ) -> Result<(), BlockExecutionError> {
++        let gas_limit = self.block_gas_limit();
++        if gas_used > evm_gas_used || evm_gas_used > gas_limit || da_footprint_used > gas_limit {
++            return Err(BlockExecutionError::msg("invalid gas totals for a committed prefix"));
++        }
++        self.resume_at_tx_index(first_tx_index)?;
++        self.gas_used = gas_used;
++        self.evm_gas_used = evm_gas_used;
++        self.da_footprint_used = da_footprint_used;
++        Ok(())
++    }
++
+     /// Marks the block-scoped state of the refund observer, so that
+     /// [`Self::revert_refund_checkpoint`] can undo the transactions executed from here on. Does
+     /// nothing unless the executor produces refunds with an observer.
+diff --git a/rust/op-reth/crates/evm/src/post_exec_ext.rs b/rust/op-reth/crates/evm/src/post_exec_ext.rs
+index cc33dac78ddb55cd9a62ff7f41f7551d4b526bd7..51915499addadb9ac6a5010ef1d5fd11aff25bc7 100644
+--- a/rust/op-reth/crates/evm/src/post_exec_ext.rs
++++ b/rust/op-reth/crates/evm/src/post_exec_ext.rs
+@@ -1,16 +1,20 @@
+-use crate::{OpBlockExecutor, OpBlockExecutorFactory, OpEvmConfig, OpEvmEnv, PostExecMode};
+-use alloc::vec::Vec;
++use crate::{OpBlockExecutor, OpBlockExecutorFactory, OpEvmConfig, OpEvmEnv, OpRethEvmTypes, PostExecMode};
++use alloc::{sync::Arc, vec::Vec};
+ use reth_evm::{
+     BlockExecutorFactory as _, ConfigureEvm, Database,
+     execute::{BasicBlockBuilder, BlockBuilder},
+ };
+ use reth_optimism_primitives::OpPrimitives;
++use reth_optimism_chainspec::OpChainSpec;
+ use reth_primitives_traits::{NodePrimitives, SealedBlock, SealedHeader};
+
+ /// Creates OP block executors and builders with an explicit [`PostExecMode`].
+ pub trait ConfigurePostExecEvm:
+-    ConfigureEvm<BlockExecutorFactory = OpBlockExecutorFactory>
++    ConfigureEvm<BlockExecutorFactory: reth_evm::BlockExecutorFactory<EvmEnv = OpEvmEnv, EvmTypes = OpRethEvmTypes>>
+ {
++    /// Returns the chain spec used by the OP executor.
++    fn op_chain_spec(&self) -> &Arc<OpChainSpec>;
++
+     /// Returns a block executor for `block` with `post_exec_mode`.
+     ///
+     /// # Errors
+@@ -45,6 +49,10 @@ pub trait ConfigurePostExecEvm:
+ }
+
+ impl ConfigurePostExecEvm for OpEvmConfig {
++    fn op_chain_spec(&self) -> &Arc<OpChainSpec> {
++        self.chain_spec()
++    }
++
+     fn post_exec_executor_for_block<'a, DB: Database + 'a>(
+         &'a self,
+         db: DB,
+diff --git a/rust/op-reth/crates/flashblocks/src/worker.rs b/rust/op-reth/crates/flashblocks/src/worker.rs
+index 15b52211b18b7201883b260574957dbb5dc183fb..3b509fa96ffa0d7d618ce6013d2517edd854665c 100644
+--- a/rust/op-reth/crates/flashblocks/src/worker.rs
++++ b/rust/op-reth/crates/flashblocks/src/worker.rs
+@@ -170,7 +170,7 @@ where
+         let transactions: Vec<_> = args.transactions.into_iter().collect();
+         let tx_hashes: Vec<B256> = transactions.iter().map(|tx| *tx.tx_hash()).collect();
+         let sdm_active = is_sdm_active_at_timestamp(
+-            self.evm_config.block_executor_factory().spec().as_ref(),
++            self.evm_config.op_chain_spec().as_ref(),
+             args.base.timestamp,
+         );
+         let post_exec_mode =

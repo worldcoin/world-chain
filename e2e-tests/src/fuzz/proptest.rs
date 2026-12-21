@@ -1,10 +1,7 @@
 //! Property tests for chaos contract interactions and BAL validation.
 
-use alloy_primitives::U256;
 use alloy_rpc_types_engine::PayloadId;
-use reth_optimism_evm::OpRethReceiptBuilder;
 use reth_optimism_node::OpBuiltPayload;
-use revm::database::BundleState;
 use world_chain_evm::execution::bal::CommittedState;
 use world_chain_primitives::primitives::ExecutionPayloadFlashblockDeltaV1;
 use world_chain_validator::{
@@ -20,7 +17,7 @@ use super::fixtures::{
 /// Execute transactions in parallel using FlashblocksBalExecutionStrategy
 pub fn validate(
     diff: &ExecutionPayloadFlashblockDeltaV1,
-    committed_state: CommittedState<OpRethReceiptBuilder>,
+    committed_state: CommittedState,
 ) -> Result<OpBuiltPayload, Box<dyn std::error::Error + Send + Sync>> {
     let state_provider = create_test_state_provider();
 
@@ -34,7 +31,7 @@ pub fn validate(
             parent: &SEALED_HEADER,
             attempt_metrics: &mut attempt_metrics,
             chain_spec: CHAIN_SPEC.clone(),
-            evm_env: EVM_ENV.clone(),
+            evm_env: *EVM_ENV,
             execution_context: BLOCK_EXECUTION_CTX.clone(),
             state_root_strategy: AsyncStateRootStrategy,
         },
@@ -48,18 +45,10 @@ pub fn validate(
 }
 
 /// Creates a default CommittedState from an Option.
-fn unwrap_committed_state(
-    state: Option<CommittedState<OpRethReceiptBuilder>>,
-) -> CommittedState<OpRethReceiptBuilder> {
+fn unwrap_committed_state(state: Option<CommittedState>) -> CommittedState {
     state.unwrap_or_else(|| CommittedState {
         is_first: true,
-        gas_used: 0,
-        evm_gas_used: 0,
-        fees: U256::ZERO,
-        receipts: vec![],
-        transactions: vec![],
-        bundle: BundleState::default(),
-        blob_gas_used: 0,
+        ..Default::default()
     })
 }
 

@@ -8,7 +8,6 @@
 use alloy_consensus::{BlockHeader, TxEip1559, constants::KECCAK_EMPTY};
 use alloy_eips::{BlockNumHash, eip2718::Encodable2718};
 use alloy_genesis::{Genesis, GenesisAccount};
-use alloy_op_evm::{OpBlockExecutionCtx, OpBlockExecutor, OpEvmFactory, OpTx};
 use alloy_primitives::{
     Address, B256, Bytes, FixedBytes, StorageKey, TxKind, U256, bytes, hex, keccak256,
 };
@@ -17,15 +16,18 @@ use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::{SolCall, sol};
 use alloy_trie::TrieAccount;
 use crossbeam_channel::bounded;
+use evm2::evm::Db;
 use op_alloy_consensus::{OpTxEnvelope, OpTypedTransaction};
 use op_alloy_network::TxSignerSync;
-use op_revm::OpSpecId;
 use reth_chainspec::ChainInfo;
 use reth_evm::{
-    ConfigureEvm, EvmEnv, EvmFactory,
+    BlockExecutorFactory, BundleState, ConfigureEvm,
+    database::StateProviderDatabase,
     execute::{BlockBuilder, BlockBuilderOutcome},
 };
-use reth_optimism_evm::OpNextBlockEnvAttributes;
+use reth_optimism_evm::{
+    OpBlockExecutionCtx, OpBlockExecutorFactory, OpEvmEnv, OpNextBlockEnvAttributes,
+};
 use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
 use reth_primitives_traits::{Account, Bytecode, Recovered, SealedHeader, SignedTransaction};
 use reth_provider::{
@@ -33,13 +35,8 @@ use reth_provider::{
     HeaderProvider, NodePrimitivesProvider, ProviderError, ProviderResult, StateProvider,
     StateProviderBox, StateProviderFactory,
 };
-use reth_revm::{State, database::StateProviderDatabase};
 use reth_trie_common::{ExecutionWitnessMode, HashedPostState};
-use revm::{
-    DatabaseRef,
-    database::{BundleState, InMemoryDB},
-    state::AccountInfo,
-};
+use revm::{DatabaseRef, database::InMemoryDB, state::AccountInfo};
 use std::{
     collections::{BTreeMap, HashMap},
     ops::RangeBounds,
@@ -49,8 +46,11 @@ use tracing::error;
 use world_chain_builder::payload_builder_metrics::PayloadBuildAttemptMetrics;
 use world_chain_chainspec::{WorldChainSpec, WorldChainSpecBuilder};
 use world_chain_evm::{
-    BlockBuilderExt, OpRethReceiptBuilder, WorldChainEvmConfig,
-    execution::bal::{BalBlockBuilder, CommittedState, pre_refund_gas_used},
+    BlockBuilderExt, WorldChainEvmConfig,
+    execution::{
+        bal::{CommittedState, pre_refund_gas_used},
+        basic::FlashblocksBlockBuilder,
+    },
     utils::cache_prestate_from_bundle,
 };
 use world_chain_primitives::{
@@ -261,7 +261,7 @@ lazy_static::lazy_static! {
 
     pub static ref SEALED_HEADER: SealedHeader = SealedHeader::seal_slow(CHAIN_SPEC.genesis_header().clone());
 
-    pub static ref EVM_ENV: EvmEnv<OpSpecId> = EVM_CONFIG
+    pub static ref EVM_ENV: OpEvmEnv = EVM_CONFIG
         .next_evm_env(SEALED_HEADER.header(), &NEXT_BLOCK_ENV_ATTRS)
         .unwrap();
 }
@@ -541,10 +541,7 @@ pub fn build_chained_payloads(
     max_flashblocks: usize,
     bal: bool,
 ) -> Result<
-    Vec<(
-        ExecutionPayloadFlashblockDeltaV1,
-        Option<CommittedState<OpRethReceiptBuilder>>,
-    )>,
+    Vec<(ExecutionPayloadFlashblockDeltaV1, Option<CommittedState>)>,
     Box<dyn std::error::Error + Send + Sync>,
 > {
     let state_provider = create_test_state_provider();
@@ -559,10 +556,7 @@ pub fn build_chained_payloads_with_provider<P>(
     max_flashblocks: usize,
     bal: bool,
 ) -> Result<
-    Vec<(
-        ExecutionPayloadFlashblockDeltaV1,
-        Option<CommittedState<OpRethReceiptBuilder>>,
-    )>,
+    Vec<(ExecutionPayloadFlashblockDeltaV1, Option<CommittedState>)>,
     Box<dyn std::error::Error + Send + Sync>,
 >
 where
@@ -589,10 +583,7 @@ pub fn build_chained_payloads_with_gas_limits(
     max_flashblocks: usize,
     bal: bool,
 ) -> Result<
-    Vec<(
-        ExecutionPayloadFlashblockDeltaV1,
-        Option<CommittedState<OpRethReceiptBuilder>>,
-    )>,
+    Vec<(ExecutionPayloadFlashblockDeltaV1, Option<CommittedState>)>,
     Box<dyn std::error::Error + Send + Sync>,
 > {
     let state_provider = create_test_state_provider();
@@ -613,10 +604,7 @@ fn build_chained_payloads_with_provider_and_gas<P>(
     max_flashblocks: usize,
     bal: bool,
 ) -> Result<
-    Vec<(
-        ExecutionPayloadFlashblockDeltaV1,
-        Option<CommittedState<OpRethReceiptBuilder>>,
-    )>,
+    Vec<(ExecutionPayloadFlashblockDeltaV1, Option<CommittedState>)>,
     Box<dyn std::error::Error + Send + Sync>,
 >
 where
@@ -675,35 +663,9 @@ where
 
         payloads.push((
             payload,
-            prev_outcome.as_ref().map(|(o, state)| {
-                let gas_used = o.block.gas_used();
-                let transactions: Vec<_> = o
-                    .block
-                    .clone_transactions_recovered()
-                    .enumerate()
-                    .map(|(idx, tx)| (idx as u64, tx.clone()))
-                    .collect();
-                let evm_gas_used =
-                    pre_refund_gas_used(gas_used, transactions.iter().map(|(_, tx)| tx));
-
-                CommittedState {
-                    is_first: false,
-                    gas_used,
-                    evm_gas_used,
-                    blob_gas_used: o.block.blob_gas_used().unwrap_or_default(),
-                    fees: U256::ZERO,
-                    bundle: state.clone(),
-                    receipts: o
-                        .execution_result
-                        .receipts
-                        .clone()
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, r)| (idx as u64, r.clone()))
-                        .collect(),
-                    transactions,
-                }
-            }),
+            prev_outcome
+                .as_ref()
+                .map(|(outcome, bundle)| committed_state(outcome, bundle)),
         ));
 
         // Store outcome for next iteration
@@ -711,6 +673,37 @@ where
     }
 
     Ok(payloads)
+}
+
+/// Reconstructs a committed Flashblock prefix from a fixture execution.
+pub fn committed_state(
+    outcome: &BlockBuilderOutcome<OpPrimitives>,
+    bundle: &BundleState,
+) -> CommittedState {
+    let gas_used = outcome.block.gas_used();
+    let transactions: Vec<_> = outcome
+        .block
+        .clone_transactions_recovered()
+        .enumerate()
+        .map(|(index, tx)| (index as u64, tx))
+        .collect();
+    CommittedState {
+        is_first: false,
+        gas_used,
+        evm_gas_used: pre_refund_gas_used(gas_used, transactions.iter().map(|(_, tx)| tx)),
+        blob_gas_used: outcome.block.blob_gas_used().unwrap_or_default(),
+        fees: U256::ZERO,
+        bundle: bundle.clone(),
+        receipts: outcome
+            .execution_result
+            .receipts
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, receipt)| (index as u64, receipt))
+            .collect(),
+        transactions,
+    }
 }
 
 /// Executes a series of transactions serially, building on the previous outcome.
@@ -751,58 +744,30 @@ pub fn execute_serial_with_provider<P>(
 where
     P: StateProvider + ?Sized,
 {
-    let db = StateProviderDatabase::new(state_provider.into_evm_state_provider());
-
-    let bundle = if let Some((_, bundle_state)) = &prev_outcome {
-        bundle_state.clone()
-    } else {
-        BundleState::default()
-    };
-
-    let mut state = State::builder()
-        .with_database(db)
-        .with_cached_prestate(cache_prestate_from_bundle(&bundle))
-        .with_bundle_update()
-        .with_bal_builder()
-        .build();
-
-    let prev_transaction = prev_outcome
-        .as_ref()
-        .map(|(o, _)| o.block.clone_transactions_recovered().collect());
-
-    let evm = OpEvmFactory::<OpTx>::default().create_evm(&mut state, EVM_ENV.clone());
-
-    let mut executor = OpBlockExecutor::new(
-        evm,
-        BLOCK_EXECUTION_CTX.clone(),
-        CHAIN_SPEC.clone(),
-        OpRethReceiptBuilder::default(),
+    let db = Db::new(StateProviderDatabase::new(
+        state_provider.into_evm_state_provider(),
+    ));
+    let committed = prev_outcome.as_ref().map_or_else(
+        || CommittedState {
+            is_first: true,
+            ..Default::default()
+        },
+        |(outcome, bundle)| committed_state(outcome, bundle),
     );
-
-    executor.gas_used = prev_outcome.as_ref().map_or(0, |o| o.0.block.gas_used());
-    executor.evm_gas_used = prev_outcome.as_ref().map_or(0, |o| {
-        let transactions: Vec<_> = o.0.block.clone_transactions_recovered().collect();
-        pre_refund_gas_used(o.0.block.gas_used(), transactions.iter())
-    });
-    executor.da_footprint_used = prev_outcome
-        .as_ref()
-        .and_then(|o| o.0.block.blob_gas_used())
-        .unwrap_or_default();
-    executor.receipts = prev_outcome
-        .as_ref()
-        .map_or(Vec::new(), |o| o.0.execution_result.receipts.clone());
-
+    let db = cache_prestate_from_bundle(db, &committed.bundle);
+    let factory = OpBlockExecutorFactory::new(CHAIN_SPEC.clone());
+    let evm = factory.evm_with_env(db, *EVM_ENV);
+    let executor = factory.create_executor(evm, BLOCK_EXECUTION_CTX.clone());
     let (access_list_tx, access_list_rx) = bounded(1);
-
-    let mut builder = BalBlockBuilder::<OpRethReceiptBuilder, OpPrimitives, _>::new(
+    let mut builder = FlashblocksBlockBuilder::new(
+        *EVM_ENV,
         BLOCK_EXECUTION_CTX.clone(),
         &SEALED_HEADER,
         executor,
-        prev_transaction.unwrap_or_default(),
         CHAIN_SPEC.clone(),
-        access_list_tx,
-        bundle,
-    );
+        committed,
+        Some(access_list_tx),
+    )?;
 
     if prev_outcome.is_none() {
         builder.apply_pre_execution_changes()?;
@@ -1228,7 +1193,7 @@ impl reth_provider::HashedPostStateProvider for TestStateProvider {
     ) -> ProviderResult<reth_trie_common::HashedPostState> {
         Ok(reth_trie_common::HashedPostState::from_bundle_state::<
             reth_trie_common::KeccakKeyHasher,
-        >(bundle_state.state()))
+        >(&bundle_state.state))
     }
 }
 

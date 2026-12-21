@@ -8,15 +8,14 @@ use std::{marker::PhantomData, sync::Arc, time::Instant};
 
 use alloy_primitives::Bytes;
 
-use alloy_op_evm::OpBlockExecutionCtx;
 use alloy_rpc_types_engine::PayloadId;
 use eyre::eyre::bail;
 use reth_chain_state::ExecutedBlock;
+use reth_optimism_evm::OpBlockExecutionCtx;
 use world_chain_primitives::primitives::ExecutionPayloadFlashblockDeltaV1;
 
 use reth_evm::{ConfigureEvm, EvmEnvFor};
 use reth_node_api::{BuiltPayload, BuiltPayloadExecutedBlock};
-use reth_optimism_evm::OpRethReceiptBuilder;
 use reth_optimism_node::OpBuiltPayload;
 use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
 use reth_provider::StateProviderFactory;
@@ -97,7 +96,7 @@ impl<Evm: ConfigureEvm + Clone, T: FlashblockTypes<Evm>> FlashblocksBlockValidat
         let mut attempt_metrics = FlashblockValidationAttemptMetrics::default();
 
         let result = (|| -> Result<OpBuiltPayload, BalExecutorError> {
-            let committed_state = CommittedState::<OpRethReceiptBuilder>::try_from(state)?;
+            let committed_state = CommittedState::try_from(state)?;
 
             let next_payload = metered_fn(
                 tracing::trace_span!(

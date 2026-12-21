@@ -11,10 +11,10 @@
 //!
 //! Runs entirely against an in-memory `CacheDB<EmptyDB>` — no fork URL needed.
 
+use alloy_evm::{Evm as LegacyEvm, EvmFactory};
 use alloy_op_evm::{OpEvmFactory, OpTx};
 use alloy_primitives::{Address, Bytes, U256, address};
 use op_revm::{OpSpecId, OpTransaction};
-use reth_evm::{Evm as RethEvm, EvmFactory};
 use revm::{
     bytecode::Bytecode,
     context::{
@@ -34,13 +34,13 @@ const CHAIN_ID: u64 = 480;
 /// selectors the backend checks for in trace entries.
 const FORBIDDEN_SELECTOR: [u8; 4] = [0x0d, 0x58, 0x2f, 0x13];
 
-fn evm_env() -> reth_evm::EvmEnv<OpSpecId> {
+fn evm_env() -> alloy_evm::EvmEnv<OpSpecId> {
     let mut cfg = CfgEnv::new_with_spec(OpSpecId::ISTHMUS);
     cfg.chain_id = CHAIN_ID;
     cfg.disable_nonce_check = true;
     cfg.disable_balance_check = true;
     cfg.disable_base_fee = true;
-    reth_evm::EvmEnv::new(cfg, BlockEnv::default())
+    alloy_evm::EvmEnv::new(cfg, BlockEnv::default())
 }
 
 /// Build minimal EVM bytecode that:
@@ -116,7 +116,7 @@ async fn shared_buffer_call_resolves_selector() {
         SimulationInspector::default(),
     );
 
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {

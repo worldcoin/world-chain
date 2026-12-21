@@ -8,6 +8,7 @@ use alloy_primitives::B256;
 use reth_basic_payload_builder::{
     HeaderForPayload, PayloadBuilder, PayloadConfig, PayloadState, PayloadTaskGuard, PrecachedState,
 };
+use reth_evm::cached::CachedReads;
 use reth_optimism_node::OpBuiltPayload;
 use reth_optimism_payload_builder::OpPayloadAttrs;
 use reth_payload_builder::{BuildNewPayload, PayloadId, PayloadJobGenerator};
@@ -16,7 +17,6 @@ use reth_primitives_traits::NodePrimitives;
 use reth_provider::{
     BlockReaderIdExt, CanonStateNotification, ChainSpecProvider, StateProviderFactory,
 };
-use reth_revm::cached::CachedReads;
 use reth_tasks::Runtime;
 use tokio::runtime::Handle;
 use tracing::{debug, warn};

@@ -253,7 +253,8 @@ mod tests {
     use std::sync::Arc;
 
     use alloy_primitives::Address;
-    use revm::{database::BundleAccount, state::AccountInfo};
+    use evm2::{block::bundle_state::BundleAccount, evm::AccountInfo};
+    use reth_evm::EvmEnv;
 
     use super::*;
 
@@ -263,6 +264,14 @@ mod tests {
             Err(error) => panic!("expected pending header not found, got {error}"),
             Ok(_) => panic!("expected pending header not found, got success"),
         }
+    }
+
+    fn assert_same_env(actual: world_chain_evm::OpEvmEnv, expected: world_chain_evm::OpEvmEnv) {
+        assert_eq!(actual.chain_id(), expected.chain_id());
+        assert_eq!(actual.block_env().number, expected.block_env().number);
+        assert_eq!(actual.block_env().timestamp, expected.block_env().timestamp);
+        assert_eq!(actual.block_env().gas_limit, expected.block_env().gas_limit);
+        assert_eq!(actual.block_base_fee(), expected.block_base_fee());
     }
 
     #[tokio::test]
@@ -338,12 +347,12 @@ mod tests {
         tokio::task::yield_now().await;
         let state = pinned.state_at_block_id(BlockId::pending()).await?;
         assert_eq!(state.account_nonce(&address)?, Some(7));
-        assert_eq!(pinned.pending_block_env_and_cfg()?.evm_env, original_env);
+        assert_same_env(pinned.pending_block_env_and_cfg()?.evm_env, original_env);
         let (env, at) = pinned.evm_env_at(BlockId::pending()).await?;
-        assert_eq!(env, original_env);
+        assert_same_env(env, original_env);
         assert_eq!(at, selected);
         let (hash_env, hash_at) = pinned.evm_env_at(selected).await?;
-        assert_eq!(hash_env, original_env);
+        assert_same_env(hash_env, original_env);
         assert_eq!(hash_at, selected);
         assert_eq!(
             pinned

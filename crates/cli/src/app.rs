@@ -58,6 +58,16 @@ fn configure_subcommand(cmd: clap::Command) -> clap::Command {
     cmd.mut_args(|arg| {
         if arg.get_id() == SNAP_V2_ARG || (node && arg.get_id() == STATE_MASKING_ARG) {
             arg.hide(true)
+        } else if node && arg.get_id() == "memory_block_buffer_target" {
+            arg.long_help(concat!(
+                "Configure how many of the most recent canonical blocks persistence leaves in memory.\n\n",
+                "When the in-memory chain exceeds `--engine.persistence-threshold`, the engine ",
+                "persists blocks up to the head minus this buffer. A reorg of the buffered blocks ",
+                "does not require a database unwind.\n\n",
+                "If omitted, this defaults to the lesser of the persistence threshold and the ",
+                "default buffer target. The configured value must not exceed the persistence ",
+                "threshold. Persistence backpressure is measured from this buffer.",
+            ))
         } else if node && arg.get_id() == "chain" && arg.get_default_values().is_empty() {
             arg.required_unless_present("dev")
         } else {

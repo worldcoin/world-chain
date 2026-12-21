@@ -14,17 +14,17 @@ world-chain-primitives.workspace = true
 alloy-consensus.workspace = true
 alloy-eip7928.workspace = true
 alloy-eips.workspace = true
-alloy-op-evm.workspace = true
 alloy-primitives.workspace = true
 alloy-rpc-types-debug.workspace = true
 
 auto_impl.workspace = true
 crossbeam-channel.workspace = true
+evm2.workspace = true
 futures.workspace = true
 parking_lot.workspace = true
 eyre.workspace = true
 op-alloy-consensus.workspace = true
-op-revm.workspace = true
+op-evm2.workspace = true
 
 reth-evm.workspace = true
 reth-node-api.workspace = true
@@ -35,19 +35,20 @@ reth-optimism-primitives.workspace = true
 reth-payload-primitives.workspace = true
 reth-primitives-traits.workspace = true
 reth-provider.workspace = true
-reth-revm = { workspace = true, features = ["witness"] }
 reth-tasks.workspace = true
 tokio.workspace = true
 reth-trie-common.workspace = true
 
-revm.workspace = true
-revm-database.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+alloy-evm.workspace = true
+alloy-op-evm.workspace = true
+alloy-trie.workspace = true
 bon.workspace = true
+revm.workspace = true
 
 [lints]
 workspace = true

@@ -1,26 +1,23 @@
-use alloy_consensus::BlockHeader;
-use alloy_op_evm::{OpBlockExecutor, OpEvmFactory, OpTx};
 use alloy_primitives::U256;
 use crossbeam_channel::bounded;
+use evm2::evm::Db;
 use reth_evm::{
-    EvmFactory,
-    block::{BlockExecutionError, BlockValidationError},
+    BlockExecutionError, BlockExecutorFactory, BlockValidationError, BundleState,
+    database::StateProviderDatabase,
     execute::{BlockBuilder, BlockBuilderOutcome},
 };
+use reth_optimism_evm::OpBlockExecutorFactory;
 use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
 use reth_primitives_traits::Recovered;
 use reth_provider::StateProvider;
-use reth_revm::{State, database::StateProviderDatabase};
-use revm::database::BundleState;
 use world_chain_builder::payload_builder_metrics::PayloadBuildAttemptMetrics;
 use world_chain_evm::{
-    BlockBuilderExt, OpRethReceiptBuilder, execution::bal::BalBlockBuilder,
-    utils::cache_prestate_from_bundle,
+    BlockBuilderExt, execution::basic::FlashblocksBlockBuilder, utils::cache_prestate_from_bundle,
 };
 use world_chain_primitives::access_list::{FlashblockAccessListData, access_list_hash};
 use world_chain_test_utils::builder::{
     ALICE, BLOCK_EXECUTION_CTX, BOB, CHAIN_SPEC, EVM_ENV, SEALED_HEADER, TestStateProvider, TxOp,
-    create_test_state_provider, execute_serial_with_provider,
+    committed_state, create_test_state_provider, execute_serial_with_provider,
 };
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -31,41 +28,24 @@ fn finish_next_flashblock(
     attempted_transaction: Option<Recovered<OpTransactionSigned>>,
 ) -> TestResult<(BlockBuilderOutcome<OpPrimitives>, FlashblockAccessListData)> {
     let (previous_outcome, bundle) = previous;
-    let previous_transactions = previous_outcome
-        .block
-        .clone_transactions_recovered()
-        .collect();
-    let previous_gas_used = previous_outcome.block.gas_used();
-    let previous_receipts = previous_outcome.execution_result.receipts.clone();
-
-    let db = StateProviderDatabase::new(state_provider.into_evm_state_provider());
-    let mut state = State::builder()
-        .with_database(db)
-        .with_cached_prestate(cache_prestate_from_bundle(&bundle))
-        .with_bundle_update()
-        .with_bal_builder()
-        .build();
-
-    let evm = OpEvmFactory::<OpTx>::default().create_evm(&mut state, EVM_ENV.clone());
-    let mut executor = OpBlockExecutor::new(
-        evm,
-        BLOCK_EXECUTION_CTX.clone(),
-        CHAIN_SPEC.clone(),
-        OpRethReceiptBuilder::default(),
-    );
-    executor.gas_used = previous_gas_used;
-    executor.receipts = previous_receipts;
-
+    let committed = committed_state(&previous_outcome, &bundle);
+    let db = Db::new(StateProviderDatabase::new(
+        state_provider.into_evm_state_provider(),
+    ));
+    let db = cache_prestate_from_bundle(db, &bundle);
+    let factory = OpBlockExecutorFactory::new(CHAIN_SPEC.clone());
+    let evm = factory.evm_with_env(db, *EVM_ENV);
+    let executor = factory.create_executor(evm, BLOCK_EXECUTION_CTX.clone());
     let (access_list_tx, access_list_rx) = bounded(1);
-    let mut builder = BalBlockBuilder::<OpRethReceiptBuilder, OpPrimitives, _>::new(
+    let mut builder = FlashblocksBlockBuilder::new(
+        *EVM_ENV,
         BLOCK_EXECUTION_CTX.clone(),
         &SEALED_HEADER,
         executor,
-        previous_transactions,
         CHAIN_SPEC.clone(),
-        access_list_tx,
-        bundle,
-    );
+        committed,
+        Some(access_list_tx),
+    )?;
 
     if let Some(transaction) = attempted_transaction {
         let error = builder

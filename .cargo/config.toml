@@ -47,7 +47,9 @@ op-alloy-provider = { path = ".embedded-kona/optimism/rust/op-alloy/crates/provi
 op-alloy-rpc-jsonrpsee = { path = ".embedded-kona/optimism/rust/op-alloy/crates/rpc-jsonrpsee" }
 op-alloy-rpc-types = { path = ".embedded-kona/optimism/rust/op-alloy/crates/rpc-types" }
 op-alloy-rpc-types-engine = { path = ".embedded-kona/optimism/rust/op-alloy/crates/rpc-types-engine" }
+op-evm2 = { path = ".embedded-kona/optimism/rust/op-evm2" }
 op-revm = { path = ".embedded-kona/optimism/rust/op-revm" }
+reth-optimism-cli = { path = ".embedded-kona/optimism/rust/op-reth/crates/cli" }
 reth-optimism-chainspec = { path = ".embedded-kona/optimism/rust/op-reth/crates/chainspec" }
 reth-optimism-consensus = { path = ".embedded-kona/optimism/rust/op-reth/crates/consensus" }
 reth-optimism-evm = { path = ".embedded-kona/optimism/rust/op-reth/crates/evm" }

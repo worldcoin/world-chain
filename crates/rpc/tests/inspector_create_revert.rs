@@ -3,10 +3,10 @@
 //!
 //! Runs entirely against an in-memory `CacheDB<EmptyDB>` — no fork URL needed.
 
+use alloy_evm::{Evm as LegacyEvm, EvmFactory};
 use alloy_op_evm::{OpEvmFactory, OpTx};
 use alloy_primitives::{Address, Bytes, U256, address};
 use op_revm::{OpHaltReason, OpSpecId, OpTransaction};
-use reth_evm::{Evm as RethEvm, EvmFactory};
 use revm::{
     bytecode::Bytecode,
     context::{BlockEnv, CfgEnv, TxEnv, result::ExecutionResult},
@@ -91,11 +91,11 @@ const SUCCESSFUL_CREATE_TRAMPOLINE: &[u8] = &[
     0x50, 0x00, // POP deployed address; STOP
 ];
 
-fn evm_env() -> reth_evm::EvmEnv<OpSpecId> {
+fn evm_env() -> alloy_evm::EvmEnv<OpSpecId> {
     let mut cfg = CfgEnv::new_with_spec(OpSpecId::ISTHMUS);
     cfg.chain_id = CHAIN_ID;
     relax_cfg_for_simulation(&mut cfg);
-    reth_evm::EvmEnv::new(cfg, BlockEnv::default())
+    alloy_evm::EvmEnv::new(cfg, BlockEnv::default())
 }
 
 fn install_runtime_code(db: &mut CacheDB<EmptyDB>, address: Address, code: Vec<u8>) {
@@ -138,7 +138,7 @@ fn run_trampoline_with_input(
         evm_env(),
         SimulationInspector::default(),
     );
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {

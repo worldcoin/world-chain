@@ -52,11 +52,7 @@ pub fn arb_execution_payload(
 ) -> impl Strategy<
     Value = (
         world_chain_primitives::primitives::ExecutionPayloadFlashblockDeltaV1,
-        Option<
-            world_chain_evm::execution::bal::CommittedState<
-                reth_optimism_evm::OpRethReceiptBuilder,
-            >,
-        >,
+        Option<world_chain_evm::execution::bal::CommittedState>,
     ),
 > {
     arb_execution_payload_sequence(max_ops_per_flashblock, 1).prop_map(|mut v| v.pop().unwrap())
@@ -68,11 +64,7 @@ pub fn arb_execution_payload_sequence(
 ) -> impl Strategy<
     Value = Vec<(
         world_chain_primitives::primitives::ExecutionPayloadFlashblockDeltaV1,
-        Option<
-            world_chain_evm::execution::bal::CommittedState<
-                reth_optimism_evm::OpRethReceiptBuilder,
-            >,
-        >,
+        Option<world_chain_evm::execution::bal::CommittedState>,
     )>,
 > {
     arb_transaction_sequence(transactions).prop_filter_map(
@@ -115,11 +107,7 @@ pub fn arb_execution_payload_sequence_with_fuzzed_gas(
 ) -> impl Strategy<
     Value = Vec<(
         world_chain_primitives::primitives::ExecutionPayloadFlashblockDeltaV1,
-        Option<
-            world_chain_evm::execution::bal::CommittedState<
-                reth_optimism_evm::OpRethReceiptBuilder,
-            >,
-        >,
+        Option<world_chain_evm::execution::bal::CommittedState>,
     )>,
 > {
     arb_transaction_sequence_with_fuzzed_gas(transactions).prop_filter_map(

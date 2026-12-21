@@ -16,7 +16,7 @@ use reth_chain_state::ExecutedBlock;
 use reth_chainspec::{EthereumHardforks, Hardforks};
 use reth_evm::ConfigureEvm;
 use reth_node_api::{FullNodeComponents, HeaderTy, NodeTypes, PayloadTypes};
-use reth_node_builder::rpc::{EthApiBuilder, EthApiCtx};
+use reth_node_builder::rpc::{EthApiBuilder, EthApiCtx, RpcNodeCoreFor};
 use reth_optimism_node::payload::OpExecData;
 use reth_optimism_primitives::OpPrimitives;
 use reth_optimism_rpc::{OpEthApi, OpEthApiBuilder, OpEthApiError, eth::OpRpcConvert};
@@ -310,11 +310,13 @@ where
             >,
         >,
     OpRpcConvert<N>: RpcConvert<Network = Optimism> + Clone,
-    OpEthApi<N, OpRpcConvert<N>>: FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
-    FlashblocksEthApi<N, OpRpcConvert<N>>: FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
-    OpEthApiBuilder: EthApiBuilder<N, EthApi = OpEthApi<N, OpRpcConvert<N>>>,
+    OpEthApi<RpcNodeCoreFor<N>, OpRpcConvert<N>>:
+        FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
+    FlashblocksEthApi<RpcNodeCoreFor<N>, OpRpcConvert<N>>:
+        FullEthApiServer<Provider = N::Provider, Pool = N::Pool>,
+    OpEthApiBuilder: EthApiBuilder<N, EthApi = OpEthApi<RpcNodeCoreFor<N>, OpRpcConvert<N>>>,
 {
-    type EthApi = FlashblocksEthApi<N, OpRpcConvert<N>>;
+    type EthApi = FlashblocksEthApi<RpcNodeCoreFor<N>, OpRpcConvert<N>>;
 
     async fn build_eth_api(self, ctx: EthApiCtx<'_, N>) -> eyre::Result<Self::EthApi> {
         let inner = self.inner.build_eth_api(ctx).await?;

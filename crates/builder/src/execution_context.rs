@@ -5,7 +5,6 @@ use crate::{
 use alloy_consensus::{Block, SignableTransaction, Transaction, transaction::SignerRecoverable};
 use alloy_eips::{Encodable2718, Typed2718};
 use alloy_network::TransactionBuilder;
-use alloy_op_evm::block::PreRefundGasUsed;
 use alloy_primitives::{Address, U256};
 use eyre::eyre::eyre;
 use op_alloy_consensus::EIP1559ParamError;
@@ -13,14 +12,14 @@ use op_alloy_rpc_types::OpTransactionRequest;
 
 use crate::signing_deadline::SigningDeadlines;
 use alloy_rpc_types_engine::PayloadId;
-use op_revm::{L1BlockInfo, OpSpecId, constants::L1_BLOCK_CONTRACT};
+use op_evm2::{L1BlockInfo, constants::L1_BLOCK_CONTRACT};
 use reth_basic_payload_builder::PayloadConfig;
 use reth_evm::{
-    ConfigureEvm, Database as RethDatabase, Evm, EvmEnv,
-    block::{BlockExecutionError, BlockValidationError},
-    execute::{BlockBuilder, BlockExecutor},
+    BlockBuilder, BlockExecutionError, BlockExecutor, BlockValidationError, ConfigureEvm, Database,
+    Evm, EvmEnv,
 };
 use reth_node_api::PayloadBuilderError;
+use reth_optimism_evm::{OpEvmEnv, OpRethEvmTypes};
 use reth_optimism_forks::OpHardforks;
 use reth_optimism_node::{
     OpBuiltPayload, OpNextBlockEnvAttributes, OpPayloadBuilderAttributes,
@@ -37,8 +36,6 @@ use reth_primitives_traits::{HeaderTy, Recovered, SealedHeader};
 use reth_provider::{BlockReaderIdExt, ChainSpecProvider, StateProviderFactory};
 use reth_tasks::CancelOnDrop;
 use reth_transaction_pool::{BestTransactionsAttributes, PoolTransaction, TransactionPool};
-use revm::{Database as RevmDatabase, context::BlockEnv};
-use revm_database::State;
 use semaphore_rs::Field;
 use std::{collections::HashSet, fmt::Debug, sync::Arc, time::Instant};
 use tracing::{error, trace};
@@ -133,7 +130,7 @@ where
         &self.inner.builder_config
     }
 
-    fn evm_env(&self) -> Result<EvmEnv<OpSpecId>, EIP1559ParamError> {
+    fn evm_env(&self) -> Result<OpEvmEnv, EIP1559ParamError> {
         self.inner.evm_config.evm_env(self.parent())
     }
 
@@ -145,10 +142,7 @@ where
         self.inner.attributes()
     }
 
-    fn best_transaction_attributes(
-        &self,
-        block_env: &revm::context::BlockEnv,
-    ) -> BestTransactionsAttributes {
+    fn best_transaction_attributes(&self, block_env: &OpEvmEnv) -> BestTransactionsAttributes {
         self.inner.best_transaction_attributes(block_env)
     }
 
@@ -160,56 +154,27 @@ where
         self.inner.is_better_payload(total_fees)
     }
 
-    fn block_builder<'a, DB>(
+    fn block_builder<'a, DB: Database + 'a>(
         &'a self,
-        db: &'a mut State<DB>,
+        db: DB,
     ) -> Result<
-        impl BlockBuilder<
-            Executor: BlockExecutor<Evm: Evm<DB = &'a mut State<DB>, BlockEnv = BlockEnv>>,
-            Primitives = <Self::Evm as ConfigureEvm>::Primitives,
-        > + 'a,
+        impl BlockBuilder<Primitives = <Self::Evm as ConfigureEvm>::Primitives> + 'a,
         PayloadBuilderError,
-    >
-    where
-        DB::Error: Send + Sync + 'static,
-        DB: RethDatabase + 'a,
-    {
+    > {
         let attributes = OpNextBlockEnvAttributes::build_next_env(
             self.inner.attributes(),
             self.inner.parent(),
             self.spec(),
         )?;
-
-        // Prepare EVM environment.
-        let evm_env = self
-            .inner
+        self.inner
             .evm_config
-            .next_evm_env(self.inner.parent(), &attributes)
-            .map_err(PayloadBuilderError::other)?;
-
-        // Prepare EVM.
-        let evm = self.inner.evm_config.evm_with_env(db, evm_env);
-
-        // Prepare block execution context.
-        let execution_ctx = self
-            .inner
-            .evm_config
-            .context_for_next_block(self.inner.parent(), attributes)
-            .map_err(PayloadBuilderError::other)?;
-
-        // Prepare block builder.
-        Ok(self
-            .inner
-            .evm_config
-            .create_block_builder(evm, self.inner.parent(), execution_ctx))
+            .builder_for_next_block(db, self.inner.parent(), attributes)
+            .map_err(PayloadBuilderError::other)
     }
 
     fn execute_sequencer_transactions(
         &self,
-        builder: &mut impl BlockBuilder<
-            Primitives = <Self::Evm as ConfigureEvm>::Primitives,
-            Executor: BlockExecutor<Evm: Evm<DB: reth_evm::block::StateDB + reth_evm::Database>>,
-        >,
+        builder: &mut impl BlockBuilder<Primitives = <Self::Evm as ConfigureEvm>::Primitives>,
     ) -> Result<ExecutionInfo, PayloadBuilderError> {
         self.inner.execute_sequencer_transactions(builder, None)
     }
@@ -231,13 +196,8 @@ where
         Pool: TransactionPool,
         Builder: BlockBuilder<
                 Primitives = <Self::Evm as ConfigureEvm>::Primitives,
-                Executor: BlockExecutor<
-                    Evm: Evm<
-                        DB: reth_evm::block::StateDB + reth_evm::Database,
-                        BlockEnv = BlockEnv,
-                    >,
-                    Result: PreRefundGasUsed,
-                >,
+                EvmEnv = OpEvmEnv,
+                Executor: BlockExecutor<Evm: Evm<EvmTypes = OpRethEvmTypes>>,
             >,
         Txs: PayloadTransactions<
             Transaction: WorldChainPoolTransaction<Consensus = OpTransactionSigned>,
@@ -245,17 +205,17 @@ where
     {
         let block_da_limit = self.inner.builder_config.da_config.max_da_block_size();
         let tx_da_limit = self.inner.builder_config.da_config.max_da_tx_size();
-        let base_fee = builder.evm_mut().block().basefee;
+        let base_fee = builder.evm_env().block_base_fee();
         let da_footprint_gas_scalar = if self
             .spec()
             .is_jovian_active_at_timestamp(self.attributes().timestamp)
         {
-            let db = builder.evm_mut().db_mut();
-            db.basic(L1_BLOCK_CONTRACT)
-                .map_err(PayloadBuilderError::other)?;
+            let db = builder.evm_mut().state_db_mut();
             Some(
-                L1BlockInfo::fetch_da_footprint_gas_scalar(db)
-                    .map_err(PayloadBuilderError::other)?,
+                L1BlockInfo::fetch_da_footprint_gas_scalar(|slot| {
+                    db.get_storage(&L1_BLOCK_CONTRACT, &slot)
+                })
+                .map_err(PayloadBuilderError::other)?,
             )
         } else {
             None
@@ -354,11 +314,7 @@ where
 
             let tx_execution_started = Instant::now();
 
-            let mut evm_gas_used = 0u64;
-            let execution_result =
-                builder.execute_transaction_with_result_closure(tx.clone(), |result| {
-                    evm_gas_used = result.evm_gas_used();
-                });
+            let execution_result = builder.execute_transaction(tx.clone());
             attempt_metrics.record_transaction_execution_duration(tx_execution_started.elapsed());
             let gas_used = match execution_result {
                 Ok(res) => {
@@ -403,6 +359,7 @@ where
                 }
             };
 
+            let evm_gas_used = gas_used.regular_gas_used();
             let gas_used = gas_used.tx_gas_used();
             attempt_metrics.record_transaction_gas_used(gas_used);
             transactions_executed += 1;
@@ -416,7 +373,8 @@ where
             let spend_nullifiers_started = Instant::now();
             attempt_metrics.increment_spend_nullifiers_attempts();
             attempt_metrics.record_spend_nullifiers_count(spent_nullifier_hashes.len() as u64);
-            let tx = spend_nullifiers_tx(self, builder.evm_mut(), spent_nullifier_hashes).map_err(
+            let evm_env = *builder.evm_env();
+            let tx = spend_nullifiers_tx(self, builder.evm_mut(), &evm_env, spent_nullifier_hashes).map_err(
                 |e| {
                     attempt_metrics
                         .record_spend_nullifiers_duration(spend_nullifiers_started.elapsed());
@@ -431,11 +389,9 @@ where
             // insufficient funds, continue with the built payload. This ensures that
             // PBH transactions still receive priority inclusion, even if the PBH nullifier
             // is not spent rather than sitting in the default execution client's mempool.
-            let mut evm_gas_used = 0u64;
-            match builder.execute_transaction_with_result_closure(tx.clone(), |result| {
-                evm_gas_used = result.evm_gas_used();
-            }) {
+            match builder.execute_transaction(tx.clone()) {
                 Ok(gas_used) => {
+                    let evm_gas_used = gas_used.regular_gas_used();
                     let gas_used = gas_used.tx_gas_used();
                     let tx_da_size = estimated_da_size_bytes(&tx);
                     self.commit_changes(info, base_fee, gas_used, evm_gas_used, tx_da_size, tx);
@@ -524,9 +480,10 @@ pub const fn dyn_gas_limit(len: u64) -> u64 {
     FIXED_GAS + len * COLD_SSTORE_GAS
 }
 
-pub fn spend_nullifiers_tx<DB, EVM, Client>(
+pub fn spend_nullifiers_tx<EVM, Client>(
     ctx: &WorldChainPayloadBuilderCtx<Client>,
     evm: &mut EVM,
+    evm_env: &OpEvmEnv,
     nullifier_hashes: HashSet<Field>,
 ) -> eyre::Result<Recovered<OpTransactionSigned>>
 where
@@ -536,26 +493,24 @@ where
         + Sync
         + BlockReaderIdExt<Block = Block<OpTransactionSigned>>
         + Clone,
-    EVM: Evm<DB = DB, BlockEnv = BlockEnv>,
-    DB: revm::Database,
-    <DB as revm::Database>::Error: Send + Sync + 'static,
+    EVM: Evm,
 {
     let wallet = ctx
         .builder_wallet
         .as_ref()
         .ok_or_else(|| eyre!("PBH transaction signing requires a configured signer"))?;
     let nonce = evm
-        .db_mut()
-        .basic(wallet.address())?
+        .account_info(&wallet.address())?
         .unwrap_or_default()
         .nonce;
 
+    let base_fee = evm_env.block_base_fee();
     let mut tx = OpTransactionRequest::default()
         .nonce(nonce)
         .gas_limit(dyn_gas_limit(nullifier_hashes.len() as u64))
-        .max_priority_fee_per_gas(evm.block().basefee.into())
-        .max_fee_per_gas(evm.block().basefee.into())
-        .with_chain_id(evm.chain_id())
+        .max_priority_fee_per_gas(base_fee.into())
+        .max_fee_per_gas(base_fee.into())
+        .with_chain_id(evm_env.chain_id())
         .with_call(&spendNullifierHashesCall {
             _nullifierHashes: nullifier_hashes.into_iter().collect(),
         })

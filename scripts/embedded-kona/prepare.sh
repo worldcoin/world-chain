@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 patch="$root/scripts/embedded-kona/upstream.patch"
 work="$root/.embedded-kona"
 checkout="$work/optimism"
-revision=1f6ece6047a088756618670394508505591cfcc6
+revision=af8db35fad7263d3ba826c14d3b8ce7377d744bd
 upstream=${1:-https://github.com/ethereum-optimism/optimism}
 
 verify() {

@@ -858,9 +858,9 @@ fn synchronous_provider_is_not_preempted_but_post_read_cancellation_rejects() {
 
 #[test]
 fn native_op_evm_collected_data_matches_both_projection_families() {
+    use alloy_evm::{Evm, EvmFactory};
     use alloy_op_evm::{OpEvmFactory, OpTx};
     use op_revm::{OpSpecId, OpTransaction};
-    use reth_evm::{Evm, EvmFactory};
     use revm::context::{BlockEnv, CfgEnv, TxEnv};
     use revm_database::{CacheDB, EmptyDB};
     use revm_inspectors::tracing::{TracingInspector, TracingInspectorConfig};
@@ -887,7 +887,7 @@ fn native_op_evm_collected_data_matches_both_projection_families() {
     let mut cfg = CfgEnv::new_with_spec(OpSpecId::ISTHMUS);
     cfg.chain_id = 480;
     cfg.disable_nonce_check = true;
-    let env = reth_evm::EvmEnv::new(cfg, BlockEnv::default());
+    let env = alloy_evm::EvmEnv::new(cfg, BlockEnv::default());
     let mut evm = OpEvmFactory::<OpTx>::default().create_evm_with_inspector(
         &mut db,
         env,

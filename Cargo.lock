@@ -19,16 +19,6 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aead"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
-dependencies = [
- "crypto-common 0.1.7",
- "generic-array",
-]
-
-[[package]]
-name = "aead"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
@@ -61,30 +51,16 @@ dependencies = [
 
 [[package]]
 name = "aes-gcm"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
-dependencies = [
- "aead 0.5.2",
- "aes 0.8.4",
- "cipher 0.4.4",
- "ctr 0.9.2",
- "ghash 0.5.1",
- "subtle",
-]
-
-[[package]]
-name = "aes-gcm"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
 dependencies = [
- "aead 0.6.1",
+ "aead",
  "aes 0.9.4",
  "cipher 0.5.2",
  "ctr 0.10.1",
  "ctutils",
- "ghash 0.6.0",
+ "ghash",
 ]
 
 [[package]]
@@ -94,7 +70,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "once_cell",
  "version_check",
  "zerocopy",
@@ -400,8 +375,6 @@ dependencies = [
  "alloy-eips",
  "alloy-hardforks",
  "alloy-primitives",
- "alloy-rpc-types-engine",
- "alloy-rpc-types-eth",
  "alloy-sol-types",
  "auto_impl",
  "derive_more 2.1.1",
@@ -515,7 +488,6 @@ dependencies = [
  "alloy-op-hardforks",
  "alloy-primitives",
  "auto_impl",
- "metrics",
  "op-alloy",
  "op-revm",
  "revm",
@@ -1076,9 +1048,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-trie"
-version = "0.9.8"
+version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b94e3e0a88f8db47250ac8a95fb825d020719f833eb1dc661bd3609c3bbece7d"
+checksum = "70c7c04b6e5a7a2325f53d38c319a47d01c3609b44845ac2801bac9643fe26b9"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -1290,7 +1262,7 @@ dependencies = [
  "digest 0.10.7",
  "fnv",
  "merlin",
- "num-bigint",
+ "num-bigint 0.4.8",
  "rayon",
  "sha2 0.10.9",
 ]
@@ -1321,7 +1293,7 @@ dependencies = [
  "fnv",
  "hashbrown 0.17.1",
  "itertools 0.14.0",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
  "rayon",
@@ -1339,7 +1311,7 @@ dependencies = [
  "ark-serialize 0.3.0",
  "ark-std 0.3.0",
  "derivative",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "paste",
  "rustc_version 0.3.3",
@@ -1359,7 +1331,7 @@ dependencies = [
  "derivative",
  "digest 0.10.7",
  "itertools 0.10.5",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "paste",
  "rustc_version 0.4.1",
@@ -1380,7 +1352,7 @@ dependencies = [
  "digest 0.10.7",
  "educe",
  "itertools 0.13.0",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "paste",
  "zeroize",
@@ -1398,7 +1370,7 @@ dependencies = [
  "ark-std 0.6.0",
  "digest 0.10.7",
  "educe",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "rayon",
  "zeroize",
@@ -1450,7 +1422,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db2fd794a08ccb318058009eefdf15bcaaaaf6f8161eb3345f907222bac38b20"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "quote",
  "syn 1.0.109",
@@ -1462,7 +1434,7 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7abe79b0e4288889c4574159ab790824d0033b9fdcb2a112a3182fac2e514565"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "proc-macro2",
  "quote",
@@ -1475,7 +1447,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09be120733ee33f7693ceaa202ca41accd5653b779563608f1234f78ae07c4b3"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "proc-macro2",
  "quote",
@@ -1488,7 +1460,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a0691ed21ef00ef89c1e9bda832eba493dda3ec2f8d892fb25b705f73f06bb8"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "proc-macro2",
  "quote",
@@ -1540,7 +1512,7 @@ dependencies = [
  "ark-std 0.6.0",
  "educe",
  "itertools 0.14.0",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
  "tracing",
@@ -1581,7 +1553,7 @@ checksum = "adb7b85a02b83d2f22f89bd5cac66c9c89474240cb6207cb1efc16d098e822a5"
 dependencies = [
  "ark-std 0.4.0",
  "digest 0.10.7",
- "num-bigint",
+ "num-bigint 0.4.8",
 ]
 
 [[package]]
@@ -1593,7 +1565,7 @@ dependencies = [
  "ark-std 0.5.0",
  "arrayvec",
  "digest 0.10.7",
- "num-bigint",
+ "num-bigint 0.4.8",
 ]
 
 [[package]]
@@ -1605,8 +1577,10 @@ dependencies = [
  "ark-serialize-derive",
  "ark-std 0.6.0",
  "digest 0.10.7",
- "num-bigint",
+ "num-bigint 0.4.8",
  "rayon",
+ "serde",
+ "serde-encoded-bytes",
  "serde_with",
 ]
 
@@ -2736,6 +2710,7 @@ checksum = "c20659f9bbee16cbbd2f7393e40ab6309f5a98f76a2eb57a995ec508b72387fe"
 dependencies = [
  "cc",
  "glob",
+ "serde",
  "threadpool",
  "zeroize",
 ]
@@ -3062,7 +3037,7 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
 dependencies = [
- "aead 0.6.1",
+ "aead",
  "chacha20",
  "cipher 0.5.2",
  "poly1305",
@@ -3689,7 +3664,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
- "rand_core 0.6.4",
  "typenum",
 ]
 
@@ -3948,7 +3922,7 @@ dependencies = [
  "asn1-rs",
  "displaydoc",
  "nom",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "rusticata-macros",
 ]
@@ -4040,12 +4014,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "diff"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56254986775e3233ffa9c4d7d3faaf6d36a2c09d30b20687e9f88bc8bafc16c8"
-
-[[package]]
 name = "digest"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4122,57 +4090,26 @@ dependencies = [
 
 [[package]]
 name = "discv5"
-version = "0.10.4"
-source = "git+https://github.com/sigp/discv5?rev=7663c00#7663c00ee0837ea98547caaedede95d9d6736f4d"
-dependencies = [
- "aes 0.8.4",
- "aes-gcm 0.10.3",
- "alloy-rlp",
- "arrayvec",
- "ctr 0.9.2",
- "delay_map",
- "enr 0.13.0",
- "fnv",
- "futures",
- "hashlink 0.11.1",
- "hex",
- "hkdf 0.12.4",
- "lazy_static",
- "libp2p-identity 0.2.14",
- "more-asserts",
- "multiaddr 0.18.2",
- "parking_lot",
- "rand 0.8.7",
- "smallvec",
- "socket2",
- "tokio",
- "tracing",
- "uint 0.10.0",
- "zeroize",
-]
-
-[[package]]
-name = "discv5"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "907a0cd56341d2fa9bba3a3fce8296cfb5878d6ec314340751e79836cccdc9da"
 dependencies = [
  "aes 0.9.4",
- "aes-gcm 0.11.1",
+ "aes-gcm",
  "alloy-rlp",
  "arrayvec",
  "ctr 0.10.1",
  "delay_map",
- "enr 0.14.0",
+ "enr",
  "fnv",
  "futures",
- "hashlink 0.12.2",
+ "hashlink",
  "hex",
- "hkdf 0.13.0",
+ "hkdf",
  "lazy_static",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "more-asserts",
- "multiaddr 0.19.1",
+ "multiaddr",
  "parking_lot",
  "rand 0.10.2",
  "smallvec",
@@ -4305,6 +4242,7 @@ dependencies = [
  "digest 0.11.3",
  "elliptic-curve 0.14.3",
  "rfc6979 0.6.0",
+ "serdect 0.4.3",
  "signature 3.0.0",
  "spki 0.8.1",
  "zeroize",
@@ -4338,7 +4276,6 @@ checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
 dependencies = [
  "curve25519-dalek 4.1.3",
  "ed25519 2.2.3",
- "rand_core 0.6.4",
  "serde",
  "sha2 0.10.9",
  "subtle",
@@ -4417,6 +4354,7 @@ dependencies = [
  "pkcs8 0.11.0",
  "rand_core 0.10.1",
  "sec1 0.8.1",
+ "serdect 0.4.3",
  "subtle",
  "zeroize",
 ]
@@ -4435,26 +4373,6 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "enr"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "851bd664a3d3a3c175cff92b2f0df02df3c541b4895d0ae307611827aae46152"
-dependencies = [
- "alloy-rlp",
- "base64 0.22.1",
- "bytes",
- "ed25519-dalek 2.2.0",
- "hex",
- "k256 0.13.4",
- "log",
- "rand 0.8.7",
- "secp256k1 0.30.0",
- "serde",
- "sha3 0.10.9",
- "zeroize",
-]
-
-[[package]]
-name = "enr"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7401327556f645a74cbcde3f95916ec8f989a46da39152d9cfe89d5ff036b8f"
@@ -4466,6 +4384,7 @@ dependencies = [
  "hex",
  "k256 0.14.0",
  "rand 0.10.2",
+ "secp256k1 0.33.1",
  "serde",
  "sha3 0.12.0",
  "zeroize",
@@ -4598,6 +4517,76 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "evm2"
+version = "0.1.0"
+source = "git+https://github.com/DaniPopes/evm2?rev=66687c18b34d3bdbb899f5eb7605070615c03475#66687c18b34d3bdbb899f5eb7605070615c03475"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eip7928",
+ "alloy-eips",
+ "alloy-hardforks",
+ "alloy-primitives",
+ "ark-bls12-381",
+ "ark-bn254",
+ "ark-ec",
+ "ark-ff 0.6.0",
+ "ark-serialize 0.6.0",
+ "arrayref",
+ "aurora-engine-modexp",
+ "auto_impl",
+ "aws-lc-rs",
+ "bitflags 2.13.1",
+ "blst",
+ "c-kzg",
+ "derive-where",
+ "evm2-macros",
+ "k256 0.14.0",
+ "once_cell",
+ "p256 0.14.0",
+ "phf",
+ "ripemd 0.2.0",
+ "ruint",
+ "secp256k1 0.33.1",
+ "serde",
+ "sha2 0.11.0",
+ "thiserror 2.0.21",
+ "triomphe",
+ "typeid",
+ "wincode",
+]
+
+[[package]]
+name = "evm2-inspectors"
+version = "0.1.0"
+source = "git+https://github.com/DaniPopes/evm2?rev=66687c18b34d3bdbb899f5eb7605070615c03475#66687c18b34d3bdbb899f5eb7605070615c03475"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eip2930",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-rpc-types-eth",
+ "alloy-rpc-types-trace",
+ "alloy-sol-types",
+ "anstyle",
+ "colorchoice",
+ "evm2",
+ "num-bigint 0.5.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "evm2-macros"
+version = "0.1.0"
+source = "git+https://github.com/DaniPopes/evm2?rev=66687c18b34d3bdbb899f5eb7605070615c03475#66687c18b34d3bdbb899f5eb7605070615c03475"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -5052,21 +5041,11 @@ dependencies = [
 
 [[package]]
 name = "ghash"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
-dependencies = [
- "opaque-debug",
- "polyval 0.6.2",
-]
-
-[[package]]
-name = "ghash"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
- "polyval 0.7.3",
+ "polyval",
 ]
 
 [[package]]
@@ -5211,12 +5190,6 @@ checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
 
 [[package]]
 name = "hashbrown"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43a3c133739dddd0d2990f9a4bdf8eb4b21ef50e4851ca85ab661199821d510e"
-
-[[package]]
-name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
@@ -5247,30 +5220,11 @@ dependencies = [
 
 [[package]]
 name = "hashlink"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "824e001ac4f3012dd16a264bec811403a67ca9deb6c102fc5049b32c4574b35f"
-dependencies = [
- "hashbrown 0.16.1",
-]
-
-[[package]]
-name = "hashlink"
 version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
  "hashbrown 0.17.1",
-]
-
-[[package]]
-name = "hdrhistogram"
-version = "7.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f49d1053f4708f0af3cf9fc5bffc7e68a914a3c45becb231c80068c9c3f78bea"
-dependencies = [
- "byteorder",
- "num-traits",
 ]
 
 [[package]]
@@ -5395,15 +5349,6 @@ dependencies = [
 
 [[package]]
 name = "hkdf"
-version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
-dependencies = [
- "hmac 0.12.1",
-]
-
-[[package]]
-name = "hkdf"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
@@ -5492,12 +5437,6 @@ dependencies = [
  "http-body 1.1.0",
  "pin-project-lite",
 ]
-
-[[package]]
-name = "http-range-header"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
 
 [[package]]
 name = "httparse"
@@ -6414,6 +6353,7 @@ dependencies = [
  "ecdsa 0.17.0",
  "elliptic-curve 0.14.3",
  "primeorder 0.14.0",
+ "serdect 0.4.3",
  "sha2 0.11.0",
  "signature 3.0.0",
  "wnaf",
@@ -6488,8 +6428,8 @@ dependencies = [
  "alloy-rlp",
  "backon",
  "derive_more 2.1.1",
- "discv5 0.12.0",
- "enr 0.14.0",
+ "discv5",
+ "enr",
  "kona-genesis",
  "kona-peers",
  "libp2p",
@@ -6557,7 +6497,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-rpc-types-engine",
  "derive_more 2.1.1",
- "discv5 0.12.0",
+ "discv5",
  "ethereum_ssz",
  "futures",
  "ipnet",
@@ -6566,12 +6506,12 @@ dependencies = [
  "kona-peers",
  "lazy_static",
  "libp2p",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "metrics",
  "op-alloy-rpc-types-engine",
- "openssl",
  "serde",
  "serde_repr",
+ "sha2 0.10.9",
  "snap",
  "thiserror 2.0.21",
  "tokio",
@@ -6634,7 +6574,7 @@ dependencies = [
  "async-trait",
  "backon",
  "derive_more 2.1.1",
- "discv5 0.12.0",
+ "discv5",
  "futures",
  "jsonrpsee",
  "kona-derive",
@@ -6674,13 +6614,13 @@ dependencies = [
  "alloy-rlp",
  "derive_more 2.1.1",
  "dirs",
- "discv5 0.12.0",
- "enr 0.14.0",
+ "discv5",
+ "enr",
  "ipnet",
  "kona-registry",
  "lazy_static",
  "libp2p",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "secp256k1 0.31.1",
  "serde",
  "serde_json",
@@ -6796,7 +6736,7 @@ dependencies = [
  "alloy-primitives",
  "alloy-rpc-types-engine",
  "async-trait",
- "enr 0.14.0",
+ "enr",
  "getrandom 0.3.4",
  "ipnet",
  "jsonrpsee",
@@ -6966,7 +6906,7 @@ dependencies = [
  "libp2p-dns",
  "libp2p-gossipsub",
  "libp2p-identify",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-mdns",
  "libp2p-metrics",
  "libp2p-noise",
@@ -6976,7 +6916,7 @@ dependencies = [
  "libp2p-tcp",
  "libp2p-upnp",
  "libp2p-yamux",
- "multiaddr 0.19.1",
+ "multiaddr",
  "pin-project",
  "rw-stream-sink",
  "thiserror 2.0.21",
@@ -6989,7 +6929,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3074eaa93c889a9f56e5e4ecbbb8a5213652b22af0a1d880504345f2bd8768c4"
 dependencies = [
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-swarm",
 ]
 
@@ -7000,7 +6940,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11b98b22c89fc70113a8988db523b0715e299c804e08da7eb20b8440b8249833"
 dependencies = [
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-swarm",
 ]
 
@@ -7014,8 +6954,8 @@ dependencies = [
  "fnv",
  "futures",
  "futures-timer",
- "libp2p-identity 0.3.1",
- "multiaddr 0.19.1",
+ "libp2p-identity",
+ "multiaddr",
  "multihash",
  "multistream-select",
  "parking_lot",
@@ -7038,7 +6978,7 @@ dependencies = [
  "futures",
  "hickory-resolver",
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "parking_lot",
  "smallvec",
  "tracing",
@@ -7060,10 +7000,10 @@ dependencies = [
  "futures",
  "futures-timer",
  "getrandom 0.4.3",
- "hashlink 0.12.2",
+ "hashlink",
  "hex_fmt",
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-swarm",
  "prometheus-client",
  "prost",
@@ -7087,32 +7027,13 @@ dependencies = [
  "futures-bounded",
  "futures-timer",
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-swarm",
  "prost",
  "prost-codec",
  "smallvec",
  "thiserror 2.0.21",
  "tracing",
-]
-
-[[package]]
-name = "libp2p-identity"
-version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9525f3831544f7ae497bde79adf114ef127b0fbbb97edbbf692a80408636421c"
-dependencies = [
- "asn1_der",
- "bs58",
- "ed25519-dalek 2.2.0",
- "hkdf 0.12.4",
- "k256 0.13.4",
- "multihash",
- "prost",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "tracing",
- "zeroize",
 ]
 
 [[package]]
@@ -7124,7 +7045,7 @@ dependencies = [
  "asn1_der",
  "bs58",
  "ed25519-dalek 3.0.0",
- "hkdf 0.13.0",
+ "hkdf",
  "k256 0.14.0",
  "multihash",
  "prost",
@@ -7145,7 +7066,7 @@ dependencies = [
  "hickory-proto",
  "if-watch",
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-swarm",
  "rand 0.10.2",
  "smallvec",
@@ -7164,7 +7085,7 @@ dependencies = [
  "libp2p-core",
  "libp2p-gossipsub",
  "libp2p-identify",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-ping",
  "libp2p-swarm",
  "pin-project",
@@ -7183,8 +7104,8 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "libp2p-core",
- "libp2p-identity 0.3.1",
- "multiaddr 0.19.1",
+ "libp2p-identity",
+ "multiaddr",
  "multihash",
  "prost",
  "rand 0.10.2",
@@ -7205,7 +7126,7 @@ dependencies = [
  "futures",
  "futures-timer",
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-swarm",
  "rand 0.10.2",
  "tracing",
@@ -7222,7 +7143,7 @@ dependencies = [
  "futures-timer",
  "if-watch",
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-tls",
  "quinn",
  "quinn-proto",
@@ -7245,9 +7166,9 @@ dependencies = [
  "futures",
  "futures-timer",
  "getrandom 0.4.3",
- "hashlink 0.12.2",
+ "hashlink",
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "libp2p-swarm-derive",
  "multistream-select",
  "rand 0.10.2",
@@ -7294,7 +7215,7 @@ dependencies = [
  "futures",
  "futures-rustls",
  "libp2p-core",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "rcgen 0.13.2",
  "ring",
  "rustls",
@@ -7689,16 +7610,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
-name = "mime_guess"
-version = "2.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
-dependencies = [
- "mime",
- "unicase",
-]
-
-[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7799,25 +7710,6 @@ checksum = "1fafa6961cabd9c63bcd77a45d7e3b7f3b552b70417831fb0f56db717e72407e"
 
 [[package]]
 name = "multiaddr"
-version = "0.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe6351f60b488e04c1d21bc69e56b89cb3f5e8f5d22557d6e8031bdfd79b6961"
-dependencies = [
- "arrayref",
- "byteorder",
- "data-encoding",
- "libp2p-identity 0.2.14",
- "multibase",
- "multihash",
- "percent-encoding",
- "serde",
- "static_assertions",
- "unsigned-varint",
- "url",
-]
-
-[[package]]
-name = "multiaddr"
 version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd707c05eadfb37577f01cbec206726feeecf0b9edea259aee6fc9bc541ee253"
@@ -7825,7 +7717,7 @@ dependencies = [
  "byteorder",
  "bytes",
  "data-encoding",
- "libp2p-identity 0.3.1",
+ "libp2p-identity",
  "multibase",
  "multihash",
  "percent-encoding",
@@ -8043,7 +7935,7 @@ version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35bd024e8b2ff75562e5f34e7f4905839deb4b22955ef5e73d2fea1b9813cb23"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-complex",
  "num-integer",
  "num-iter",
@@ -8060,6 +7952,17 @@ dependencies = [
  "num-integer",
  "num-traits",
  "rand 0.8.7",
+]
+
+[[package]]
+name = "num-bigint"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
+dependencies = [
+ "num-integer",
+ "num-traits",
+ "serde",
 ]
 
 [[package]]
@@ -8102,7 +8005,7 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
 ]
@@ -8236,10 +8139,6 @@ name = "op-alloy"
 version = "2.0.0"
 dependencies = [
  "op-alloy-consensus",
- "op-alloy-network",
- "op-alloy-provider",
- "op-alloy-rpc-types",
- "op-alloy-rpc-types-engine",
 ]
 
 [[package]]
@@ -8343,6 +8242,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "op-evm2"
+version = "0.1.0"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-op-hardforks",
+ "alloy-primitives",
+ "evm2",
+ "once_cell",
+ "op-alloy-consensus",
+ "op-alloy-flz",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "op-revm"
 version = "20.0.0"
 dependencies = [
@@ -8350,14 +8264,7 @@ dependencies = [
  "auto_impl",
  "op-alloy-consensus",
  "revm",
- "serde",
 ]
-
-[[package]]
-name = "opaque-debug"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "openraft"
@@ -8427,15 +8334,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 
 [[package]]
-name = "openssl-src"
-version = "300.6.0+3.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8e8cbfd3a4a8c8f089147fd7aaa33cf8c7450c4d09f8f80698a0cf093abeff4"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "openssl-sys"
 version = "0.9.118"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8443,90 +8341,8 @@ checksum = "19c413d6ec9ebaf5e1c829d355cb3e9f783778d700f135be0921d52fce3c60ae"
 dependencies = [
  "cc",
  "libc",
- "openssl-src",
  "pkg-config",
  "vcpkg",
-]
-
-[[package]]
-name = "opentelemetry"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0142c63252a9e054e68a4c61a5778f7b14f576274d593f8ce883d191a099682"
-dependencies = [
- "futures-core",
- "futures-sink",
- "js-sys",
- "pin-project-lite",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "opentelemetry-http"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5683015d09e2df236ef005b17f6f196f0d5f6313c4fa43a7b6a53b52776e4331"
-dependencies = [
- "async-trait",
- "bytes",
- "http 1.5.0",
- "opentelemetry",
- "reqwest 0.13.4",
-]
-
-[[package]]
-name = "opentelemetry-otlp"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9966929966d17620d7c316c643ba62631826e10021409357772d5eea84f62c35"
-dependencies = [
- "http 1.5.0",
- "opentelemetry",
- "opentelemetry-http",
- "opentelemetry-proto",
- "opentelemetry_sdk",
- "prost",
- "reqwest 0.13.4",
- "thiserror 2.0.21",
- "tokio",
- "tonic",
- "tonic-types",
-]
-
-[[package]]
-name = "opentelemetry-proto"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56d658ba1faf63f7b9c492cfbe6e0ec365440a16132d3270c1065f7b33f1b638"
-dependencies = [
- "opentelemetry",
- "opentelemetry_sdk",
- "prost",
- "tonic",
- "tonic-prost",
-]
-
-[[package]]
-name = "opentelemetry-semantic-conventions"
-version = "0.32.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c913ac17a6c451661ee255f4625d143e51647ae78ebd969b75e41c4442f4fe47"
-
-[[package]]
-name = "opentelemetry_sdk"
-version = "0.32.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b59f80e1ac4d5ff7a2db8fb6c80badb7f0f3f858211fba08dd9aaec750894f9"
-dependencies = [
- "futures-channel",
- "futures-executor",
- "futures-util",
- "opentelemetry",
- "percent-encoding",
- "portable-atomic",
- "rand 0.9.5",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -8557,6 +8373,20 @@ dependencies = [
  "elliptic-curve 0.13.8",
  "primeorder 0.13.6",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "p256"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
+dependencies = [
+ "ecdsa 0.17.0",
+ "elliptic-curve 0.14.3",
+ "primefield",
+ "primeorder 0.14.0",
+ "serdect 0.4.3",
+ "sha2 0.11.0",
 ]
 
 [[package]]
@@ -8690,6 +8520,12 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pbkdf2"
@@ -8906,19 +8742,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
  "cpufeatures 0.3.0",
- "universal-hash 0.6.1",
-]
-
-[[package]]
-name = "polyval"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "opaque-debug",
- "universal-hash 0.5.1",
+ "universal-hash",
 ]
 
 [[package]]
@@ -8929,7 +8753,7 @@ checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
 dependencies = [
  "cpubits",
  "cpufeatures 0.3.0",
- "universal-hash 0.6.1",
+ "universal-hash",
 ]
 
 [[package]]
@@ -8983,16 +8807,6 @@ dependencies = [
  "either",
  "ipnet",
  "num-traits",
-]
-
-[[package]]
-name = "pretty_assertions"
-version = "1.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ae130e2f271fbc2ac3a40fb1d07180839cdbbe443c7a27e1e3c13c5cac0116d"
-dependencies = [
- "diff",
- "yansi",
 ]
 
 [[package]]
@@ -9805,8 +9619,8 @@ checksum = "1e061d1b48cb8d38042de4ae0a7a6401009d6143dc80d2e2d6f31f0bdd6470c7"
 
 [[package]]
 name = "reth-basic-payload-builder"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -9815,13 +9629,13 @@ dependencies = [
  "futures-util",
  "metrics",
  "reth-chain-state",
+ "reth-evm",
  "reth-execution-cache",
  "reth-metrics",
  "reth-payload-builder",
  "reth-payload-builder-primitives",
  "reth-payload-primitives",
  "reth-primitives-traits",
- "reth-revm",
  "reth-storage-api",
  "reth-tasks",
  "reth-trie-parallel",
@@ -9832,8 +9646,8 @@ dependencies = [
 
 [[package]]
 name = "reth-chain-state"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -9841,6 +9655,7 @@ dependencies = [
  "alloy-signer",
  "alloy-signer-local",
  "derive_more 2.1.1",
+ "evm2",
  "metrics",
  "parking_lot",
  "pin-project",
@@ -9852,7 +9667,6 @@ dependencies = [
  "reth-primitives-traits",
  "reth-trie",
  "reth-trie-sparse",
- "revm",
  "serde",
  "tokio",
  "tokio-stream",
@@ -9861,13 +9675,12 @@ dependencies = [
 
 [[package]]
 name = "reth-chainspec"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-chains",
  "alloy-consensus",
  "alloy-eips",
- "alloy-evm",
  "alloy-genesis",
  "alloy-primitives",
  "alloy-trie",
@@ -9881,8 +9694,8 @@ dependencies = [
 
 [[package]]
 name = "reth-cli"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-genesis",
  "clap",
@@ -9894,8 +9707,8 @@ dependencies = [
 
 [[package]]
 name = "reth-cli-commands"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-chains",
  "alloy-consensus",
@@ -9955,7 +9768,6 @@ dependencies = [
  "reth-provider",
  "reth-prune",
  "reth-prune-types",
- "reth-revm",
  "reth-stages",
  "reth-stages-types",
  "reth-static-file",
@@ -9964,7 +9776,7 @@ dependencies = [
  "reth-tasks",
  "reth-trie",
  "reth-trie-db",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "serde",
  "serde_json",
  "socket2",
@@ -9974,13 +9786,13 @@ dependencies = [
  "toml",
  "tracing",
  "url",
- "zstd 0.13.5",
+ "zstd 0.14.3",
 ]
 
 [[package]]
 name = "reth-cli-runner"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "reth-tasks",
  "tokio",
@@ -9989,16 +9801,16 @@ dependencies = [
 
 [[package]]
 name = "reth-cli-util"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "eyre",
  "libc",
- "rand 0.8.7",
+ "rand 0.9.5",
  "reth-fs-util",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -10006,8 +9818,7 @@ dependencies = [
 [[package]]
 name = "reth-codecs"
 version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59a24479f12308e4ff8db606bc445fed267899a56661877231667f94eb0fd699"
+source = "git+https://github.com/paradigmxyz/reth-core?rev=275ce4cf5befeb9f1e8acd935ff2882d2d25fc61#275ce4cf5befeb9f1e8acd935ff2882d2d25fc61"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10027,8 +9838,7 @@ dependencies = [
 [[package]]
 name = "reth-codecs-derive"
 version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecf4de10362fdf18e80e9f3d096f617ce0725c85dc24e9deabb414c52089040c"
+source = "git+https://github.com/paradigmxyz/reth-core?rev=275ce4cf5befeb9f1e8acd935ff2882d2d25fc61#275ce4cf5befeb9f1e8acd935ff2882d2d25fc61"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -10037,8 +9847,8 @@ dependencies = [
 
 [[package]]
 name = "reth-config"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "eyre",
  "humantime-serde",
@@ -10054,8 +9864,8 @@ dependencies = [
 
 [[package]]
 name = "reth-consensus"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -10068,8 +9878,8 @@ dependencies = [
 
 [[package]]
 name = "reth-consensus-common"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10081,8 +9891,8 @@ dependencies = [
 
 [[package]]
 name = "reth-consensus-debug-client"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10097,17 +9907,17 @@ dependencies = [
  "futures",
  "reqwest 0.13.4",
  "reth-node-api",
- "reth-tracing",
  "ringbuffer",
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "reth-db"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "derive_more 2.1.1",
@@ -10124,7 +9934,6 @@ dependencies = [
  "reth-primitives-traits",
  "reth-static-file-types",
  "reth-storage-errors",
- "reth-tracing",
  "rustc-hash",
  "strum 0.27.2",
  "sysinfo",
@@ -10135,8 +9944,8 @@ dependencies = [
 
 [[package]]
 name = "reth-db-api"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10162,8 +9971,8 @@ dependencies = [
 
 [[package]]
 name = "reth-db-common"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-genesis",
@@ -10192,8 +10001,8 @@ dependencies = [
 
 [[package]]
 name = "reth-db-models"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -10207,22 +10016,22 @@ dependencies = [
 
 [[package]]
 name = "reth-discv4"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
- "discv5 0.10.4",
- "enr 0.13.0",
+ "discv5",
+ "enr",
  "itertools 0.14.0",
  "parking_lot",
- "rand 0.8.7",
+ "rand 0.9.5",
  "reth-ethereum-forks",
+ "reth-lru",
  "reth-net-banlist",
  "reth-net-nat",
  "reth-network-peers",
- "schnellru",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -10232,23 +10041,25 @@ dependencies = [
 
 [[package]]
 name = "reth-discv5"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "derive_more 2.1.1",
- "discv5 0.10.4",
- "enr 0.13.0",
+ "discv5",
+ "enr",
  "futures",
  "itertools 0.14.0",
+ "libp2p-identity",
  "metrics",
+ "multiaddr",
  "rand 0.9.5",
  "reth-chainspec",
  "reth-ethereum-forks",
  "reth-metrics",
  "reth-network-peers",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -10256,20 +10067,20 @@ dependencies = [
 
 [[package]]
 name = "reth-dns-discovery"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "dashmap",
  "data-encoding",
- "enr 0.13.0",
+ "enr",
  "hickory-resolver",
  "linked_hash_set",
  "reth-ethereum-forks",
+ "reth-lru",
  "reth-network-peers",
  "reth-tokio-util",
- "schnellru",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "serde",
  "serde_with",
  "thiserror 2.0.21",
@@ -10280,8 +10091,8 @@ dependencies = [
 
 [[package]]
 name = "reth-downloaders"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10316,8 +10127,8 @@ dependencies = [
 
 [[package]]
 name = "reth-e2e-test-utils"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10341,7 +10152,6 @@ dependencies = [
  "reth-consensus",
  "reth-db",
  "reth-db-common",
- "reth-engine-local",
  "reth-engine-primitives",
  "reth-eth-wire-types",
  "reth-ethereum-primitives",
@@ -10380,8 +10190,8 @@ dependencies = [
 
 [[package]]
 name = "reth-ecies"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "aes 0.8.4",
  "alloy-primitives",
@@ -10394,9 +10204,9 @@ dependencies = [
  "futures",
  "hmac 0.12.1",
  "pin-project",
- "rand 0.8.7",
+ "rand 0.9.5",
  "reth-network-peers",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
@@ -10407,8 +10217,8 @@ dependencies = [
 
 [[package]]
 name = "reth-engine-local"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -10430,8 +10240,8 @@ dependencies = [
 
 [[package]]
 name = "reth-engine-primitives"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10458,19 +10268,20 @@ dependencies = [
 
 [[package]]
 name = "reth-engine-tree"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
  "alloy-eips",
- "alloy-evm",
  "alloy-primitives",
  "alloy-rlp",
  "alloy-rpc-types-engine",
  "crossbeam-channel",
  "dashmap",
+ "derive-where",
  "derive_more 2.1.1",
+ "evm2",
  "futures",
  "indexmap 2.14.0",
  "metrics",
@@ -10479,13 +10290,13 @@ dependencies = [
  "reth-chain-state",
  "reth-chainspec",
  "reth-consensus",
- "reth-db",
  "reth-engine-primitives",
  "reth-errors",
  "reth-ethereum-primitives",
  "reth-evm",
  "reth-execution-cache",
  "reth-execution-types",
+ "reth-lru",
  "reth-metrics",
  "reth-network-p2p",
  "reth-payload-builder",
@@ -10494,7 +10305,6 @@ dependencies = [
  "reth-provider",
  "reth-prune",
  "reth-prune-types",
- "reth-revm",
  "reth-stages",
  "reth-stages-api",
  "reth-static-file",
@@ -10505,8 +10315,6 @@ dependencies = [
  "reth-trie-common",
  "reth-trie-parallel",
  "reth-trie-sparse",
- "revm",
- "schnellru",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -10514,8 +10322,8 @@ dependencies = [
 
 [[package]]
 name = "reth-engine-util"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -10532,7 +10340,6 @@ dependencies = [
  "reth-fs-util",
  "reth-payload-primitives",
  "reth-primitives-traits",
- "reth-revm",
  "reth-storage-api",
  "serde",
  "serde_json",
@@ -10543,8 +10350,8 @@ dependencies = [
 
 [[package]]
 name = "reth-era"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10561,8 +10368,8 @@ dependencies = [
 
 [[package]]
 name = "reth-era-downloader"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -10577,8 +10384,8 @@ dependencies = [
 
 [[package]]
 name = "reth-era-utils"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -10601,8 +10408,8 @@ dependencies = [
 
 [[package]]
 name = "reth-errors"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "reth-consensus",
  "reth-execution-errors",
@@ -10612,8 +10419,8 @@ dependencies = [
 
 [[package]]
 name = "reth-eth-wire"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-chains",
  "alloy-primitives",
@@ -10640,8 +10447,8 @@ dependencies = [
 
 [[package]]
 name = "reth-eth-wire-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-chains",
  "alloy-consensus",
@@ -10663,8 +10470,8 @@ dependencies = [
 
 [[package]]
 name = "reth-ethereum"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "reth-chainspec",
  "reth-eth-wire",
@@ -10677,8 +10484,8 @@ dependencies = [
 
 [[package]]
 name = "reth-ethereum-consensus"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10693,8 +10500,8 @@ dependencies = [
 
 [[package]]
 name = "reth-ethereum-engine-primitives"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -10709,8 +10516,8 @@ dependencies = [
 
 [[package]]
 name = "reth-ethereum-forks"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eip2124",
  "alloy-hardforks",
@@ -10722,8 +10529,8 @@ dependencies = [
 
 [[package]]
 name = "reth-ethereum-payload-builder"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10743,17 +10550,16 @@ dependencies = [
  "reth-payload-primitives",
  "reth-payload-validator",
  "reth-primitives-traits",
- "reth-revm",
  "reth-storage-api",
  "reth-transaction-pool",
- "revm",
+ "reth-trie-common",
  "tracing",
 ]
 
 [[package]]
 name = "reth-ethereum-primitives"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10765,8 +10571,8 @@ dependencies = [
 
 [[package]]
 name = "reth-etl"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "rayon",
  "reth-db-api",
@@ -10775,19 +10581,21 @@ dependencies = [
 
 [[package]]
 name = "reth-evm"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
  "alloy-eips",
- "alloy-evm",
  "alloy-primitives",
+ "alloy-rlp",
+ "alloy-rpc-types-debug",
  "auto_impl",
- "derive_more 2.1.1",
+ "evm2",
  "fixed-cache",
  "futures-util",
  "metrics",
+ "moka",
  "rayon",
  "reth-execution-errors",
  "reth-execution-types",
@@ -10796,19 +10604,21 @@ dependencies = [
  "reth-storage-api",
  "reth-storage-errors",
  "reth-trie-common",
- "revm",
+ "tracing",
 ]
 
 [[package]]
 name = "reth-evm-ethereum"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
+ "alloy-eip7928",
  "alloy-eips",
- "alloy-evm",
  "alloy-primitives",
  "alloy-rpc-types-engine",
+ "evm2",
+ "rayon",
  "reth-chainspec",
  "reth-ethereum-forks",
  "reth-ethereum-primitives",
@@ -10816,36 +10626,34 @@ dependencies = [
  "reth-execution-types",
  "reth-primitives-traits",
  "reth-storage-errors",
- "revm",
 ]
 
 [[package]]
 name = "reth-execution-cache"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "fixed-cache",
  "metrics",
- "moka",
  "parking_lot",
  "reth-errors",
  "reth-evm",
  "reth-metrics",
  "reth-primitives-traits",
- "reth-revm",
  "reth-storage-api",
+ "reth-trie-common",
  "tracing",
 ]
 
 [[package]]
 name = "reth-execution-errors"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
- "alloy-evm",
  "alloy-primitives",
  "alloy-rlp",
+ "evm2",
  "nybbles",
  "reth-storage-errors",
  "thiserror 2.0.21",
@@ -10853,28 +10661,27 @@ dependencies = [
 
 [[package]]
 name = "reth-execution-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
  "alloy-eips",
- "alloy-evm",
  "alloy-primitives",
  "alloy-rlp",
  "derive_more 2.1.1",
+ "evm2",
  "reth-ethereum-primitives",
  "reth-primitives-traits",
  "reth-trie-common",
- "revm",
  "serde",
  "serde_with",
 ]
 
 [[package]]
 name = "reth-exex"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10898,10 +10705,8 @@ dependencies = [
  "reth-primitives-traits",
  "reth-provider",
  "reth-prune-types",
- "reth-revm",
  "reth-stages-api",
  "reth-tasks",
- "reth-tracing",
  "rmp-serde",
  "thiserror 2.0.21",
  "tokio",
@@ -10911,8 +10716,8 @@ dependencies = [
 
 [[package]]
 name = "reth-exex-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -10925,8 +10730,8 @@ dependencies = [
 
 [[package]]
 name = "reth-fs-util"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "serde",
  "serde_json",
@@ -10935,34 +10740,37 @@ dependencies = [
 
 [[package]]
 name = "reth-invalid-block-hooks"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
  "alloy-rpc-types-debug",
+ "evm2",
  "eyre",
- "futures",
  "jsonrpsee",
- "pretty_assertions",
+ "metrics",
  "reth-engine-primitives",
  "reth-evm",
+ "reth-execution-types",
+ "reth-fs-util",
  "reth-primitives-traits",
  "reth-provider",
- "reth-revm",
  "reth-rpc-api",
- "reth-tracing",
+ "reth-tasks",
  "reth-trie",
- "revm",
  "serde",
  "serde_json",
+ "similar",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "reth-ipc"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "bytes",
  "futures",
@@ -10981,8 +10789,8 @@ dependencies = [
 
 [[package]]
 name = "reth-libmdbx"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "bitflags 2.13.1",
  "byteorder",
@@ -10997,9 +10805,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reth-lru"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
+dependencies = [
+ "alloy-primitives",
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "reth-mdbx-sys"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "bindgen",
  "cc",
@@ -11007,8 +10824,8 @@ dependencies = [
 
 [[package]]
 name = "reth-metrics"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "futures",
  "libc",
@@ -11021,8 +10838,8 @@ dependencies = [
 
 [[package]]
 name = "reth-net-banlist"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "ipnet",
@@ -11030,8 +10847,8 @@ dependencies = [
 
 [[package]]
 name = "reth-net-nat"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "futures-util",
  "if-addrs 0.14.0",
@@ -11044,8 +10861,8 @@ dependencies = [
 
 [[package]]
 name = "reth-network"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11054,14 +10871,13 @@ dependencies = [
  "aquamarine",
  "auto_impl",
  "derive_more 2.1.1",
- "discv5 0.10.4",
- "enr 0.13.0",
+ "discv5",
+ "enr",
  "futures",
  "itertools 0.14.0",
  "metrics",
  "parking_lot",
  "pin-project",
- "rand 0.8.7",
  "rand 0.9.5",
  "rayon",
  "reth-chainspec",
@@ -11077,6 +10893,7 @@ dependencies = [
  "reth-evm",
  "reth-evm-ethereum",
  "reth-fs-util",
+ "reth-lru",
  "reth-metrics",
  "reth-net-banlist",
  "reth-net-nat",
@@ -11090,8 +10907,7 @@ dependencies = [
  "reth-tokio-util",
  "reth-transaction-pool",
  "rustc-hash",
- "schnellru",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "serde",
  "smallvec",
  "socket2",
@@ -11104,8 +10920,8 @@ dependencies = [
 
 [[package]]
 name = "reth-network-api"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -11113,7 +10929,7 @@ dependencies = [
  "alloy-rpc-types-eth",
  "auto_impl",
  "derive_more 2.1.1",
- "enr 0.13.0",
+ "enr",
  "futures",
  "reth-eth-wire-types",
  "reth-ethereum-forks",
@@ -11129,8 +10945,8 @@ dependencies = [
 
 [[package]]
 name = "reth-network-p2p"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -11153,13 +10969,13 @@ dependencies = [
 
 [[package]]
 name = "reth-network-peers"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
- "enr 0.13.0",
- "secp256k1 0.30.0",
+ "enr",
+ "secp256k1 0.33.1",
  "serde_with",
  "thiserror 2.0.21",
  "tokio",
@@ -11168,8 +10984,8 @@ dependencies = [
 
 [[package]]
 name = "reth-network-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eip2124",
  "humantime-serde",
@@ -11182,8 +10998,8 @@ dependencies = [
 
 [[package]]
 name = "reth-nippy-jar"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "anyhow",
  "bincode",
@@ -11195,13 +11011,13 @@ dependencies = [
  "smallvec",
  "thiserror 2.0.21",
  "tracing",
- "zstd 0.13.5",
+ "zstd 0.14.3",
 ]
 
 [[package]]
 name = "reth-node-api"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-rpc-types-engine",
  "eyre",
@@ -11224,13 +11040,13 @@ dependencies = [
 
 [[package]]
 name = "reth-node-builder"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
+ "alloy-network",
  "alloy-primitives",
- "alloy-provider",
  "alloy-rpc-types",
  "alloy-rpc-types-engine",
  "aquamarine",
@@ -11273,7 +11089,9 @@ dependencies = [
  "reth-rpc",
  "reth-rpc-api",
  "reth-rpc-builder",
+ "reth-rpc-convert",
  "reth-rpc-engine-api",
+ "reth-rpc-eth-api",
  "reth-rpc-eth-types",
  "reth-rpc-layer",
  "reth-stages",
@@ -11283,7 +11101,7 @@ dependencies = [
  "reth-tokio-util",
  "reth-tracing",
  "reth-transaction-pool",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "serde_json",
  "tokio",
  "tokio-stream",
@@ -11292,8 +11110,8 @@ dependencies = [
 
 [[package]]
 name = "reth-node-core"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11334,21 +11152,20 @@ dependencies = [
  "reth-tracing",
  "reth-tracing-otlp",
  "reth-transaction-pool",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "serde",
+ "smolgen",
  "strum 0.27.2",
  "thiserror 2.0.21",
  "toml",
  "tracing",
  "url",
- "vergen",
- "vergen-git2",
 ]
 
 [[package]]
 name = "reth-node-ethereum"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11359,6 +11176,7 @@ dependencies = [
  "alloy-rpc-types-eth",
  "ethereum_ssz",
  "ethereum_ssz_derive",
+ "evm2",
  "eyre",
  "futures",
  "http-body-util",
@@ -11382,7 +11200,6 @@ dependencies = [
  "reth-payload-primitives",
  "reth-primitives-traits",
  "reth-provider",
- "reth-revm",
  "reth-rpc",
  "reth-rpc-api",
  "reth-rpc-builder",
@@ -11393,21 +11210,20 @@ dependencies = [
  "reth-snap-sync",
  "reth-stages",
  "reth-tasks",
- "reth-tracing",
  "reth-transaction-pool",
  "reth-trie-common",
- "revm",
  "serde",
  "serde_json",
  "tokio",
  "tokio-util",
  "tower",
+ "tracing",
 ]
 
 [[package]]
 name = "reth-node-ethstats"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -11430,8 +11246,8 @@ dependencies = [
 
 [[package]]
 name = "reth-node-events"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11454,8 +11270,8 @@ dependencies = [
 
 [[package]]
 name = "reth-node-metrics"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "bytes",
  "eyre",
@@ -11479,8 +11295,8 @@ dependencies = [
 
 [[package]]
 name = "reth-node-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "reth-chainspec",
  "reth-db-api",
@@ -11542,7 +11358,6 @@ dependencies = [
  "reth-storage-api",
  "reth-storage-errors",
  "reth-trie-common",
- "revm",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -11552,15 +11367,15 @@ name = "reth-optimism-evm"
 version = "2.0.0"
 dependencies = [
  "alloy-consensus",
+ "alloy-eip7928",
  "alloy-eips",
- "alloy-evm",
- "alloy-op-evm",
  "alloy-primitives",
  "alloy-rpc-types-eth",
+ "evm2",
  "op-alloy-consensus",
  "op-alloy-rpc-types",
  "op-alloy-rpc-types-engine",
- "op-revm",
+ "op-evm2",
  "reth-chainspec",
  "reth-evm",
  "reth-execution-errors",
@@ -11573,7 +11388,6 @@ dependencies = [
  "reth-primitives-traits",
  "reth-rpc-eth-api",
  "reth-storage-errors",
- "revm",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -11606,6 +11420,7 @@ dependencies = [
  "alloy-rpc-types-engine",
  "brotli",
  "derive_more 2.1.1",
+ "evm2",
  "eyre",
  "futures-util",
  "metrics",
@@ -11622,7 +11437,6 @@ dependencies = [
  "reth-optimism-primitives",
  "reth-payload-primitives",
  "reth-primitives-traits",
- "reth-revm",
  "reth-rpc-eth-types",
  "reth-storage-api",
  "reth-tasks",
@@ -11656,12 +11470,13 @@ dependencies = [
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth",
  "clap",
+ "evm2",
  "eyre",
  "futures-util",
  "metrics",
  "op-alloy-consensus",
  "op-alloy-rpc-types-engine",
- "op-revm",
+ "op-evm2",
  "reth-basic-payload-builder",
  "reth-chain-state",
  "reth-chainspec",
@@ -11697,7 +11512,6 @@ dependencies = [
  "reth-tracing",
  "reth-transaction-pool",
  "reth-trie-common",
- "revm",
  "serde_json",
  "tokio",
  "url",
@@ -11709,16 +11523,15 @@ version = "2.0.0"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
- "alloy-evm",
- "alloy-op-evm",
  "alloy-primitives",
  "alloy-rlp",
  "alloy-rpc-types-debug",
  "alloy-rpc-types-engine",
  "derive_more 2.1.1",
+ "evm2",
  "op-alloy-consensus",
  "op-alloy-rpc-types-engine",
- "op-revm",
+ "op-evm2",
  "reth-basic-payload-builder",
  "reth-chainspec",
  "reth-engine-primitives",
@@ -11735,11 +11548,9 @@ dependencies = [
  "reth-payload-util",
  "reth-payload-validator",
  "reth-primitives-traits",
- "reth-revm",
  "reth-storage-api",
  "reth-tasks",
  "reth-transaction-pool",
- "revm",
  "serde",
  "sha2 0.10.9",
  "thiserror 2.0.21",
@@ -11760,7 +11571,6 @@ dependencies = [
  "reth-optimism-evm",
  "reth-optimism-primitives",
  "reth-primitives-traits",
- "revm",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -11787,7 +11597,6 @@ dependencies = [
  "alloy-eips",
  "alloy-hardforks",
  "alloy-json-rpc",
- "alloy-op-evm",
  "alloy-primitives",
  "alloy-rpc-client",
  "alloy-rpc-types-debug",
@@ -11798,6 +11607,7 @@ dependencies = [
  "alloy-transport-http",
  "async-trait",
  "derive_more 2.1.1",
+ "evm2",
  "eyre",
  "futures",
  "jsonrpsee",
@@ -11809,7 +11619,7 @@ dependencies = [
  "op-alloy-rpc-jsonrpsee",
  "op-alloy-rpc-types",
  "op-alloy-rpc-types-engine",
- "op-revm",
+ "op-evm2",
  "reqwest 0.13.4",
  "reth-basic-payload-builder",
  "reth-chain-state",
@@ -11831,7 +11641,6 @@ dependencies = [
  "reth-payload-util",
  "reth-primitives-traits",
  "reth-provider",
- "reth-revm",
  "reth-rpc",
  "reth-rpc-api",
  "reth-rpc-engine-api",
@@ -11842,7 +11651,6 @@ dependencies = [
  "reth-tasks",
  "reth-transaction-pool",
  "reth-trie",
- "revm",
  "serde",
  "serde_json",
  "strum 0.27.2",
@@ -11884,8 +11692,8 @@ dependencies = [
  "reth-metrics",
  "reth-primitives-traits",
  "reth-provider",
- "reth-revm",
  "reth-stages-types",
+ "reth-storage-api",
  "reth-tasks",
  "reth-trie",
  "reth-trie-common",
@@ -11916,7 +11724,7 @@ dependencies = [
  "op-alloy-consensus",
  "op-alloy-flz",
  "op-alloy-rpc-types",
- "op-revm",
+ "op-evm2",
  "parking_lot",
  "reth-chain-state",
  "reth-chainspec",
@@ -11938,8 +11746,8 @@ dependencies = [
 
 [[package]]
 name = "reth-payload-builder"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -11962,8 +11770,8 @@ dependencies = [
 
 [[package]]
 name = "reth-payload-builder-primitives"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "pin-project",
  "reth-payload-primitives",
@@ -11974,8 +11782,8 @@ dependencies = [
 
 [[package]]
 name = "reth-payload-primitives"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11997,8 +11805,8 @@ dependencies = [
 
 [[package]]
 name = "reth-payload-util"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -12007,8 +11815,8 @@ dependencies = [
 
 [[package]]
 name = "reth-payload-validator"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-rpc-types-engine",
@@ -12018,8 +11826,7 @@ dependencies = [
 [[package]]
 name = "reth-primitives-traits"
 version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6ba9e5768d35c074e997bd8c92938c8a52f3207c5ff97258eb2eca5d7a79dd5"
+source = "git+https://github.com/paradigmxyz/reth-core?rev=275ce4cf5befeb9f1e8acd935ff2882d2d25fc61#275ce4cf5befeb9f1e8acd935ff2882d2d25fc61"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -12034,6 +11841,7 @@ dependencies = [
  "bytes",
  "dashmap",
  "derive_more 2.1.1",
+ "evm2",
  "modular-bitfield",
  "once_cell",
  "proptest",
@@ -12041,9 +11849,6 @@ dependencies = [
  "quanta 0.13.0",
  "rayon",
  "reth-codecs",
- "revm-bytecode",
- "revm-primitives",
- "revm-state",
  "secp256k1 0.30.0",
  "serde",
  "thiserror 2.0.21",
@@ -12051,8 +11856,8 @@ dependencies = [
 
 [[package]]
 name = "reth-provider"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -12060,6 +11865,7 @@ dependencies = [
  "alloy-genesis",
  "alloy-primitives",
  "alloy-rpc-types-engine",
+ "evm2",
  "eyre",
  "itertools 0.14.0",
  "libc",
@@ -12090,7 +11896,6 @@ dependencies = [
  "reth-tasks",
  "reth-trie",
  "reth-trie-db",
- "revm",
  "rocksdb",
  "smallvec",
  "strum 0.27.2",
@@ -12100,8 +11905,8 @@ dependencies = [
 
 [[package]]
 name = "reth-prune"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -12119,7 +11924,6 @@ dependencies = [
  "reth-static-file-types",
  "reth-storage-api",
  "reth-tokio-util",
- "rustc-hash",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -12127,8 +11931,8 @@ dependencies = [
 
 [[package]]
 name = "reth-prune-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "arbitrary",
@@ -12142,30 +11946,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "reth-revm"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "alloy-rpc-types-debug",
- "reth-primitives-traits",
- "reth-storage-api",
- "reth-storage-errors",
- "reth-trie",
- "revm",
-]
-
-[[package]]
 name = "reth-rpc"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-dyn-abi",
  "alloy-eip7928",
  "alloy-eips",
- "alloy-evm",
  "alloy-genesis",
  "alloy-network",
  "alloy-primitives",
@@ -12186,6 +11974,8 @@ dependencies = [
  "async-trait",
  "derive_more 2.1.1",
  "dyn-clone",
+ "evm2",
+ "evm2-inspectors",
  "futures",
  "itertools 0.14.0",
  "jsonrpsee",
@@ -12206,10 +11996,8 @@ dependencies = [
  "reth-network-api",
  "reth-network-peers",
  "reth-network-types",
- "reth-node-api",
  "reth-payload-primitives",
  "reth-primitives-traits",
- "reth-revm",
  "reth-rpc-api",
  "reth-rpc-convert",
  "reth-rpc-engine-api",
@@ -12220,8 +12008,6 @@ dependencies = [
  "reth-tasks",
  "reth-transaction-pool",
  "reth-trie-common",
- "revm",
- "revm-inspectors",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -12234,8 +12020,8 @@ dependencies = [
 
 [[package]]
 name = "reth-rpc-api"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eips",
  "alloy-genesis",
@@ -12264,8 +12050,8 @@ dependencies = [
 
 [[package]]
 name = "reth-rpc-builder"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-network",
  "alloy-provider",
@@ -12307,17 +12093,17 @@ dependencies = [
 
 [[package]]
 name = "reth-rpc-convert"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
- "alloy-evm",
  "alloy-json-rpc",
  "alloy-network",
  "alloy-primitives",
  "alloy-rpc-types-eth",
  "auto_impl",
  "dyn-clone",
+ "evm2",
  "jsonrpsee-types",
  "reth-evm",
  "reth-primitives-traits",
@@ -12327,8 +12113,8 @@ dependencies = [
 
 [[package]]
 name = "reth-rpc-engine-api"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -12358,14 +12144,13 @@ dependencies = [
 
 [[package]]
 name = "reth-rpc-eth-api"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-dyn-abi",
  "alloy-eip7928",
  "alloy-eips",
- "alloy-evm",
  "alloy-json-rpc",
  "alloy-network",
  "alloy-primitives",
@@ -12376,6 +12161,8 @@ dependencies = [
  "async-trait",
  "auto_impl",
  "dyn-clone",
+ "evm2",
+ "evm2-inspectors",
  "futures",
  "jsonrpsee",
  "jsonrpsee-types",
@@ -12384,11 +12171,10 @@ dependencies = [
  "reth-chainspec",
  "reth-errors",
  "reth-evm",
+ "reth-execution-types",
  "reth-network-api",
- "reth-node-api",
  "reth-primitives-traits",
  "reth-prune-types",
- "reth-revm",
  "reth-rpc-convert",
  "reth-rpc-eth-types",
  "reth-rpc-server-types",
@@ -12396,8 +12182,7 @@ dependencies = [
  "reth-tasks",
  "reth-transaction-pool",
  "reth-trie-common",
- "revm",
- "revm-inspectors",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
@@ -12405,14 +12190,13 @@ dependencies = [
 
 [[package]]
 name = "reth-rpc-eth-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-chains",
  "alloy-consensus",
  "alloy-eip7928",
  "alloy-eips",
- "alloy-evm",
  "alloy-network",
  "alloy-primitives",
  "alloy-rpc-client",
@@ -12421,6 +12205,8 @@ dependencies = [
  "alloy-sol-types",
  "alloy-transport",
  "derive_more 2.1.1",
+ "evm2",
+ "evm2-inspectors",
  "futures",
  "itertools 0.14.0",
  "jsonrpsee-core",
@@ -12434,17 +12220,15 @@ dependencies = [
  "reth-ethereum-primitives",
  "reth-evm",
  "reth-execution-types",
+ "reth-lru",
  "reth-metrics",
  "reth-primitives-traits",
- "reth-revm",
  "reth-rpc-convert",
  "reth-rpc-server-types",
  "reth-storage-api",
  "reth-tasks",
  "reth-transaction-pool",
- "revm",
- "revm-inspectors",
- "schnellru",
+ "reth-trie-common",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -12455,8 +12239,8 @@ dependencies = [
 
 [[package]]
 name = "reth-rpc-layer"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-rpc-types-engine",
  "http 1.5.0",
@@ -12471,8 +12255,8 @@ dependencies = [
 
 [[package]]
 name = "reth-rpc-server-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "alloy-rpc-types-engine",
@@ -12487,8 +12271,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-traits"
 version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a4658e897dcc67b1710af3ec82e7bb4bcd766c171523b8ecf79baef43851d1a"
+source = "git+https://github.com/paradigmxyz/reth-core?rev=275ce4cf5befeb9f1e8acd935ff2882d2d25fc61#275ce4cf5befeb9f1e8acd935ff2882d2d25fc61"
 dependencies = [
  "alloy-consensus",
  "alloy-network",
@@ -12501,16 +12284,19 @@ dependencies = [
 
 [[package]]
 name = "reth-snap-sync"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eip7928",
  "alloy-eips",
  "alloy-primitives",
+ "evm2",
  "futures",
+ "metrics",
  "reth-db-api",
  "reth-downloaders",
  "reth-eth-wire-types",
+ "reth-metrics",
  "reth-network-p2p",
  "reth-network-peers",
  "reth-primitives-traits",
@@ -12520,7 +12306,6 @@ dependencies = [
  "reth-storage-errors",
  "reth-tasks",
  "reth-trie-common",
- "revm",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -12530,8 +12315,8 @@ dependencies = [
 
 [[package]]
 name = "reth-stages"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -12565,7 +12350,6 @@ dependencies = [
  "reth-provider",
  "reth-prune",
  "reth-prune-types",
- "reth-revm",
  "reth-stages-api",
  "reth-static-file-types",
  "reth-storage-api",
@@ -12582,8 +12366,8 @@ dependencies = [
 
 [[package]]
 name = "reth-stages-api"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -12610,8 +12394,8 @@ dependencies = [
 
 [[package]]
 name = "reth-stages-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "arbitrary",
@@ -12625,8 +12409,8 @@ dependencies = [
 
 [[package]]
 name = "reth-static-file"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "parking_lot",
@@ -12645,8 +12429,8 @@ dependencies = [
 
 [[package]]
 name = "reth-static-file-types"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "clap",
@@ -12660,8 +12444,8 @@ dependencies = [
 
 [[package]]
 name = "reth-storage-api"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -12680,15 +12464,14 @@ dependencies = [
  "reth-stages-types",
  "reth-storage-errors",
  "reth-trie-common",
- "revm",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "reth-storage-errors"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -12698,17 +12481,17 @@ dependencies = [
  "reth-primitives-traits",
  "reth-prune-types",
  "reth-static-file-types",
- "revm",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "reth-storage-overlay"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
+ "evm2",
  "metrics",
  "parking_lot",
  "rayon",
@@ -12726,14 +12509,13 @@ dependencies = [
  "reth-trie",
  "reth-trie-common",
  "reth-trie-db",
- "revm",
  "tracing",
 ]
 
 [[package]]
 name = "reth-tasks"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "crossbeam-utils",
  "dashmap",
@@ -12753,24 +12535,23 @@ dependencies = [
 
 [[package]]
 name = "reth-testing-utils"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
  "alloy-genesis",
  "alloy-primitives",
- "rand 0.8.7",
  "rand 0.9.5",
  "reth-ethereum-primitives",
  "reth-primitives-traits",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
 ]
 
 [[package]]
 name = "reth-tokio-util"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "tokio",
  "tokio-stream",
@@ -12779,12 +12560,11 @@ dependencies = [
 
 [[package]]
 name = "reth-tracing"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "clap",
  "eyre",
- "reth-tracing-otlp",
  "rolling-file",
  "tracing",
  "tracing-appender",
@@ -12797,26 +12577,18 @@ dependencies = [
 
 [[package]]
 name = "reth-tracing-otlp"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
- "base64 0.23.1",
  "clap",
  "eyre",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry-semantic-conventions",
- "opentelemetry_sdk",
- "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
  "url",
 ]
 
 [[package]]
 name = "reth-transaction-pool"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -12840,13 +12612,12 @@ dependencies = [
  "reth-evm-ethereum",
  "reth-execution-types",
  "reth-fs-util",
+ "reth-lru",
  "reth-metrics",
  "reth-primitives-traits",
  "reth-storage-api",
  "reth-tasks",
- "revm",
  "rustc-hash",
- "schnellru",
  "serde",
  "serde_json",
  "smallvec",
@@ -12858,8 +12629,8 @@ dependencies = [
 
 [[package]]
 name = "reth-trie"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -12867,6 +12638,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-trie",
  "auto_impl",
+ "crossbeam-channel",
  "itertools 0.14.0",
  "metrics",
  "parking_lot",
@@ -12875,17 +12647,17 @@ dependencies = [
  "reth-primitives-traits",
  "reth-stages-types",
  "reth-storage-errors",
+ "reth-tasks",
  "reth-trie-common",
  "reth-trie-sparse",
- "revm",
  "tracing",
  "triehash",
 ]
 
 [[package]]
 name = "reth-trie-common"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -12897,6 +12669,7 @@ dependencies = [
  "arrayvec",
  "bytes",
  "derive_more 2.1.1",
+ "evm2",
  "hash-db",
  "itertools 0.14.0",
  "nybbles",
@@ -12904,7 +12677,6 @@ dependencies = [
  "rayon",
  "reth-codecs",
  "reth-primitives-traits",
- "revm",
  "serde",
  "serde_with",
  "thiserror 2.0.21",
@@ -12912,8 +12684,8 @@ dependencies = [
 
 [[package]]
 name = "reth-trie-db"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "reth-db-api",
@@ -12928,29 +12700,28 @@ dependencies = [
 
 [[package]]
 name = "reth-trie-parallel"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
- "alloy-evm",
  "alloy-primitives",
  "crossbeam-channel",
  "crossbeam-utils",
  "metrics",
  "reth-execution-errors",
+ "reth-execution-types",
  "reth-metrics",
  "reth-primitives-traits",
  "reth-provider",
  "reth-tasks",
  "reth-trie",
- "revm",
  "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "reth-trie-sparse"
-version = "2.8.1"
-source = "git+https://github.com/worldcoin/reth?rev=6dacadfdc8c74586c2bccf74ef807d87c1e045fb#6dacadfdc8c74586c2bccf74ef807d87c1e045fb"
+version = "2.11.0"
+source = "git+https://github.com/ethereum-optimism/reth?rev=28a437c5c85722204af2eeee041a071f4caebd10#28a437c5c85722204af2eeee041a071f4caebd10"
 dependencies = [
  "alloy-primitives",
  "alloy-trie",
@@ -12969,10 +12740,9 @@ dependencies = [
 [[package]]
 name = "reth-zstd-compressors"
 version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65d41037bdcd4d60ca6bbe4e65cc61bbaf29ef7235c2c614e59c25d5a94ac813"
+source = "git+https://github.com/paradigmxyz/reth-core?rev=275ce4cf5befeb9f1e8acd935ff2882d2d25fc61#275ce4cf5befeb9f1e8acd935ff2882d2d25fc61"
 dependencies = [
- "zstd 0.13.5",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -13156,12 +12926,10 @@ dependencies = [
  "ark-serialize 0.6.0",
  "arrayref",
  "aurora-engine-modexp",
- "aws-lc-rs",
- "blst",
  "c-kzg",
  "cfg-if",
  "k256 0.13.4",
- "p256",
+ "p256 0.13.2",
  "revm-context-interface",
  "revm-primitives",
  "ripemd 0.2.0",
@@ -13346,9 +13114,9 @@ dependencies = [
 
 [[package]]
 name = "ruint"
-version = "1.20.0"
+version = "1.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5e99bff0393163bb25029a6af25d3d8d202ba5b5438a74d1bd8789f5c822970"
+checksum = "a0de3fa9b4dac39cc2bd65679bacf9f531899d933605e2963b40c2129cdb55f2"
 dependencies = [
  "alloy-rlp",
  "arbitrary",
@@ -13360,12 +13128,13 @@ dependencies = [
  "bytes",
  "fastrlp 0.3.1",
  "fastrlp 0.4.0",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
  "parity-scale-codec",
  "primitive-types",
  "proptest",
+ "rand 0.10.2",
  "rand 0.8.7",
  "rand 0.9.5",
  "rlp",
@@ -13665,17 +13434,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "schnellru"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "356285bbf17bea63d9e52e96bd18f039672ac92b55b8cb997d6162a2a37d1649"
-dependencies = [
- "ahash",
- "cfg-if",
- "hashbrown 0.13.2",
-]
-
-[[package]]
 name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13718,6 +13476,7 @@ dependencies = [
  "ctutils",
  "der 0.8.3",
  "hybrid-array",
+ "serdect 0.4.3",
  "subtle",
  "zeroize",
 ]
@@ -13746,6 +13505,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "secp256k1"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7f404a8dab7a7a5a631e741d8699aa9c8e1d689fc26ccf897c7187565490b69"
+dependencies = [
+ "rand 0.9.5",
+ "secp256k1-sys 0.14.1",
+ "serde",
+]
+
+[[package]]
 name = "secp256k1-sys"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13759,6 +13529,15 @@ name = "secp256k1-sys"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dcb913707158fadaf0d8702c2db0e857de66eb003ccfdda5924b5f5ac98efb38"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "secp256k1-sys"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b2992d4a3cd244539a7d5d0966aadbe5ca7fb868a5d7e38c29499b9e709bbd"
 dependencies = [
  "cc",
 ]
@@ -13804,7 +13583,7 @@ dependencies = [
  "hex-literal",
  "itertools 0.13.0",
  "lazy_static",
- "num-bigint",
+ "num-bigint 0.4.8",
  "once_cell",
  "rand 0.8.7",
  "rayon",
@@ -13843,7 +13622,7 @@ dependencies = [
  "ark-serialize 0.6.0",
  "ark-std 0.6.0",
  "byteorder",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "ruint",
  "serde_json",
@@ -14056,6 +13835,17 @@ checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
  "serde_derive",
+]
+
+[[package]]
+name = "serde-encoded-bytes"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "988156b15813ab36ef7527430ed5d055d826f0d5fae2d17514a943360db27200"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "serde",
 ]
 
 [[package]]
@@ -14357,12 +14147,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
+
+[[package]]
 name = "simple_asn1"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d585997b0ac10be3c5ee635f1bab02d512760d14b7c468801ac8a01d9ae5f1d"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "thiserror 2.0.21",
  "time",
@@ -14397,6 +14193,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "smolgen"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "918b13a79f76807dba726c1e6d6bc7de0e5352b6f006c3eb44a8d0438061c957"
+
+[[package]]
 name = "snap"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14408,7 +14210,7 @@ version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
 dependencies = [
- "aes-gcm 0.11.1",
+ "aes-gcm",
  "blake2 0.11.0",
  "chacha20poly1305",
  "curve25519-dalek 5.1.0",
@@ -15194,17 +14996,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tonic-types"
-version = "0.14.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73ab1b02061f83d519bba3caa167f88f261ef05720ab8ebc954ade70de3348e8"
-dependencies = [
- "prost",
- "prost-types",
- "tonic",
-]
-
-[[package]]
 name = "tower"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15212,7 +15003,6 @@ checksum = "ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4"
 dependencies = [
  "futures-core",
  "futures-util",
- "hdrhistogram",
  "indexmap 2.14.0",
  "pin-project-lite",
  "slab",
@@ -15231,7 +15021,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
  "async-compression",
- "base64 0.22.1",
  "bitflags 2.13.1",
  "bytes",
  "futures-core",
@@ -15239,20 +15028,14 @@ dependencies = [
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",
- "http-range-header",
- "httpdate",
  "mime",
- "mime_guess",
- "percent-encoding",
  "pin-project-lite",
  "tokio",
  "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -15376,22 +15159,6 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "tracing-opentelemetry"
-version = "0.33.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adbc64cba7137545b8044cb1fe9814f7aacf3c6b5f9b45be8bb5db538befdb26"
-dependencies = [
- "js-sys",
- "opentelemetry",
- "smallvec",
- "tracing",
- "tracing-core",
- "tracing-log",
- "tracing-subscriber",
- "web-time",
 ]
 
 [[package]]
@@ -15577,12 +15344,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
-name = "unicase"
-version = "2.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbc4bc3a9f746d862c45cb89d705aa10f187bb96c76001afab07a0d35ce60142"
-
-[[package]]
 name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15616,16 +15377,6 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
-
-[[package]]
-name = "universal-hash"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
-dependencies = [
- "crypto-common 0.1.7",
- "subtle",
-]
 
 [[package]]
 name = "universal-hash"
@@ -16062,6 +15813,31 @@ name = "winapi-x86_64-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
+
+[[package]]
+name = "wincode"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "063b5affe63fb4e584a33101d8808f01f2348b4f533db6223bf27263a0fdb9e9"
+dependencies = [
+ "pastey",
+ "proc-macro2",
+ "quote",
+ "thiserror 2.0.21",
+ "wincode-derive",
+]
+
+[[package]]
+name = "wincode-derive"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11d582d9fc9d813264407a9e16bfa16846ccf15ef032f9bbcd700741bdc00255"
+dependencies = [
+ "darling 0.23.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "windows"
@@ -16533,7 +16309,7 @@ dependencies = [
  "clap",
  "color-eyre",
  "dotenvy",
- "enr 0.14.0",
+ "enr",
  "flate2",
  "jsonrpsee",
  "kona-disc",
@@ -16594,16 +16370,19 @@ dependencies = [
  "criterion",
  "crossbeam-channel",
  "ed25519-dalek 2.2.0",
+ "evm2",
  "metrics",
  "metrics-derive",
  "op-alloy-consensus",
  "op-alloy-rpc-types",
+ "op-evm2",
  "op-revm",
  "parking_lot",
  "reth-basic-payload-builder",
  "reth-chainspec",
  "reth-evm",
  "reth-node-api",
+ "reth-optimism-evm",
  "reth-optimism-forks",
  "reth-optimism-node",
  "reth-optimism-payload-builder",
@@ -16612,7 +16391,6 @@ dependencies = [
  "reth-payload-util",
  "reth-primitives-traits",
  "reth-provider",
- "reth-revm",
  "reth-tasks",
  "reth-tracing",
  "reth-transaction-pool",
@@ -16736,7 +16514,7 @@ dependencies = [
  "reth-optimism-payload-builder",
  "reth-provider",
  "reth-tasks",
- "secp256k1 0.30.0",
+ "secp256k1 0.33.1",
  "serde_json",
  "tempfile",
  "testcontainers",
@@ -16757,16 +16535,19 @@ dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
  "alloy-eips",
+ "alloy-evm",
  "alloy-op-evm",
  "alloy-primitives",
  "alloy-rpc-types-debug",
+ "alloy-trie",
  "auto_impl",
  "bon",
  "color-eyre",
  "crossbeam-channel",
+ "evm2",
  "futures",
  "op-alloy-consensus",
- "op-revm",
+ "op-evm2",
  "parking_lot",
  "reth-evm",
  "reth-node-api",
@@ -16777,11 +16558,9 @@ dependencies = [
  "reth-payload-primitives",
  "reth-primitives-traits",
  "reth-provider",
- "reth-revm",
  "reth-tasks",
  "reth-trie-common",
  "revm",
- "revm-database",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -16873,7 +16652,7 @@ dependencies = [
  "alloy-rpc-types-engine",
  "chrono",
  "ed25519-dalek 2.2.0",
- "enr 0.13.0",
+ "enr",
  "futures",
  "metrics",
  "metrics-derive",
@@ -16916,6 +16695,7 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "futures",
  "reth-basic-payload-builder",
+ "reth-evm",
  "reth-execution-cache",
  "reth-optimism-node",
  "reth-optimism-payload-builder",
@@ -16924,7 +16704,6 @@ dependencies = [
  "reth-payload-primitives",
  "reth-primitives-traits",
  "reth-provider",
- "reth-revm",
  "reth-tasks",
  "reth-trie-parallel",
  "serde_json",
@@ -17036,6 +16815,7 @@ dependencies = [
  "alloy",
  "alloy-consensus",
  "alloy-eips",
+ "alloy-evm",
  "alloy-op-evm",
  "alloy-primitives",
  "alloy-provider",
@@ -17047,6 +16827,7 @@ dependencies = [
  "alloy-sol-types",
  "alloy-trie",
  "color-eyre",
+ "evm2",
  "hex",
  "jsonrpsee",
  "jsonrpsee-core",
@@ -17073,7 +16854,6 @@ dependencies = [
  "reth-optimism-rpc",
  "reth-primitives-traits",
  "reth-provider",
- "reth-revm",
  "reth-rpc",
  "reth-rpc-api",
  "reth-rpc-eth-api",
@@ -17160,6 +16940,7 @@ dependencies = [
  "color-eyre",
  "crossbeam-channel",
  "ed25519-dalek 2.2.0",
+ "evm2",
  "futures",
  "lazy_static",
  "op-alloy-consensus",
@@ -17190,7 +16971,6 @@ dependencies = [
  "reth-primitives-traits",
  "reth-provider",
  "reth-prune-types",
- "reth-revm",
  "reth-rpc-api",
  "reth-rpc-server-types",
  "reth-stages-types",
@@ -17299,10 +17079,12 @@ dependencies = [
  "color-eyre",
  "criterion",
  "crossbeam-channel",
+ "evm2",
  "futures",
  "metrics",
  "metrics-derive",
  "op-alloy-consensus",
+ "op-evm2",
  "op-revm",
  "parking_lot",
  "rayon",
@@ -17314,11 +17096,11 @@ dependencies = [
  "reth-node-builder",
  "reth-node-core",
  "reth-optimism-evm",
+ "reth-optimism-forks",
  "reth-optimism-node",
  "reth-optimism-primitives",
  "reth-primitives-traits",
  "reth-provider",
- "reth-revm",
  "reth-tasks",
  "reth-trie-common",
  "revm",
@@ -17490,12 +17272,6 @@ dependencies = [
  "static_assertions",
  "web-time",
 ]
-
-[[package]]
-name = "yansi"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfe53a6657fd280eaa890a3bc59152892ffa3e30101319d168b781ed6529b049"
 
 [[package]]
 name = "yasna"
@@ -17690,3 +17466,12 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
+
+[[patch.unused]]
+name = "reth-optimism-cli"
+version = "2.0.0"
+
+[[patch.unused]]
+name = "evm2-jit"
+version = "0.1.0"
+source = "git+https://github.com/DaniPopes/evm2?rev=66687c18b34d3bdbb899f5eb7605070615c03475#66687c18b34d3bdbb899f5eb7605070615c03475"

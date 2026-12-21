@@ -14,11 +14,11 @@
 //!   cargo test -p world-chain-rpc --test fork_simulate -- --nocapture
 //! ```
 
+use alloy_evm::{Evm as LegacyEvm, EvmFactory};
 use alloy_op_evm::{OpEvmFactory, OpTx};
 use alloy_primitives::{Address, Bytes, U256, address, b256};
 use alloy_sol_types::{SolCall, sol};
 use op_revm::{OpSpecId, OpTransaction};
-use reth_evm::{Evm as RethEvm, EvmFactory};
 use revm::{
     DatabaseCommit,
     bytecode::Bytecode,
@@ -136,27 +136,27 @@ macro_rules! forked_db {
 /// Mirrors the EVM envelope `simulate_blocking` configures in `simulate.rs`
 /// by reusing the same `relax_cfg_for_simulation` helper — so any flag drift
 /// from prod is impossible.
-fn simulate_evm_env() -> reth_evm::EvmEnv<OpSpecId> {
+fn simulate_evm_env() -> alloy_evm::EvmEnv<OpSpecId> {
     let mut cfg = CfgEnv::new_with_spec(OpSpecId::ISTHMUS);
     cfg.chain_id = CHAIN_ID;
     relax_cfg_for_simulation(&mut cfg);
-    reth_evm::EvmEnv::new(cfg, BlockEnv::default())
+    alloy_evm::EvmEnv::new(cfg, BlockEnv::default())
 }
 
 /// Mirrors `run_metadata_calls` in `simulate.rs`: simulate envelope plus
 /// the nonce-check bypass needed for repeated view calls from the same
 /// caller. Tests exercising the metadata-resolution pattern use this helper.
-fn metadata_evm_env() -> reth_evm::EvmEnv<OpSpecId> {
+fn metadata_evm_env() -> alloy_evm::EvmEnv<OpSpecId> {
     let mut env = simulate_evm_env();
     env.cfg_env.disable_nonce_check = true;
     env
 }
 
-fn ant_metadata_evm_env() -> reth_evm::EvmEnv<OpSpecId> {
+fn ant_metadata_evm_env() -> alloy_evm::EvmEnv<OpSpecId> {
     let mut cfg = CfgEnv::new_with_spec(OpSpecId::JOVIAN);
     cfg.chain_id = CHAIN_ID;
     relax_cfg_for_simulation(&mut cfg);
-    let mut env = reth_evm::EvmEnv::new(cfg, BlockEnv::default());
+    let mut env = alloy_evm::EvmEnv::new(cfg, BlockEnv::default());
     env.block_env.number = U256::from(ANT_METADATA_BLOCK_NUMBER);
     env.block_env.beneficiary = ANT_METADATA_BLOCK_BENEFICIARY;
     env.block_env.timestamp = U256::from(ANT_METADATA_BLOCK_TIMESTAMP);
@@ -217,7 +217,7 @@ async fn test_fork_view_calls() {
     let mut evm = OpEvmFactory::<OpTx>::default().create_evm(&mut db, env);
 
     // name()
-    let res = RethEvm::transact(
+    let res = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -244,7 +244,7 @@ async fn test_fork_view_calls() {
     assert_eq!(name, "Worldcoin");
 
     // symbol()
-    let res = RethEvm::transact(
+    let res = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -271,7 +271,7 @@ async fn test_fork_view_calls() {
     assert_eq!(sym, "WLD");
 
     // decimals()
-    let res = RethEvm::transact(
+    let res = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -308,7 +308,7 @@ async fn test_simulate_new_token_reads_post_state_for_normalized_asset() {
     );
     let call_data = Bytes::from_str(ANT_SIMULATION_CALL_DATA_FROM_DATADOG).unwrap();
 
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -343,7 +343,7 @@ async fn test_simulate_new_token_reads_post_state_for_normalized_asset() {
 
     let mut metadata_evm =
         OpEvmFactory::<OpTx>::default().create_evm(&mut db, ant_metadata_evm_env());
-    let name: String = match RethEvm::transact(
+    let name: String = match LegacyEvm::transact(
         &mut metadata_evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -367,7 +367,7 @@ async fn test_simulate_new_token_reads_post_state_for_normalized_asset() {
         } => nameCall::abi_decode_returns(&d).unwrap(),
         other => panic!("name() failed for simulated token {ANT_TOKEN:?}: {other:?}"),
     };
-    let symbol: String = match RethEvm::transact(
+    let symbol: String = match LegacyEvm::transact(
         &mut metadata_evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -391,7 +391,7 @@ async fn test_simulate_new_token_reads_post_state_for_normalized_asset() {
         } => symbolCall::abi_decode_returns(&d).unwrap(),
         other => panic!("symbol() failed for simulated token {ANT_TOKEN:?}: {other:?}"),
     };
-    let decimals: u8 = match RethEvm::transact(
+    let decimals: u8 = match LegacyEvm::transact(
         &mut metadata_evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -613,7 +613,7 @@ async fn test_native_eth_transfer_inspector() {
         SimulationInspector::default(),
     );
 
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -676,7 +676,7 @@ async fn test_simulate_unfunded_caller_bypasses_l1_fee() {
     );
     let mut evm = OpEvmFactory::<OpTx>::default().create_evm(&mut db, simulate_evm_env());
 
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -721,7 +721,7 @@ async fn test_revert_with_reason() {
     );
     let mut evm = OpEvmFactory::<OpTx>::default().create_evm(&mut db, simulate_evm_env());
 
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -772,7 +772,7 @@ async fn test_terminal_revert_reason_decodes_payload() {
         SimulationInspector::default(),
     );
 
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -826,7 +826,7 @@ async fn test_terminal_revert_reason_reports_halts() {
 
     // gas_limit just above tx-intrinsic so the call starts but OOGs in WLD's
     // SLOAD/SSTORE-heavy `transfer` body.
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -879,7 +879,7 @@ async fn test_trace_captures_calls() {
         SimulationInspector::default(),
     );
 
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -1016,7 +1016,7 @@ async fn test_trace_detects_malicious_safe_call() {
     );
 
     // Direct call — this is depth 0, so internal calls safe makes are depth 1.
-    let _result = RethEvm::transact(
+    let _result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -1099,7 +1099,7 @@ async fn test_simulate_real_approve_emits_only_exposure() {
     let mut evm = OpEvmFactory::<OpTx>::default().create_evm(&mut db, simulate_evm_env());
 
     let spender = address!("000000000022D473030F116dDEE9F6B43aC78BA3");
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -1534,7 +1534,7 @@ async fn test_inspector_captures_create_via_call_frame() {
         simulate_evm_env(),
         SimulationInspector::default(),
     );
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -1594,7 +1594,7 @@ async fn test_inspector_drops_create_on_parent_revert() {
         simulate_evm_env(),
         SimulationInspector::default(),
     );
-    let result = RethEvm::transact(
+    let result = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
@@ -1680,7 +1680,7 @@ async fn test_fresh_deploy_emits_only_contract_creation() {
         SimulationInspector::default(),
     );
 
-    let result_and_state = RethEvm::transact(
+    let result_and_state = LegacyEvm::transact(
         &mut evm,
         OpTx(OpTransaction {
             base: TxEnv {
