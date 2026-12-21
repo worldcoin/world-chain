@@ -75,6 +75,7 @@ thiserror.workspace = true
 tikv-jemallocator = { workspace = true, optional = true }
 
 [dev-dependencies]
+jsonrpsee.workspace = true
 rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [features]

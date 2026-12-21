@@ -312,4 +312,8 @@ Flashblocks:
           
           [env: WORLD_CHAIN_UNSAFE_BLOCK_EVIDENCE_URL=]
 
+Embedded Rollup:
+      --experimental-kona <FILE>
+          Run Kona in-process with the execution client using the given rollup configuration
+
 ```

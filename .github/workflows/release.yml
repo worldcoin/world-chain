@@ -600,6 +600,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.prepare-release.outputs.SHA }}
+      - name: Prepare embedded Kona source
+        if: hashFiles('scripts/embedded-kona/prepare.sh') != ''
+        run: ./scripts/embedded-kona/prepare.sh
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
         with:

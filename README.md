@@ -17,6 +17,7 @@
 <p align="center">
   <a href="#crates">Crates</a> •
   <a href="#versioning">Versioning</a> •
+  <a href="#run-modes">Run modes</a> •
   <a href="#development">Development</a> •
   <a href="#specs">Specs</a> •
   <a href="#security">Security</a> •
@@ -53,9 +54,27 @@ The planned World Chain, OP-only and combined distributions for builders and RPC
 
 See the [v2.12.0 upgrade notes](docs/upgrading-v2.12.0.md) for RPC compatibility, resource defaults and rollout checks.
 
+## Run modes
+
+| Mode | Configuration |
+|---|---|
+| Standalone execution | Run `world-chain node` with a separate OP rollup node. |
+| Embedded follower | Pass `--experimental-kona <FILE>` to derive and execute in one process on a local devnet or World Chain Sepolia. |
+| Embedded sequencer | Add a sequencer to the embedded configuration on a local devnet. The same process can submit L1 batches and participate in a Raft fleet that expands from one voter to three. |
+
+See the [embedded node guide](docs/support/embedded-kona-devnet.md), [batcher guide](docs/support/embedded-kona-batcher.md), and [fleet runbook](docs/support/embedded-kona-ha.md).
+
 ## Development
 
-See the [Development Guide](docs/development.md) for building and running World Chain locally.
+Prepare the pinned Optimism source before running Cargo on a fresh checkout.
+
+```sh
+./scripts/embedded-kona/prepare.sh
+cargo build --locked --bin world-chain
+just test --profile ci --locked
+```
+
+See the [development guide](docs/development.md) for tooling, checks, and local devnets.
 
 ## Specs
 

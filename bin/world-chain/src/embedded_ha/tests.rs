@@ -1,11 +1,15 @@
 use std::{fs, path::Path};
 
+use alloy_rpc_types_eth::{Block, BlockTransactions};
+use jsonrpsee::{RpcModule, types::ErrorObjectOwned};
+use kona_node_service::EmbeddedConductor;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
 };
 use serde_json::{Value, json, value::to_raw_value};
 use tokio::task::JoinHandle;
+use world_chain_node::engine_transport::LocalEngine;
 
 use super::*;
 
@@ -167,6 +171,136 @@ async fn live_roster_rejects_stale_and_conflicting_revisions_without_fencing_wri
 
     let [member] = members;
     member.stop().await
+}
+
+fn checkpoint_provider(hash: watch::Receiver<B256>) -> Result<RootProvider<Optimism>> {
+    let mut rpc = RpcModule::new(hash);
+    rpc.register_method("eth_getBlockByNumber", |params, hash, _| {
+        let (number, full): (String, bool) = params.parse()?;
+        if number != "0x1" || full {
+            return Ok::<_, ErrorObjectOwned>(None);
+        }
+        let mut block = Block::<B256> {
+            transactions: BlockTransactions::Hashes(Vec::new()),
+            ..Default::default()
+        };
+        block.header.hash = *hash.borrow();
+        block.header.inner.number = 1;
+        Ok(Some(block))
+    })?;
+    Ok(RootProvider::new(LocalEngine::client(
+        rpc.into(),
+        Duration::from_secs(1),
+    )))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_expansion_waits_for_both_checkpoints_and_settled_signing() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut config = certificates(root.path())?;
+    config["peers"].as_object_mut().unwrap().remove("4");
+    config["voters"] = json!([1]);
+    config["admission_file"] = json!("roster.json");
+
+    let leader = Member::start(root.path(), &config, 1).await?;
+    wait_for_leader(std::slice::from_ref(&leader)).await?;
+    let original_epoch = leader.quorum.epoch();
+    let payload = SealedPayload {
+        number: 1,
+        hash: B256::repeat_byte(0x49),
+        parent: GENESIS,
+        envelope: to_raw_value(&json!({"fixture":"block"}))?,
+    };
+    leader.quorum.seal(payload.clone()).await?;
+    leader.quorum.set_execution_head(Some(payload.hash));
+    let journal = to_raw_value(&json!({"nonce":44,"signed":"0xcafe"}))?;
+    let checkpoint = leader.quorum.checkpoint(None, journal.clone()).await?;
+
+    let config_for = |id: u64| {
+        let mut config = config.clone();
+        config["peers"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, _| key == "1" || key == &id.to_string());
+        config
+    };
+    let learner =
+        Member::start_with_head(root.path(), &config_for(2), 2, Some(payload.hash)).await?;
+    let lagging =
+        Member::start_with_head(root.path(), &config_for(3), 3, Some(payload.hash)).await?;
+    let (_good_tx, good) = watch::channel(payload.hash);
+    let (lagging_tx, wrong) = watch::channel(GENESIS);
+    learner
+        .quorum
+        .attach_execution(checkpoint_provider(good)?)?;
+    lagging
+        .quorum
+        .attach_execution(checkpoint_provider(wrong)?)?;
+    let members = [leader, learner, lagging];
+    let leader = &members[0].quorum;
+    let admission = leader.admission.as_ref().unwrap();
+    let signing = leader.signing_work().await.unwrap();
+
+    let roster = json!({"revision":1,"voters":[1,2,3],"peers":config["peers"]});
+    let next = root.path().join("roster.next");
+    fs::write(&next, serde_json::to_vec(&roster)?)?;
+    fs::rename(next, root.path().join("roster.json"))?;
+
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let status = admission.status();
+            if status["ready"] == json!([2])
+                && status["waiting"]["3"] == "canonical execution checkpoint does not match"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .wrap_err("wait for the lagging learner to apply Raft state")?;
+    assert_eq!(leader.local_status()["voters"], json!([1]));
+    assert_eq!(leader.epoch(), original_epoch);
+
+    lagging_tx.send_replace(payload.hash);
+    timeout(Duration::from_secs(5), async {
+        while admission.status()["phase"] != "waitingForWorkBoundary" {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .wrap_err("wait for both execution checkpoints")?;
+    leader.work_boundary();
+    assert!(leader.store.authorized_expansion().await?.is_none());
+    assert_eq!(leader.local_status()["voters"], json!([1]));
+    drop(signing);
+
+    timeout(Duration::from_secs(8), async {
+        loop {
+            leader.work_boundary();
+            if members
+                .iter()
+                .all(|member| member.quorum.local_status()["admission"]["phase"] == "expanded")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .wrap_err("wait for both learners to become voters")?;
+
+    assert_eq!(leader.epoch(), original_epoch);
+    for member in members {
+        let status = member.quorum.local_status();
+        assert_eq!(status["voters"], json!([1, 2, 3]));
+        assert_eq!(status["joint"], false);
+        let stored = member.quorum.store.state().await?.fleet.batch.unwrap();
+        assert_eq!(stored.position, checkpoint);
+        assert_eq!(stored.journal.get(), journal.get());
+        member.stop().await?;
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

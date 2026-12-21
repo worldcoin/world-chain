@@ -10,7 +10,7 @@ use reth_optimism_payload_builder::config::{OpBuilderConfig, OpGasLimitConfig};
 use reth_rpc_server_types::{
     DefaultRpcModuleValidator, RethRpcModule, RpcModuleSelection, RpcModuleValidator,
 };
-use std::{str::FromStr, sync::Arc};
+use std::{path::PathBuf, str::FromStr, sync::Arc};
 use tracing::{debug, info, warn};
 use world_chain_chainspec::{
     JOVIAN_UPGRADE_TIMESTAMP_MAINNET, JOVIAN_UPGRADE_TIMESTAMP_SEPOLIA,
@@ -40,6 +40,20 @@ pub const SEPOLIA_BOOTNODES: &str = "enode://d356f4ccdb491b4ef7d481d2015332fe8eb
 pub const FLASHBLOCKS_SEPOLIA_SENTRIES: &str = "enode://08f6bec85b85908cc0bf09fb26fba7e5c53c4e924aae795784aa002a18afd7d1e0be5f9bb8c71fbad9b86c00b27fd45b654e234ef4b7eff2432acd6cddc256d3@51.34.157.154:30303,enode://444a4af7a46f668f8f1abf3863caa72cbe773e6830083a493cc43e9996b4e3017013605bfddb779b2494a3f9cf75961b70ad35a347bc055969a3744e1738de6d@16.18.61.93:30303,enode://ae8e652ad611d0276427ecc751c5effacdb6a9dcf8080b9380f24db7a0770ff657ded924d45805fb3eef21159f7294316b0e6dc51101f92b86c955509a3e8cc0@51.96.83.177:30303";
 
 use crate::config::WorldChainNodeConfig;
+
+#[derive(Debug, clap::Args)]
+pub struct WorldChainNodeArgs {
+    #[command(flatten)]
+    pub execution: WorldChainArgs,
+    /// Run Kona in-process with the execution client using the given rollup configuration.
+    #[arg(
+        long = "experimental-kona",
+        value_name = "FILE",
+        help_heading = "Embedded Rollup"
+    )]
+    pub kona: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, clap::Args)]
 pub struct WorldChainArgs {
     /// op rollup args

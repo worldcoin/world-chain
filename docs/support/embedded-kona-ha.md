@@ -32,6 +32,8 @@ Add an `ha` object to the existing sequencer and batcher configuration. In this 
 
 Provision one mutually authenticated TLS identity per member with client and server usage and the configured server name in its certificate. Store the private keys outside source. Put the exact leaf certificates on every member and restrict access to the private consensus listener. Point all batcher configurations at the authorized signer for the same L1 sender and inbox. Give the nodes distinct P2P identities. Where Flashblocks are enabled, give each node its own builder key and use the same verified publisher authorizer for the fleet. Configure static rollup and execution peers for the fleet and downstream observers.
 
+Set a distinct rollup `rpc_port` for each process sharing a host. From the member's network namespace, query `admin_haStatus` and `admin_sequencerActive` on that loopback port. Gate writes on the member's current lease and execution readiness.
+
 ## Authority and recovery
 
 Raft persists the voting state, committed unsafe payload suffix, and L1 batch journal in separate member databases. The leader waits for the previous publication lease to expire before admitting work. A quorum round grants authority for up to 900 ms measured from its start. The next leader waits at least one second after its fence commits before taking authority. These bounds use monotonic clocks and were designed for a crash-fault model. A member or signer whose credentials are compromised requires a separate control. Separate hosts need clock and network fault qualification.

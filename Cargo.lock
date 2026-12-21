@@ -16535,6 +16535,7 @@ dependencies = [
  "dotenvy",
  "enr 0.14.0",
  "flate2",
+ "jsonrpsee",
  "kona-disc",
  "kona-genesis",
  "kona-gossip",

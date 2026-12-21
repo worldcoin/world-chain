@@ -16,7 +16,22 @@ The experimental Kona sequencer can submit its own L2 batches to L1. Add a `batc
 
 Use `da: "blob"` for type-3 batch submissions on an L1 that accepts EIP-4844 blobs. The reference follower needs a beacon endpoint that serves the matching blob hashes. Keep each devnet sender and journal separate. The node checks that the signer address agrees with the configured L1 SystemConfig.
 
-The signer file uses the existing mTLS transaction signer configuration. Keep client certificates and keys outside the source tree. Use the batcher client identity. The batcher verifies the returned transaction fields and sender before attaching any locally generated blob sidecar.
+Resolve `signer_config` and `state_directory` relative to the embedded configuration file. Use the batcher client identity in the transaction signer configuration and keep TLS keys outside the source tree. Substitute the fixture batch sender for `expectedAddress`. The batcher checks the returned transaction fields and sender before attaching its blob sidecar.
+
+```json
+{
+  "connection": {
+    "endpoint": "https://batcher-signer.example:7444/",
+    "transport": "json-rpc",
+    "tls": {
+      "ca": "/fixtures/tls/ca.pem",
+      "certificate": "/fixtures/tls/batcher.pem",
+      "privateKey": "/fixtures/tls/batcher.key"
+    }
+  },
+  "expectedAddress": "0x0000000000000000000000000000000000000001"
+}
+```
 
 ```sh
 world-chain node --chain /fixtures/l2-genesis.json \

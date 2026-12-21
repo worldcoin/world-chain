@@ -24,5 +24,6 @@ SECURITY.md
 .git
 .gitignore
 .docker-cache/
+.embedded-kona/
 .DS_Store
 **/.DS_Store
