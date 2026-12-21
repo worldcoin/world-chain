@@ -53,6 +53,13 @@ pub struct PbhConfig {
     pub expected_address: Address,
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BatcherSignerConfig {
+    pub connection: ConnectionConfig,
+    pub expected_address: Address,
+}
+
 pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     let file = File::open(path).map_err(|_| Error::Config("cannot open configuration/PEM file"))?;
     let mut bytes = Zeroizing::new(Vec::with_capacity(limit + 1));
@@ -114,6 +121,19 @@ impl PbhConfig {
         let bytes = read_bounded(path, MAX_CONFIG_BYTES)?;
         let mut value: Self =
             serde_json::from_slice(&bytes).map_err(|_| Error::Config("invalid PBH signer JSON"))?;
+        value
+            .connection
+            .relative_to(path.parent().unwrap_or_else(|| Path::new(".")));
+        value.connection.validate()?;
+        Ok(value)
+    }
+}
+
+impl BatcherSignerConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = read_bounded(path, MAX_CONFIG_BYTES)?;
+        let mut value: Self = serde_json::from_slice(&bytes)
+            .map_err(|_| Error::Config("invalid batch signer JSON"))?;
         value
             .connection
             .relative_to(path.parent().unwrap_or_else(|| Path::new(".")));

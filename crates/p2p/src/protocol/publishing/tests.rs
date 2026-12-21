@@ -69,6 +69,45 @@ async fn local_outdated_publication_retains_its_noop_result() {
 }
 
 #[tokio::test]
+async fn discarded_local_slot_rejects_late_publication_and_restart() {
+    let handle = handle();
+    let abandoned = authorization(10);
+    handle
+        .start_publishing(abandoned)
+        .expect("start abandoned slot");
+    handle
+        .abandon_local_slot(abandoned.timestamp)
+        .expect("discard local slot");
+    assert!(matches!(
+        handle.publishing_status(),
+        PublishingStatus::NotPublishing { .. }
+    ));
+    assert_eq!(
+        handle
+            .start_publishing_until(abandoned, runtime::deadline())
+            .err(),
+        Some(FlashblocksP2PError::StaleControlMessage)
+    );
+    assert_eq!(
+        handle.publish_new(AuthorizedPayload::new(
+            handle.builder_sk().expect("key"),
+            abandoned,
+            FlashblocksPayloadV1 {
+                payload_id: abandoned.payload_id,
+                ..Default::default()
+            },
+        )),
+        Err(FlashblocksP2PError::NotClearedToPublish)
+    );
+    let next = authorization(11);
+    handle.start_publishing(next).expect("start following slot");
+    handle
+        .abandon_local_slot(abandoned.timestamp)
+        .expect("retry discard");
+    assert_publishing(&handle, next);
+}
+
+#[tokio::test]
 async fn expired_results_cannot_grant_clearance_or_commit_a_payload() {
     let handle = handle();
     let auth = authorization(10);

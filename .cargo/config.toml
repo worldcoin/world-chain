@@ -18,3 +18,47 @@ RUST_BACKTRACE = { value = "full", force = false }
 # Avoid Dalek's nightly AVX-512 backend on x86_64 Linux (RUSTSEC-2026-0620).
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["--cfg", 'curve25519_dalek_backend="serial"']
+
+# Run scripts/embedded-kona/prepare.sh before building this branch.
+[patch."https://github.com/ethereum-optimism/optimism"]
+alloy-op-evm = { path = ".embedded-kona/optimism/rust/alloy-op-evm" }
+alloy-op-hardforks = { path = ".embedded-kona/optimism/rust/alloy-op-hardforks" }
+kona-derive = { path = ".embedded-kona/optimism/rust/kona/crates/protocol/derive" }
+kona-disc = { path = ".embedded-kona/optimism/rust/kona/crates/node/disc" }
+kona-engine = { path = ".embedded-kona/optimism/rust/kona/crates/node/engine" }
+kona-genesis = { path = ".embedded-kona/optimism/rust/kona/crates/protocol/genesis" }
+kona-gossip = { path = ".embedded-kona/optimism/rust/kona/crates/node/gossip" }
+kona-hardforks = { path = ".embedded-kona/optimism/rust/kona/crates/protocol/hardforks" }
+kona-interop = { path = ".embedded-kona/optimism/rust/kona/crates/protocol/interop" }
+kona-macros = { path = ".embedded-kona/optimism/rust/kona/crates/utilities/macros" }
+kona-node-service = { path = ".embedded-kona/optimism/rust/kona/crates/node/service" }
+kona-peers = { path = ".embedded-kona/optimism/rust/kona/crates/node/peers" }
+kona-protocol = { path = ".embedded-kona/optimism/rust/kona/crates/protocol/protocol" }
+kona-providers-alloy = { path = ".embedded-kona/optimism/rust/kona/crates/providers/providers-alloy" }
+kona-providers-local = { path = ".embedded-kona/optimism/rust/kona/crates/providers/providers-local" }
+kona-registry = { path = ".embedded-kona/optimism/rust/kona/crates/protocol/registry" }
+kona-rpc = { path = ".embedded-kona/optimism/rust/kona/crates/node/rpc" }
+kona-safedb = { path = ".embedded-kona/optimism/rust/kona/crates/node/safedb" }
+kona-sources = { path = ".embedded-kona/optimism/rust/kona/crates/node/sources" }
+op-alloy = { path = ".embedded-kona/optimism/rust/op-alloy/crates/op-alloy" }
+op-alloy-consensus = { path = ".embedded-kona/optimism/rust/op-alloy/crates/consensus" }
+op-alloy-network = { path = ".embedded-kona/optimism/rust/op-alloy/crates/network" }
+op-alloy-provider = { path = ".embedded-kona/optimism/rust/op-alloy/crates/provider" }
+op-alloy-rpc-jsonrpsee = { path = ".embedded-kona/optimism/rust/op-alloy/crates/rpc-jsonrpsee" }
+op-alloy-rpc-types = { path = ".embedded-kona/optimism/rust/op-alloy/crates/rpc-types" }
+op-alloy-rpc-types-engine = { path = ".embedded-kona/optimism/rust/op-alloy/crates/rpc-types-engine" }
+op-revm = { path = ".embedded-kona/optimism/rust/op-revm" }
+reth-optimism-chainspec = { path = ".embedded-kona/optimism/rust/op-reth/crates/chainspec" }
+reth-optimism-consensus = { path = ".embedded-kona/optimism/rust/op-reth/crates/consensus" }
+reth-optimism-evm = { path = ".embedded-kona/optimism/rust/op-reth/crates/evm" }
+reth-optimism-exex = { path = ".embedded-kona/optimism/rust/op-reth/crates/exex" }
+reth-optimism-flashblocks = { path = ".embedded-kona/optimism/rust/op-reth/crates/flashblocks" }
+reth-optimism-forks = { path = ".embedded-kona/optimism/rust/op-reth/crates/hardforks" }
+reth-optimism-node = { path = ".embedded-kona/optimism/rust/op-reth/crates/node" }
+reth-optimism-payload-builder = { path = ".embedded-kona/optimism/rust/op-reth/crates/payload" }
+reth-optimism-post-exec-replay = { path = ".embedded-kona/optimism/rust/op-reth/crates/post-exec-replay" }
+reth-optimism-primitives = { path = ".embedded-kona/optimism/rust/op-reth/crates/primitives" }
+reth-optimism-rpc = { path = ".embedded-kona/optimism/rust/op-reth/crates/rpc" }
+reth-optimism-storage = { path = ".embedded-kona/optimism/rust/op-reth/crates/storage" }
+reth-optimism-trie = { path = ".embedded-kona/optimism/rust/op-reth/crates/trie" }
+reth-optimism-txpool = { path = ".embedded-kona/optimism/rust/op-reth/crates/txpool" }

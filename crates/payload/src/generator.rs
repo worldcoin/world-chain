@@ -185,6 +185,7 @@ where
         let config = PayloadConfig::new(Arc::new(parent_header.clone()), input.attributes, id);
 
         let timestamp = config.attributes.timestamp();
+        let abandoned = self.p2p_handler.is_abandoned_local_slot(timestamp);
         let until = self.job_deadline(timestamp);
         if let Some(deadlines) = &self.signing_deadlines {
             let lease = deadlines
@@ -202,7 +203,11 @@ where
 
         let payload_task_guard = PayloadTaskGuard::new(self.config.max_payload_tasks);
 
-        let maybe_pre_state = self.check_for_pre_state(id)?;
+        let maybe_pre_state = if abandoned {
+            None
+        } else {
+            self.check_for_pre_state(id)?
+        };
 
         let payload_id = config.payload_id();
         let mut authorization = self.authorizations.clone();
@@ -276,7 +281,7 @@ where
         };
         let authorization = if remote_grant {
             None
-        } else if self.p2p_handler.can_publish() {
+        } else if !abandoned && self.p2p_handler.can_publish() {
             tokio::task::block_in_place(|| {
                 let handle = Handle::current();
                 handle.block_on(tokio::time::timeout_at(until, pending))

@@ -162,6 +162,10 @@ where
         Self(config.into())
     }
 
+    pub(crate) const fn from_context(context: T) -> Self {
+        Self(context)
+    }
+
     /// Returns the components for the given [`WorldChainArgs`].
     pub fn components<Node>(&self) -> T::ComponentsBuilder
     where

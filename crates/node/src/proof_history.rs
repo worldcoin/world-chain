@@ -1,24 +1,32 @@
 //! World Chain node launcher with proof-history support.
 
-use crate::{context::WorldChainDefaultContext, node::WorldChainNode};
+use crate::{
+    context::WorldChainDefaultContext, engine_transport::register_payload_discard,
+    node::WorldChainNode,
+};
 use eyre::eyre::{ensure, eyre};
 use futures_util::FutureExt;
+use jsonrpsee::RpcModule;
 use reth_db::DatabaseEnv;
 use reth_db_api::database_metrics::DatabaseMetrics;
 use reth_node_builder::{FullNodeComponents, NodeBuilder, WithLaunchContext};
+use reth_node_core::exit::NodeExitFuture;
 use reth_optimism_exex::OpProofsExEx;
+use reth_optimism_node::OpEngineTypes;
 use reth_optimism_rpc::{
     debug::{DebugApiExt, DebugApiOverrideServer},
     eth::proofs::{EthApiExt, EthApiOverrideServer},
 };
 use reth_optimism_trie::{OpProofsStorage, OpProofsStore, db::MdbxProofsStorage};
+use reth_payload_builder::PayloadBuilderHandle;
 use reth_rpc_server_types::RethRpcModule;
 use reth_tasks::TaskExecutor;
 use std::{sync::Arc, time::Duration};
-use tokio::time::sleep;
+use tokio::{sync::oneshot, time::sleep};
 use tracing::info;
 use world_chain_chainspec::WorldChainSpec;
 use world_chain_cli::WorldChainNodeConfig;
+use world_chain_p2p::protocol::handler::FlashblocksHandle;
 
 /// Launches a World Chain node, enabling proof history when requested by
 /// `--proofs-history`.
@@ -26,16 +34,50 @@ pub async fn launch_node(
     builder: WithLaunchContext<NodeBuilder<DatabaseEnv, WorldChainSpec>>,
     config: WorldChainNodeConfig,
 ) -> eyre::Result<()> {
+    start_node(builder, config, None, None).await?.await
+}
+
+/// Starts execution with the authenticated Engine handlers available only in process.
+/// The modules are captured after the configured proof-history overrides are installed.
+pub async fn start_node_with_local_engine(
+    mut builder: WithLaunchContext<NodeBuilder<DatabaseEnv, WorldChainSpec>>,
+    config: WorldChainNodeConfig,
+    fence: Option<crate::engine_transport::LocalPublicationFence>,
+) -> eyre::Result<(RpcModule<()>, NodeExitFuture)> {
+    builder.config_mut().rpc.disable_auth_server = true;
+    builder.config_mut().rpc.auth_ipc = false;
+    let (sender, receiver) = oneshot::channel();
+    let exit = start_node(builder, config, Some(sender), fence).await?;
+    Ok((receiver.await?, exit))
+}
+
+async fn start_node(
+    builder: WithLaunchContext<NodeBuilder<DatabaseEnv, WorldChainSpec>>,
+    config: WorldChainNodeConfig,
+    local_engine: Option<oneshot::Sender<RpcModule<()>>>,
+    fence: Option<crate::engine_transport::LocalPublicationFence>,
+) -> eyre::Result<NodeExitFuture> {
     ensure!(
         builder.config().engine.num_state_masking_blocks() == 0,
         "--engine.num-state-masking-blocks must be 0 on world-chain: state masking is not supported"
     );
     if !config.args.rollup.proofs_history {
+        let context = WorldChainDefaultContext::with_local_publication_fence(config, fence);
+        let flashblocks = context.flashblocks_handle();
         let handle = builder
-            .node(WorldChainNode::<WorldChainDefaultContext>::new(config))
+            .node(WorldChainNode::from_context(context))
+            .on_rpc_started(move |ctx, _| {
+                let payloads = ctx.node().payload_builder_handle().clone();
+                export_local_engine(
+                    local_engine,
+                    ctx.auth_module.module_mut(),
+                    payloads,
+                    flashblocks,
+                )
+            })
             .launch()
             .await?;
-        return handle.node_exit_future.await;
+        return Ok(NodeExitFuture::new(handle.wait_for_node_exit()));
     }
 
     // Defaults to `<reth-data-dir>/historical-proofs` when no explicit storage path is supplied.
@@ -57,7 +99,7 @@ pub async fn launch_node(
             path.display()
         ));
     }
-    launch_with_proof_history(builder, config, storage).await
+    start_with_proof_history(builder, config, storage, local_engine, fence).await
 }
 
 /// Installs the proof-history ExEx, RPC overrides, and storage metrics before launching the node.
@@ -66,6 +108,21 @@ pub async fn launch_with_proof_history<S>(
     config: WorldChainNodeConfig,
     storage: Arc<S>,
 ) -> eyre::Result<()>
+where
+    S: OpProofsStore + DatabaseMetrics + Send + Sync + 'static,
+{
+    start_with_proof_history(builder, config, storage, None, None)
+        .await?
+        .await
+}
+
+async fn start_with_proof_history<S>(
+    builder: WithLaunchContext<NodeBuilder<DatabaseEnv, WorldChainSpec>>,
+    config: WorldChainNodeConfig,
+    storage: Arc<S>,
+    local_engine: Option<oneshot::Sender<RpcModule<()>>>,
+    fence: Option<crate::engine_transport::LocalPublicationFence>,
+) -> eyre::Result<NodeExitFuture>
 where
     S: OpProofsStore + DatabaseMetrics + Send + Sync + 'static,
 {
@@ -82,8 +139,10 @@ where
 
     let prefetch_threads = config.args.rollup.proofs_history_prefetch_threads as usize;
 
+    let context = WorldChainDefaultContext::with_local_publication_fence(config, fence);
+    let flashblocks = context.flashblocks_handle();
     let handle = builder
-        .node(WorldChainNode::<WorldChainDefaultContext>::new(config))
+        .node(WorldChainNode::from_context(context))
         .on_node_started(move |node| {
             spawn_proofs_db_metrics(
                 node.task_executor,
@@ -123,10 +182,35 @@ where
                 .add_or_replace_if_module_configured(RethRpcModule::Debug, debug_api.into_rpc())?;
             Ok(())
         })
+        .on_rpc_started(move |ctx, _| {
+            let payloads = ctx.node().payload_builder_handle().clone();
+            export_local_engine(
+                local_engine,
+                ctx.auth_module.module_mut(),
+                payloads,
+                flashblocks,
+            )
+        })
         .launch_with_debug_capabilities()
         .await?;
 
-    handle.node_exit_future.await
+    Ok(NodeExitFuture::new(handle.wait_for_node_exit()))
+}
+
+fn export_local_engine(
+    sender: Option<oneshot::Sender<RpcModule<()>>>,
+    module: &RpcModule<()>,
+    payloads: PayloadBuilderHandle<OpEngineTypes>,
+    flashblocks: Option<FlashblocksHandle>,
+) -> eyre::Result<()> {
+    if let Some(sender) = sender {
+        let mut internal = module.clone();
+        register_payload_discard(&mut internal, payloads, flashblocks)?;
+        sender
+            .send(internal)
+            .map_err(|_| eyre!("local Engine API receiver closed"))?;
+    }
+    Ok(())
 }
 
 /// Spawns a task that periodically reports metrics for the proofs database.

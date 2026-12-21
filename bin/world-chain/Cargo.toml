@@ -11,16 +11,50 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+alloy-consensus.workspace = true
+alloy-eips = { workspace = true, features = ["kzg"] }
+alloy-network.workspace = true
+alloy-primitives.workspace = true
+alloy-provider.workspace = true
+alloy-rlp.workspace = true
+alloy-rpc-types-eth.workspace = true
+alloy-signer-local.workspace = true
+async-trait.workspace = true
+openraft = { version = "=0.9.26", features = ["serde", "storage-v2", "single-term-leader"] }
+op-alloy-network.workspace = true
+op-alloy-rpc-types-engine = { workspace = true, features = ["serde", "std"] }
+redb = "=5.0.1"
+reth-chainspec.workspace = true
+reth-db.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+kona-genesis = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6" }
+kona-gossip = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6" }
+kona-disc = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6" }
+kona-node-service = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6" }
+kona-protocol = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6" }
+kona-providers-alloy = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6" }
+kona-rpc = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6" }
+kona-sources = { git = "https://github.com/ethereum-optimism/optimism", rev = "1f6ece6047a088756618670394508505591cfcc6" }
+libp2p = { version = "0.57", default-features = false, features = ["secp256k1"] }
+enr = { version = "0.14", default-features = false, features = ["k256"] }
+kona-reqwest = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls"] }
 # world-chain
 world-chain-cli.workspace = true
 world-chain-chainspec.workspace = true
 world-chain-evm.workspace = true
 world-chain-node.workspace = true
 world-chain-rpc.workspace = true
+world-chain-signer.workspace = true
 
 # reth
 reth-cli-util.workspace = true
 reth-node-builder.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 reth-tracing.workspace = true
 
 # op-reth
@@ -32,9 +66,16 @@ reth-provider.workspace = true
 dotenvy.workspace = true
 clap.workspace = true
 eyre.workspace = true
+flate2 = "1"
+metrics.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
 
 # optional
 tikv-jemallocator = { workspace = true, optional = true }
+
+[dev-dependencies]
+rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [features]
 default = ["jemalloc"]

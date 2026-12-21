@@ -1,0 +1,1611 @@
+diff --git a/rust/kona/bin/node/src/commands/node/command.rs b/rust/kona/bin/node/src/commands/node/command.rs
+index e1588352489caabe9372b0dab35bb4979a3b74e4..2ec7491c49d7ded473beba74aceadfbdc05df3a6 100644
+--- a/rust/kona/bin/node/src/commands/node/command.rs
++++ b/rust/kona/bin/node/src/commands/node/command.rs
+@@ -112,6 +112,10 @@ pub struct NodeCommand {
+     )]
+     pub node_mode: NodeMode,
+
++    /// Derive from L1 while catching up without relying on execution peer sync.
++    #[arg(long = "l2-consensus-sync", env = "KONA_NODE_L2_CONSENSUS_SYNC")]
++    pub derive_from_l1: bool,
++
+     /// L1 RPC CLI arguments.
+     #[clap(flatten)]
+     pub l1_rpc_args: L1ClientArgs,
+@@ -162,6 +166,7 @@ pub struct NodeCommand {
+ impl Default for NodeCommand {
+     fn default() -> Self {
+         Self {
++            derive_from_l1: false,
+             l1_rpc_args: L1ClientArgs::default(),
+             l2_client_args: L2ClientArgs::default(),
+             derivation_delegate_args: DerivationDelegateArgs::default(),
+@@ -373,6 +378,7 @@ impl NodeCommand {
+         .with_dependency_set(dependency_set)
+         .with_safe_db(safe_db)
+         .with_verifier_l1_confs(self.verifier_l1_confs)
++        .with_l1_sync(self.derive_from_l1)
+         .build()
+         .start()
+         .await
+diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/canonicalize.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/canonicalize.rs
+index ff5d7c2b38933960bccde86cabe75934ffc013d1..8c52e162f714bee70fd388543b1a8ff533b7ae46 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/tasks/canonicalize.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/tasks/canonicalize.rs
+@@ -84,6 +84,7 @@ impl ExecutableEngineTask for CanonicalizeTask {
+                 self.payload.clone(),
+                 false,
+                 self.block_sink.as_ref(),
++                false,
+             )
+             .await
+             .map(|_| ())
+diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/insert/error.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/insert/error.rs
+index 5ee7e29e7a501e06322d8cfda711b3dc2c9d5d3c..91ad9591334c94f629d3297cfd06079b2ab114e1 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/tasks/insert/error.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/tasks/insert/error.rs
+@@ -17,6 +17,9 @@ pub enum InsertTaskError {
+     /// Failed to insert new payload.
+     #[error("Failed to insert new payload: {0}")]
+     InsertFailed(RpcError<TransportErrorKind>),
++    /// An L1-deriving follower received gossip before execution had its parent state.
++    #[error("Execution is not ready to validate gossiped block {0}")]
++    UnvalidatedGossip(u64),
+     /// Unexpected payload status
+     #[error("Unexpected payload status: {0}")]
+     UnexpectedPayloadStatus(PayloadStatusEnum),
+@@ -37,6 +40,7 @@ impl EngineTaskError for InsertTaskError {
+             Self::InsertFailed(_) | Self::UnexpectedPayloadStatus(_) => {
+                 EngineTaskErrorSeverity::Temporary
+             }
++            Self::UnvalidatedGossip(_) => EngineTaskErrorSeverity::Skip,
+             Self::ForkchoiceUpdateFailed(inner) => inner.severity(),
+         }
+     }
+diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/insert/task.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/insert/task.rs
+index 00e5d13b0169a9aa7d4c0beae581e661c17fcd71..666cb8919fbb220673673e66a5e6d56edcaab343 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/tasks/insert/task.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/tasks/insert/task.rs
+@@ -2,7 +2,8 @@
+
+ use crate::{
+     EngineClient, EngineState, ExecutableEngineTask, ImportedBlockSink, InsertTaskError,
+-    state::EngineSyncStateUpdate, task_queue::synchronize,
++    state::EngineSyncStateUpdate,
++    task_queue::{synchronize, synchronize_validated},
+ };
+ use alloy_rpc_types_engine::{ExecutionPayloadInputV2, PayloadStatusEnum};
+ use async_trait::async_trait;
+@@ -25,6 +26,7 @@ pub struct InsertTask {
+     /// If the payload is safe this is true.
+     /// A payload is safe if it is derived from a safe block.
+     is_payload_safe: bool,
++    require_valid: bool,
+     /// Where to hand the decoded block once the engine has canonicalized it.
+     block_sink: Arc<dyn ImportedBlockSink>,
+ }
+@@ -38,7 +40,19 @@ impl InsertTask {
+         is_attributes_derived: bool,
+         block_sink: Arc<dyn ImportedBlockSink>,
+     ) -> Self {
+-        Self { client, rollup_config, payload, is_payload_safe: is_attributes_derived, block_sink }
++        Self {
++            client,
++            rollup_config,
++            payload,
++            is_payload_safe: is_attributes_derived,
++            block_sink,
++            require_valid: false,
++        }
++    }
++    /// Only advance forkchoice when execution already validates the gossiped block.
++    pub const fn require_valid(mut self) -> Self {
++        self.require_valid = true;
++        self
+     }
+ }
+
+@@ -56,6 +70,7 @@ impl ExecutableEngineTask for InsertTask {
+             self.payload.clone(),
+             self.is_payload_safe,
+             self.block_sink.as_ref(),
++            self.require_valid,
+         )
+         .await
+     }
+@@ -85,6 +100,7 @@ pub(in crate::task_queue) async fn insert_payload(
+     payload: OpExecutionPayloadEnvelope,
+     is_payload_safe: bool,
+     block_sink: &dyn ImportedBlockSink,
++    require_valid: bool,
+ ) -> Result<L2BlockInfo, InsertTaskError> {
+     // Insert the new payload.
+     // Form the new unsafe block ref from the execution payload.
+@@ -113,6 +129,9 @@ pub(in crate::task_queue) async fn insert_payload(
+
+     // Check the `engine_newPayload` response.
+     let response = response.map_err(InsertTaskError::InsertFailed)?;
++    if require_valid && response.status == PayloadStatusEnum::Syncing {
++        return Err(InsertTaskError::UnvalidatedGossip(payload.block_number()));
++    }
+     if !matches!(response.status, PayloadStatusEnum::Valid | PayloadStatusEnum::Syncing) {
+         return Err(InsertTaskError::UnexpectedPayloadStatus(response.status));
+     }
+@@ -122,17 +141,17 @@ pub(in crate::task_queue) async fn insert_payload(
+         .map_err(InsertTaskError::L2BlockInfoConstruction)?;
+
+     // Send a FCU to canonicalize the imported block.
+-    synchronize(
+-        client,
+-        state,
+-        EngineSyncStateUpdate {
+-            unsafe_head: Some(new_unsafe_ref),
+-            local_safe_head: is_payload_safe.then_some(new_unsafe_ref),
+-            safe_head: is_payload_safe.then_some(new_unsafe_ref),
+-            ..Default::default()
+-        },
+-    )
+-    .await?;
++    let update = EngineSyncStateUpdate {
++        unsafe_head: Some(new_unsafe_ref),
++        local_safe_head: is_payload_safe.then_some(new_unsafe_ref),
++        safe_head: is_payload_safe.then_some(new_unsafe_ref),
++        ..Default::default()
++    };
++    if require_valid {
++        synchronize_validated(client, state, update).await?;
++    } else {
++        synchronize(client, state, update).await?;
++    }
+
+     // The block is now canonical, so anything reading the L2 chain locally can rely on it.
+     block_sink.block_imported(block, new_unsafe_ref);
+diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/mod.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/mod.rs
+index 3794adb62f50b3a0b19df3f70a0e694583b148d0..07f0e759b0a737a614e4eae0ab67aa7da5b4f513 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/tasks/mod.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/tasks/mod.rs
+@@ -7,7 +7,9 @@ pub use task::{
+
+ mod synchronize;
+ pub use synchronize::SynchronizeTaskError;
+-pub(super) use synchronize::{restore_forkchoice, synchronize, synchronize_unconditionally};
++pub(super) use synchronize::{
++    restore_forkchoice, synchronize, synchronize_unconditionally, synchronize_validated,
++};
+
+ mod insert;
+ pub(super) use insert::insert_payload;
+diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/error.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/error.rs
+index f1b53ff495e088fe352e15308564ab0b07d3ffb6..d5700a4aec1b059e1701cbeed7cc02464870787f 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/error.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/error.rs
+@@ -30,6 +30,9 @@ pub enum SynchronizeTaskError {
+     /// The forkchoice state is invalid.
+     #[error("Invalid forkchoice state")]
+     InvalidForkchoiceState,
++    /// The execution layer did not apply a forkchoice that required confirmation.
++    #[error("Execution is still syncing and did not apply the forkchoice")]
++    UnappliedForkchoice,
+     /// The payload status is unexpected.
+     #[error("Unexpected payload status: {0}")]
+     UnexpectedPayloadStatus(PayloadStatusEnum),
+@@ -43,6 +46,7 @@ impl EngineTaskError for SynchronizeTaskError {
+             // recoverable without stopping the node.
+             Self::FinalizedAheadOfSafe { .. } |
+             Self::InvalidForkchoiceState |
++            Self::UnappliedForkchoice |
+             Self::UnexpectedPayloadStatus(PayloadStatusEnum::Invalid { .. }) => {
+                 EngineTaskErrorSeverity::Reset
+             }
+diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/helper.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/helper.rs
+index e9f9b93b16267debd90669199cf1d867ead28e42..e1076bfafc11786c8201653e3212b848029d49e3 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/helper.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/helper.rs
+@@ -38,7 +38,7 @@ pub(in crate::task_queue) async fn synchronize(
+         return Ok(());
+     }
+
+-    send_and_apply_forkchoice(client, state, new_sync_state).await
++    send_and_apply_forkchoice(client, state, new_sync_state, false).await
+ }
+
+ /// Like [`synchronize`], but sends the forkchoice update even when it leaves the labels unchanged.
+@@ -58,7 +58,20 @@ pub(in crate::task_queue) async fn synchronize_unconditionally(
+     state_update: EngineSyncStateUpdate,
+ ) -> Result<(), SynchronizeTaskError> {
+     let new_sync_state = state.sync_state.apply_update(state_update);
+-    send_and_apply_forkchoice(client, state, new_sync_state).await
++    send_and_apply_forkchoice(client, state, new_sync_state, false).await
++}
++
++/// Moves the forkchoice only after the execution layer confirms applying it.
++pub(in crate::task_queue) async fn synchronize_validated(
++    client: &EngineClient,
++    state: &mut EngineState,
++    state_update: EngineSyncStateUpdate,
++) -> Result<(), SynchronizeTaskError> {
++    let new_sync_state = state.sync_state.apply_update(state_update);
++    if state.el_applied_last_forkchoice && state.sync_state == new_sync_state {
++        return Ok(());
++    }
++    send_and_apply_forkchoice(client, state, new_sync_state, true).await
+ }
+
+ /// Sends the forkchoice of `new_sync_state` and, once the execution layer accepts it, makes it the
+@@ -67,6 +80,7 @@ async fn send_and_apply_forkchoice(
+     client: &EngineClient,
+     state: &mut EngineState,
+     new_sync_state: EngineSyncState,
++    require_applied: bool,
+ ) -> Result<(), SynchronizeTaskError> {
+     // Check if the head is behind the finalized head.
+     if new_sync_state.unsafe_head().block_info.number <
+@@ -101,6 +115,9 @@ async fn send_and_apply_forkchoice(
+     // Record whether the execution layer applied the forkchoice, and whether its sync has
+     // finished, which only a `VALID` answer marks and nothing clears.
+     state.el_applied_last_forkchoice = is_valid;
++    if require_applied && !is_valid {
++        return Err(SynchronizeTaskError::UnappliedForkchoice);
++    }
+     if is_valid && !state.el_sync_finished {
+         info!(target: "engine", "Finished execution layer sync.");
+         state.el_sync_finished = true;
+diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/mod.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/mod.rs
+index 7ac9606269fa1061042b0107b0c2de96fddb12f6..828f1b6f26fd47a41cf0c206ecb1a9a783102510 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/mod.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/mod.rs
+@@ -2,7 +2,7 @@
+
+ mod helper;
+ pub(in crate::task_queue) use helper::{
+-    restore_forkchoice, synchronize, synchronize_unconditionally,
++    restore_forkchoice, synchronize, synchronize_unconditionally, synchronize_validated,
+ };
+
+ mod error;
+diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/tests.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/tests.rs
+index e5765b0fd15bcab59eadec17d4633c8860bd99ec..c92ef262963d3ecd72fdfd3e18e140b6a314ad50 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/tests.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/tasks/synchronize/tests.rs
+@@ -1,4 +1,4 @@
+-use super::{synchronize, synchronize_unconditionally};
++use super::{synchronize, synchronize_unconditionally, synchronize_validated};
+ use crate::{
+     EngineState, EngineSyncState, EngineSyncStateUpdate, EngineTaskError,
+     EngineTaskErrorSeverity::{self, Reset, Temporary},
+@@ -153,6 +153,25 @@ async fn synchronize_applies_labels_only_when_accepted(
+     l2.assert_finished();
+ }
+
++#[tokio::test]
++async fn validated_syncing_forkchoice_preserves_labels_and_requires_reset() {
++    let mut state = engine_state();
++    let before = state.sync_state;
++    state.el_applied_last_forkchoice = true;
++    let update = state_update(true);
++    let (client, l1, l2) = test_engine_client(Arc::new(RollupConfig::default()));
++    expect_reply(&l2, before.apply_update(update).create_forkchoice_state(), Reply::Syncing);
++
++    let error = synchronize_validated(&client, &mut state, update).await.unwrap_err();
++
++    assert!(matches!(error, SynchronizeTaskError::UnappliedForkchoice));
++    assert_eq!(error.severity(), Reset);
++    assert_eq!(state.sync_state, before);
++    assert!(!state.el_applied_last_forkchoice);
++    l1.assert_finished();
++    l2.assert_finished();
++}
++
+ /// An update that would put a safe label below the finalized head is refused before the
+ /// execution layer is asked, leaves the labels unchanged, and resets the engine rather than
+ /// stopping it.
+diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/util.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/util.rs
+index b5bec1b52f37ac55e1a736f6503300af78037946..d3f9185539f7514b91ab0d5a2854f5da69c6660c 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/tasks/util.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/tasks/util.rs
+@@ -72,7 +72,7 @@ async fn insert_payload_with_holocene_fallback(
+     payload: OpExecutionPayloadEnvelope,
+     block_sink: &dyn ImportedBlockSink,
+ ) -> Result<L2BlockInfo, SealTaskError> {
+-    match insert_payload(engine, cfg, state, payload, true, block_sink).await {
++    match insert_payload(engine, cfg, state, payload, true, block_sink, false).await {
+         Err(err @ InsertTaskError::UnexpectedPayloadStatus(_)) => {
+             warn!(target: "engine", %err, "Payload rejected at newPayload");
+             Err(handle_rejected_attributes(engine, cfg, state, attributes, block_sink)
+@@ -136,7 +136,7 @@ async fn build_seal_and_insert(
+     let timestamp = attributes.attributes().payload_attributes.timestamp;
+     let payload_id = start_build(engine, cfg, state, attributes).await?;
+     let payload = get_payload(engine, cfg, payload_id, timestamp).await?;
+-    insert_payload(engine, cfg, state, payload, true, block_sink)
++    insert_payload(engine, cfg, state, payload, true, block_sink, false)
+         .await
+         .map_err(|err| SealTaskError::PayloadInsertionFailed(Box::new(err)).into())
+ }
+diff --git a/rust/kona/crates/node/service/Cargo.toml b/rust/kona/crates/node/service/Cargo.toml
+index 44732542e53ada82d444a3c06a98c232542ad87c..cb4f4eb9f4d89cc24ff32cc52185dbd4f7b4427d 100644
+--- a/rust/kona/crates/node/service/Cargo.toml
++++ b/rust/kona/crates/node/service/Cargo.toml
+@@ -63,6 +63,7 @@ derive_more = { workspace = true, features = ["debug", "eq", "constructor"] }
+ jsonrpsee = { workspace = true, features = ["server", "http-client"] }
+ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
+ tower.workspace = true
++serde_json.workspace = true
+
+ metrics.workspace = true
+
+@@ -73,7 +74,6 @@ libp2p = { workspace = true, features = ["noise", "yamux"] }
+ metrics-exporter-prometheus.workspace = true
+ metrics-util = { workspace = true, features = ["debugging"] }
+ alloy-json-rpc.workspace = true
+-serde_json.workspace = true
+ kona-engine = { workspace = true, features = ["test-utils"] }
+ tokio = { workspace = true, features = ["test-util"] }
+ enr.workspace = true
+diff --git a/rust/kona/crates/node/service/src/actors/derivation/actor/tests/service_shutdown.rs b/rust/kona/crates/node/service/src/actors/derivation/actor/tests/service_shutdown.rs
+index 986884b48d60ec422c6b13dc2a44e797e3ef0570..cea45a20430b208b566244be95a715682f7e20e7 100644
+--- a/rust/kona/crates/node/service/src/actors/derivation/actor/tests/service_shutdown.rs
++++ b/rust/kona/crates/node/service/src/actors/derivation/actor/tests/service_shutdown.rs
+@@ -35,8 +35,7 @@ async fn critical_pipeline_reset_failure_stops_service_and_rpc() {
+         crate::service::spawn_and_wait!(
+             service_cancellation,
+             actors = [Some(node.actor), Some(rpc_actor)]
+-        );
+-        Ok::<(), String>(())
++        )
+     });
+     assert!(client.request::<bool, _>("test_alive", rpc_params![]).await.unwrap());
+
+diff --git a/rust/kona/crates/node/service/src/actors/engine/actor.rs b/rust/kona/crates/node/service/src/actors/engine/actor.rs
+index 9cf6a96b69878554ec6905105cdf5a6ceb2a5886..438f9a40c15b9163f01f88368c301f068caf2825 100644
+--- a/rust/kona/crates/node/service/src/actors/engine/actor.rs
++++ b/rust/kona/crates/node/service/src/actors/engine/actor.rs
+@@ -63,6 +63,8 @@ where
+     block_sink: Arc<dyn ImportedBlockSink>,
+     /// A reset is retained until successful; RPC failure must not lose the request.
+     reset_pending: bool,
++    /// Whether this validator catches up by deriving from L1.
++    derive_from_l1: bool,
+     /// Callers waiting for the retained reset to finish.
+     reset_waiters: Vec<mpsc::Sender<crate::EngineClientResult<()>>>,
+     /// Earliest next attempt after a dependency failure.
+@@ -97,6 +99,7 @@ where
+             inbound_request_rx,
+             block_sink,
+             reset_pending: false,
++            derive_from_l1: false,
+             reset_waiters: Vec::new(),
+             retry_at: Instant::now(),
+             retry_delay: INITIAL_RETRY_DELAY,
+@@ -120,6 +123,13 @@ where
+         self.retry_delay = (self.retry_delay * 2).min(MAX_RETRY_DELAY);
+     }
+
++    /// Reconcile the execution forkchoice, then derive without relying on EL peer sync.
++    pub(crate) fn with_l1_sync(mut self) -> Self {
++        self.derive_from_l1 = true;
++        self.begin_reset();
++        self
++    }
++
+     fn begin_reset(&mut self) {
+         if !self.reset_pending {
+             self.engine.clear();
+@@ -351,15 +361,15 @@ where
+                 self.engine.enqueue(task);
+             }
+             EngineActorRequest::ProcessUnsafeL2Block(envelope) => {
+-                let task = EngineTask::Insert(Box::new(InsertTask::new(
++                let insert = InsertTask::new(
+                     self.client.clone(),
+                     self.rollup.clone(),
+                     *envelope,
+-                    false, /* The payload is not derived in this case. This is an unsafe
+-                            * block. */
++                    false, // Gossip is unsafe until backed by L1 data.
+                     Arc::clone(&self.block_sink),
+-                )));
+-                self.engine.enqueue(task);
++                );
++                let insert = if self.derive_from_l1 { insert.require_valid() } else { insert };
++                self.engine.enqueue(EngineTask::Insert(Box::new(insert)));
+             }
+             EngineActorRequest::Reset(reset_request) => {
+                 warn!(target: "engine", "Received reset request");
+diff --git a/rust/kona/crates/node/service/src/actors/engine/queue_tests.rs b/rust/kona/crates/node/service/src/actors/engine/queue_tests.rs
+index 9f5fd55bde8aa522c7ac5b5aa625765179e971b5..10da247e6e7a90050ffadf0f5b9aad9bbe00809e 100644
+--- a/rust/kona/crates/node/service/src/actors/engine/queue_tests.rs
++++ b/rust/kona/crates/node/service/src/actors/engine/queue_tests.rs
+@@ -275,6 +275,59 @@ fn expect_reset_to_genesis(
+     expect_sync_start(l1, l2, genesis_block, forkchoice(genesis, genesis, genesis));
+ }
+
++/// Startup derives from L1 even when gossip arrives above a fresh execution database.
++#[tokio::test(start_paused = true)]
++async fn l1_sync_does_not_move_forkchoice_to_unvalidated_gossip() {
++    let genesis_block = TestRpcBlock::default();
++    let mut config = RollupConfig::default();
++    config.genesis.l2.hash = genesis_block.header.inner.hash_slow();
++    config.genesis.l1.hash = alloy_consensus::Header::default().hash_slow();
++    let genesis = L2BlockInfo::from_block_and_genesis(
++        &genesis_block.clone().into_consensus(),
++        &config.genesis,
++    )
++    .unwrap();
++    let config = Arc::new(config);
++    let (client, l1, l2) = test_engine_client(config.clone());
++    let (requests, request_rx) = mpsc::channel(8);
++    let (derivation_tx, _derivation_rx) = mpsc::channel(8);
++    let (state_tx, state_rx) = watch::channel(EngineState::default());
++    let mut actor = EngineActor::new(
++        Arc::new(client),
++        config,
++        QueuedEngineDerivationClient { derivation_actor_request_tx: derivation_tx },
++        Engine::new(EngineState::default(), state_tx),
++        None,
++        request_rx,
++        Arc::new(NoopBlockSink),
++    )
++    .with_l1_sync();
++
++    let block = test_l2_block(10, B256::with_last_byte(9), 0);
++    let payload = ExecutionPayloadV1::from_block_slow(&block);
++    expect_reset_to_genesis(&l1, &l2, &genesis_block, genesis);
++    l2.expect_params(
++        "engine_newPayloadV2",
++        serde_json::json!([payload]),
++        PayloadStatus::from_status(PayloadStatusEnum::Syncing),
++    );
++    requests
++        .send(EngineActorRequest::ProcessUnsafeL2Block(Box::new(OpExecutionPayloadEnvelope::V1(
++            payload,
++        ))))
++        .await
++        .unwrap();
++    actor.step().await.unwrap();
++    drop(requests);
++    assert!(matches!(actor.step().await, Err(EngineError::ChannelClosed)));
++    assert!(actor.el_sync_complete);
++    assert_eq!(state_rx.borrow().sync_state.unsafe_head(), genesis);
++    assert_eq!(state_rx.borrow().sync_state.safe_head(), genesis);
++    assert_eq!(state_rx.borrow().sync_state.finalized_head(), genesis);
++    l1.assert_finished();
++    l2.assert_finished();
++}
++
+ fn reset_request() -> (EngineActorRequest, mpsc::Receiver<kona_engine::EngineRequestResult<()>>) {
+     let (result_tx, result_rx) = mpsc::channel(1);
+     (EngineActorRequest::Reset(Box::new(ResetRequest { result_tx })), result_rx)
+diff --git a/rust/kona/crates/node/service/src/actors/mod.rs b/rust/kona/crates/node/service/src/actors/mod.rs
+index abe2b7a6fc6297ac61ecf412515e065533b1e3ef..27c7c9fd93d68ab7ce98efa1574dd96e2dd9cbb6 100644
+--- a/rust/kona/crates/node/service/src/actors/mod.rs
++++ b/rust/kona/crates/node/service/src/actors/mod.rs
+@@ -52,7 +52,7 @@ pub(crate) use sequencer::{
+ };
+
+ pub use sequencer::{
+-    Conductor, ConductorClient, ConductorError, DelayedL1OriginSelectorProvider, L1OriginSelector,
++    Conductor, ConductorClient, ConductorError, EmbeddedConductor, DelayedL1OriginSelectorProvider, L1OriginSelector,
+     L1OriginSelectorError, L1OriginSelectorProvider, OriginSelector, QueuedSequencerEngineClient,
+     SequencerActor, SequencerActorError, SequencerConfig, SequencerEngineClient,
+ };
+diff --git a/rust/kona/crates/node/service/src/actors/network/actor.rs b/rust/kona/crates/node/service/src/actors/network/actor.rs
+index e988199c0a0743839e043c1b58d3946de84ff6ff..c97e828d7305d53caeb1e0b5a4d18609b82e8b58 100644
+--- a/rust/kona/crates/node/service/src/actors/network/actor.rs
++++ b/rust/kona/crates/node/service/src/actors/network/actor.rs
+@@ -40,6 +40,7 @@ pub struct NetworkActor<NetworkEngineClient_: NetworkEngineClient> {
+     gossip_command_rx: GossipCommandReceiver,
+     /// A channel to receive unsafe payloads submitted through admin RPC.
+     admin_payload_rx: mpsc::Receiver<OpExecutionPayloadEnvelope>,
++    embedded_conductor: Option<std::sync::Arc<dyn crate::EmbeddedConductor>>,
+     /// A channel to receive signed unsafe blocks and publish them through the gossip layer.
+     publish_rx: mpsc::Receiver<SignedPayload>,
+     /// A client to use to interact with the engine actor.
+@@ -75,6 +76,7 @@ impl<NetworkEngineClient_: NetworkEngineClient> NetworkActor<NetworkEngineClient
+             gossip_refresh_rx,
+             gossip_command_rx,
+             admin_payload_rx,
++            embedded_conductor: None,
+             publish_rx,
+             engine_client,
+             unsafe_block_tx,
+@@ -82,6 +84,11 @@ impl<NetworkEngineClient_: NetworkEngineClient> NetworkActor<NetworkEngineClient
+         }
+     }
+
++    pub(crate) fn with_embedded_conductor(mut self, conductor: Option<std::sync::Arc<dyn crate::EmbeddedConductor>>) -> Self {
++        self.embedded_conductor = conductor;
++        self
++    }
++
+     /// Returns a read-only handle to the actor's published gossip state.
+     pub fn gossip_query_handle(&self) -> GossipQueryHandle {
+         GossipQueryHandle::new(self.gossip_state_tx.subscribe(), self.gossip_refresh_tx.clone())
+@@ -139,6 +146,11 @@ impl<NetworkEngineClient_: NetworkEngineClient + 'static> NodeActor
+                 Ok(())
+             }
+             Some(signed) = self.publish_rx.recv(), if !self.publish_rx.is_closed() => {
++                if self.embedded_conductor.as_ref().is_some_and(|conductor| {
++                    signed.epoch.is_none() || conductor.local_epoch() != signed.epoch
++                }) {
++                    return Ok(());
++                }
+                 // Published even if the signer rotated since signing: peers then reject the block,
+                 // which is harmless.
+                 let timestamp = signed.payload.timestamp();
+@@ -194,6 +206,10 @@ impl<NetworkEngineClient_: NetworkEngineClient + 'static> NodeActor
+                 Ok(())
+             }
+             Some(payload) = self.admin_payload_rx.recv(), if !self.admin_payload_rx.is_closed() => {
++                if self.embedded_conductor.is_some() {
++                    warn!(target: "network", "Ignored manual unsafe payload in managed sequencing mode");
++                    return Ok(());
++                }
+                 self.engine_client.send_unsafe_block(payload).await.map_err(|_| {
+                     warn!(target: "network", "Failed to forward unsafe block to engine");
+                     NetworkActorError::ChannelClosed
+diff --git a/rust/kona/crates/node/service/src/actors/sequencer/actor.rs b/rust/kona/crates/node/service/src/actors/sequencer/actor.rs
+index a967869043ad8a7247a70d6aca5ac29f7d698e80..a976cf7eafddf5c1064f3d3d518d420b5ffecd5c 100644
+--- a/rust/kona/crates/node/service/src/actors/sequencer/actor.rs
++++ b/rust/kona/crates/node/service/src/actors/sequencer/actor.rs
+@@ -1,12 +1,12 @@
+ //! The [`SequencerActor`].
+
+ use crate::{
+-    NodeActor, UnsafePayloadGossipClient,
++    EngineClientResult, NodeActor, UnsafePayloadGossipClient,
+     actors::{
+         Clock, SequencerEngineClient,
+         engine::EngineClientError,
+         sequencer::{
+-            conductor::{Conductor, ConductorError},
++            conductor::{Conductor, ConductorError, EmbeddedConductor},
+             error::SequencerActorError,
+             metrics::{
+                 update_attributes_build_duration_metrics, update_block_build_duration_metrics,
+@@ -18,6 +18,7 @@ use crate::{
+     },
+ };
+ use alloy_primitives::B256;
++use alloy_rpc_client::RpcClient;
+ use alloy_rpc_types_engine::{INVALID_FORK_CHOICE_STATE_ERROR, PayloadId, PayloadStatusEnum};
+ use async_trait::async_trait;
+ use kona_derive::{AttributesBuilder, PipelineErrorKind};
+@@ -58,6 +59,8 @@ struct UnsealedPayloadHandle {
+ struct SealedBlock {
+     /// The sealed payload. Retries must canonicalize this exact envelope.
+     pub envelope: OpExecutionPayloadEnvelope,
++    payload_id: PayloadId,
++    timestamp: u64,
+     /// The unsafe head on which the block was built.
+     pub parent: L2BlockInfo,
+     /// The number of transactions in the block.
+@@ -75,6 +78,8 @@ impl SealedBlock {
+     ) -> Self {
+         Self {
+             envelope,
++            payload_id: handle.payload_id,
++            timestamp: handle.attributes_with_parent.attributes.payload_attributes.timestamp,
+             parent: handle.attributes_with_parent.parent,
+             tx_count: handle.attributes_with_parent.count_transactions(),
+             committed,
+@@ -123,6 +128,9 @@ pub struct SequencerActor<
+     /// The conductor RPC client, cleared by a local leadership override.
+     /// Whether a conductor was configured remains in the published sequencer state.
+     conductor: Option<Conductor_>,
++    embedded: Option<Arc<dyn EmbeddedConductor>>,
++    managed_epoch: Option<u64>,
++    operator_stopped: bool,
+     /// The struct used to interact with the engine.
+     pub engine_client: SequencerEngineClient_,
+     /// The struct used to determine the next L1 origin.
+@@ -139,6 +147,9 @@ pub struct SequencerActor<
+     build_ticker: Interval,
+     /// The block carried over from a previous tick, if any.
+     in_flight: Option<InFlightBlock>,
++    discard_client: Option<RpcClient>,
++    fence_first_slot: bool,
++    batcher_backpressure: Option<watch::Receiver<bool>>,
+     /// Duration of the most recent seal operation, used to back-pressure the build ticker.
+     last_seal_duration: Duration,
+     /// Whether the one-shot startup work (metrics + initial engine reset) has run.
+@@ -192,6 +203,9 @@ where
+             state_tx,
+             attributes_builder,
+             conductor,
++            embedded: None,
++            managed_epoch: None,
++            operator_stopped: false,
+             engine_client,
+             origin_selector,
+             rollup_config,
+@@ -199,11 +213,109 @@ where
+             clock,
+             build_ticker,
+             in_flight: None,
++            discard_client: None,
++            fence_first_slot: false,
++            batcher_backpressure: None,
+             last_seal_duration: Duration::from_secs(0),
+             started: false,
+         }
+     }
+
++    pub(crate) fn with_discard_client(mut self, client: Option<RpcClient>) -> Self {
++        self.fence_first_slot = client.is_some();
++        self.discard_client = client;
++        self
++    }
++
++    pub(crate) fn with_batcher_backpressure(
++        mut self,
++        paused: Option<watch::Receiver<bool>>,
++    ) -> Self {
++        self.batcher_backpressure = paused;
++        self
++    }
++
++    pub(crate) fn with_embedded_conductor(mut self, embedded: Option<Arc<dyn EmbeddedConductor>>) -> Self {
++        self.embedded = embedded;
++        self
++    }
++
++    async fn refresh_managed_epoch(&mut self) -> Result<bool, String> {
++        let Some(controller) = self.embedded.clone() else {
++            return Ok(true);
++        };
++        let epoch = controller.local_epoch().filter(|_| !self.operator_stopped);
++        if self.managed_epoch.is_some() && self.managed_epoch == epoch {
++            return Ok(true);
++        }
++        if self.state().active || self.in_flight.is_some() {
++            self.stop_sequencer().await.map_err(|error| error.to_string())?;
++        }
++        self.managed_epoch = None;
++        let result = self.replay_committed_head(controller.as_ref()).await;
++        controller.report_execution_head(result.as_ref().ok().map(|(head, _)| *head));
++        let (_, tip) = result?;
++        let Some(epoch) = controller.local_epoch().filter(|_| !self.operator_stopped) else {
++            return Ok(false);
++        };
++        self.managed_epoch = Some(epoch);
++        self.fence_first_slot = self.discard_client.is_some();
++        self.update_state(|state| state.active = true);
++        if let Some(tip) = tip {
++            self.unsafe_payload_gossip_client.schedule_execution_payload_gossip(tip).await.map_err(|error| error.to_string())?;
++        }
++        Ok(true)
++    }
++
++    async fn replay_committed_head(
++        &self,
++        controller: &dyn EmbeddedConductor,
++    ) -> Result<(B256, Option<OpExecutionPayloadEnvelope>), String> {
++        // Standbys import the committed chain as it grows so election does not depend on
++        // catching up an entire suffix from gossip after the previous leader is gone.
++        let payloads = controller.recover_unsafe_payloads().await.map_err(|error| error.to_string())?;
++        let mut head = self.engine_client.get_unsafe_head().await.map_err(|error| error.to_string())?;
++        if head.hash().is_zero() {
++            return Err("engine unsafe head has not initialized".to_owned());
++        }
++        let client = self.discard_client.as_ref().ok_or("managed sequencing requires the local Engine client")?;
++        let actual: Option<alloy_rpc_types_eth::Block> = client.request("eth_getBlockByNumber", ("latest", false))
++            .await.map_err(|error| error.to_string())?;
++        if actual.as_ref().map(|block| block.header.hash) != Some(head.hash()) {
++            self.engine_client.reset_engine_forkchoice().await.map_err(|error| error.to_string())?;
++            return Err("local Engine has not reached Kona's unsafe head".to_owned());
++        }
++        let tip = payloads.last().cloned();
++        if let Some(tip) = tip.as_ref() {
++            let from = head.block_info.number;
++            for payload in payloads.into_iter().filter(|payload| payload.block_number() > from) {
++                if payload.parent_hash() != head.hash() {
++                    return Err(format!("committed unsafe suffix has no local parent at height {}", head.block_info.number));
++                }
++                self.engine_client.canonicalize_block(payload, head).await.map_err(|error| error.to_string())?;
++                head = self.engine_client.get_unsafe_head().await.map_err(|error| error.to_string())?;
++            }
++            if head.hash() != tip.block_hash() {
++                return Err("local unsafe head disagrees with the committed fleet head".to_owned());
++            }
++        }
++        Ok((head.hash(), tip))
++    }
++
++    async fn discard_build(&self, id: Option<PayloadId>, timestamp: u64) -> EngineClientResult<()> {
++        if let Some(client) = &self.discard_client {
++            client
++                .request::<_, ()>("worldchain_discardLocalPayload", (id, timestamp))
++                .await
++                .map_err(|error| {
++                    EngineClientError::RequestError(format!(
++                        "discard local slot at {timestamp}: {error}"
++                    ))
++                })?;
++        }
++        Ok(())
++    }
++
+     /// Subscribe to the sequencer's state.
+     pub fn admin_state_receiver(&self) -> watch::Receiver<SequencerState> {
+         self.state_tx.subscribe()
+@@ -230,6 +342,11 @@ where
+
+     /// Starts the sequencer only if leadership and the expected unsafe head agree.
+     async fn start_sequencer(&self, head: B256) -> Result<(), SequencerAdminAPIError> {
++        if self.discard_client.is_some() && !self.state().active && self.in_flight.is_some() {
++            return Err(SequencerAdminAPIError::StartSequencerError(
++                "previous payload was not discarded; retry stopping the sequencer".to_string(),
++            ));
++        }
+         if let Some(conductor) = &self.conductor {
+             let leader = conductor.leader().await.map_err(|error| {
+                 SequencerAdminAPIError::StartSequencerError(format!(
+@@ -276,6 +393,20 @@ where
+         self.update_state(|state| state.active = false);
+         // Never resume work from a previous sequencing session. Conductor reconciles its stored
+         // head before restarting, including any payload it may already have accepted.
++        let discard = self.in_flight.as_ref().and_then(|block| match block {
++            InFlightBlock::Building(handle) => Some((
++                handle.payload_id,
++                handle.attributes_with_parent.attributes.payload_attributes.timestamp,
++            )),
++            InFlightBlock::Committing(block) | InFlightBlock::Committed(block) => {
++                (!block.committed).then_some((block.payload_id, block.timestamp))
++            }
++        });
++        if let Some((id, timestamp)) = discard {
++            self.discard_build(Some(id), timestamp)
++                .await
++                .map_err(|error| SequencerAdminAPIError::RequestError(error.to_string()))?;
++        }
+         self.in_flight = None;
+
+         self.engine_client.get_unsafe_head().await.map(|h| h.hash()).map_err(|e| {
+@@ -292,6 +423,11 @@ where
+
+     /// Bypasses conductor leadership checks and commits locally until node restart.
+     async fn override_leader(&mut self) -> Result<(), SequencerAdminAPIError> {
++        if self.embedded.is_some() {
++            return Err(SequencerAdminAPIError::LeaderOverrideError(
++                "embedded quorum leadership cannot be overridden".to_owned(),
++            ));
++        }
+         if !self.state().conductor_enabled {
+             return Err(SequencerAdminAPIError::LeaderOverrideError(
+                 "No conductor configured".to_string(),
+@@ -435,6 +571,7 @@ where
+                     error!(target: "sequencer", ?err, "Conductor-committed payload no longer extends the unsafe head");
+                     return Err(err.into());
+                 }
++                self.discard_build(Some(block.payload_id), block.timestamp).await?;
+                 self.build_ticker.reset_immediately();
+                 Ok(())
+             }
+@@ -458,6 +595,8 @@ where
+                 self.engine_client.reset_engine_forkchoice().await?;
+                 if block.committed {
+                     self.in_flight = Some(InFlightBlock::Committed(block));
++                } else {
++                    self.discard_build(Some(block.payload_id), block.timestamp).await?;
+                 }
+                 self.build_ticker.reset_after(Duration::from_secs(1));
+                 Ok(())
+@@ -473,6 +612,7 @@ where
+                     error!(target: "sequencer", ?err, "Engine rejected conductor-committed payload");
+                     return Err(err.into());
+                 }
++                self.discard_build(Some(block.payload_id), block.timestamp).await?;
+                 self.build_ticker.reset_immediately();
+                 Ok(())
+             }
+@@ -519,6 +659,16 @@ where
+
+         update_attributes_build_duration_metrics(attributes_build_start.elapsed());
+
++        if self.fence_first_slot {
++            // The previous process may have published the successor of the persisted head.
++            self.discard_build(
++                None,
++                attributes_with_parent.attributes.payload_attributes.timestamp,
++            )
++            .await?;
++            self.fence_first_slot = false;
++        }
++
+         // Send the built attributes to the engine to be built.
+         let build_request_start = Instant::now();
+
+@@ -735,8 +885,10 @@ where
+         if !self.started {
+             // Publish the initial state and metrics before beginning block building.
+             self.update_state(|_| {});
+-            // Reset the engine state prior to beginning block building.
+-            self.schedule_initial_reset().await?;
++            // The managed engine already schedules its reset before accepting work.
++            if self.embedded.is_none() {
++                self.schedule_initial_reset().await?;
++            }
+             self.started = true;
+         }
+
+@@ -748,9 +900,26 @@ where
+                 // A dropped RPC response receiver does not cancel an accepted command.
+                 match command {
+                     SequencerAdminCommand::StartSequencer(head, tx) => {
+-                        let _ = tx.send(self.start_sequencer(head).await);
++                        let result = if self.embedded.is_some() {
++                            if !self.operator_stopped {
++                                Err(SequencerAdminAPIError::StartSequencerError("sequencing is controlled by the embedded quorum".to_owned()))
++                            } else if self.embedded.as_ref().and_then(|controller| controller.local_epoch()).is_none() {
++                                Err(SequencerAdminAPIError::StartSequencerError("embedded sequencing lease unavailable".to_owned()))
++                            } else {
++                                self.operator_stopped = false;
++                                self.managed_epoch = None;
++                                Ok(())
++                            }
++                        } else {
++                            self.start_sequencer(head).await
++                        };
++                        let _ = tx.send(result);
+                     }
+                     SequencerAdminCommand::StopSequencer(tx) => {
++                        if self.embedded.is_some() {
++                            self.operator_stopped = true;
++                            self.managed_epoch = None;
++                        }
+                         let _ = tx.send(self.stop_sequencer().await);
+                     }
+                     SequencerAdminCommand::SetRecoveryMode(mode, tx) => {
+@@ -765,7 +934,15 @@ where
+                 Ok(())
+             }
+             // The sequencer must be active to build new blocks.
+-            _ = self.build_ticker.tick(), if self.state().active => {
++            _ = self.build_ticker.tick(), if self.state().active || self.embedded.is_some() => {
++                match self.refresh_managed_epoch().await {
++                    Ok(true) => {}
++                    Ok(false) => return Ok(()),
++                    Err(error) => {
++                        warn!(target: "sequencer", %error, "Waiting to reconcile fleet sequencing authority");
++                        return Ok(());
++                    }
++                }
+                 if !self.unsafe_payload_gossip_client.has_capacity() {
+                     warn!(target: "sequencer", "Sequencing tick, gossip queue full, not building a block");
+                     return Ok(());
+@@ -782,30 +959,58 @@ where
+                     Some(InFlightBlock::Building(handle)) => {
+                         let envelope = match self.seal(&handle).await {
+                             Ok(envelope) => envelope,
+-                            Err(err) => return self.handle_seal_error(err),
++                            Err(err) => {
++                                self.discard_build(
++                                    Some(handle.payload_id),
++                                    handle.attributes_with_parent.attributes.payload_attributes.timestamp,
++                                ).await?;
++                                return self.handle_seal_error(err);
++                            }
+                         };
+                         (Some(SealedBlock::new(envelope, &handle, self.conductor.is_some())), true)
+                     }
+                 };
+                 if let Some(block) = block {
++                    if self.embedded.as_ref().is_some_and(|controller| controller.local_epoch() != self.managed_epoch) {
++                        self.in_flight = Some(InFlightBlock::Committing(block));
++                        return Ok(());
++                    }
+                     if needs_commit
+                         && let Err(err) = self.commit_to_conductor(&block.envelope).await
+                     {
+                         self.handle_conductor_error(err, block);
+                         return Ok(());
+                     }
++                    if self.embedded.as_ref().is_some_and(|controller| controller.local_epoch() != self.managed_epoch) {
++                        self.in_flight = Some(InFlightBlock::Committed(block));
++                        return Ok(());
++                    }
+                     if let Err(err) = self.engine_client.canonicalize_block(block.envelope.clone(), block.parent).await {
+                         return self.handle_canonicalize_error(err, block).await;
+                     }
+                     update_total_transactions_sequenced(block.tx_count);
+
++                    if self.embedded.as_ref().is_some_and(|controller| controller.local_epoch() != self.managed_epoch) {
++                        return Ok(());
++                    }
++                    if let Some(controller) = &self.embedded {
++                        controller.work_boundary();
++                    }
+                     if let Err(err) = self.unsafe_payload_gossip_client.schedule_execution_payload_gossip(block.envelope).await {
+                         error!(target: "sequencer", ?err, "Unexpected error scheduling payload gossip");
+                         return Err(err.into());
+                     }
++                } else if let Some(controller) = &self.embedded {
++                    controller.work_boundary();
+                 }
+                 self.last_seal_duration = publish_start.map_or(Duration::ZERO, |start| start.elapsed());
+
++                // Seal existing work before pausing construction of the next block.
++                if self.batcher_backpressure.as_ref().is_some_and(|paused| *paused.borrow()) {
++                    self.build_ticker.reset_after(Duration::from_secs(self.rollup_config.block_time));
++                    return Ok(());
++                }
++
+                 // Start the build job for the next L2 block on top of the current unsafe head.
+                 match self.build_unsealed_payload().await {
+                     Ok(handle) => self.in_flight = handle.map(InFlightBlock::Building),
+@@ -857,10 +1062,13 @@ const fn is_insert_task_err_fatal(err: &InsertTaskError) -> bool {
+             SynchronizeTaskError::FinalizedAheadOfSafe { .. } |
+             SynchronizeTaskError::ForkchoiceUpdateFailed(_) |
+             SynchronizeTaskError::InvalidForkchoiceState |
++            SynchronizeTaskError::UnappliedForkchoice |
+             SynchronizeTaskError::UnexpectedPayloadStatus(_) => false,
+         },
+         InsertTaskError::FromBlockError(_) | InsertTaskError::L2BlockInfoConstruction(_) => true,
+-        InsertTaskError::InsertFailed(_) | InsertTaskError::UnexpectedPayloadStatus(_) => false,
++        InsertTaskError::InsertFailed(_) |
++        InsertTaskError::UnexpectedPayloadStatus(_) |
++        InsertTaskError::UnvalidatedGossip(_) => false,
+     }
+ }
+
+diff --git a/rust/kona/crates/node/service/src/actors/sequencer/actor/tests/conductor_commit_test.rs b/rust/kona/crates/node/service/src/actors/sequencer/actor/tests/conductor_commit_test.rs
+index 27d322ae383f72bed2d7f0a3ccf4e2f5d014ece7..9ffc2ff7cfa48f55d62e8e9511fe610bec664490 100644
+--- a/rust/kona/crates/node/service/src/actors/sequencer/actor/tests/conductor_commit_test.rs
++++ b/rust/kona/crates/node/service/src/actors/sequencer/actor/tests/conductor_commit_test.rs
+@@ -397,9 +397,8 @@ async fn stale_or_invalid_payload_fails_if_conductor_committed(
+     actor.started = true;
+     actor.in_flight = Some(InFlightBlock::Committed(SealedBlock {
+         envelope: sealed_payload(2),
+-        parent: L2BlockInfo::default(),
+-        tx_count: 0,
+         committed,
++        ..pending_sealed_block()
+     }));
+     actor.engine_client.expect_seal_block().times(0);
+     actor.engine_client.expect_canonicalize_block().times(1).return_once(move |_, _| {
+@@ -487,9 +486,8 @@ async fn invalid_forkchoice_resets_before_retrying_committed_payload(#[case] res
+     let payload = sealed_payload(2);
+     actor.in_flight = Some(InFlightBlock::Committed(SealedBlock {
+         envelope: payload.clone(),
+-        parent: L2BlockInfo::default(),
+-        tx_count: 0,
+         committed: true,
++        ..pending_sealed_block()
+     }));
+     actor.engine_client.expect_seal_block().times(0);
+     let mut sequence = Sequence::new();
+@@ -569,9 +567,8 @@ async fn changed_parent_after_reset_cannot_replace_a_conductor_committed_payload
+     actor.started = true;
+     actor.in_flight = Some(InFlightBlock::Committed(SealedBlock {
+         envelope: sealed_payload(2),
+-        parent: L2BlockInfo::default(),
+-        tx_count: 0,
+         committed: true,
++        ..pending_sealed_block()
+     }));
+     actor.unsafe_payload_gossip_client.expect_has_capacity().return_const(true);
+     actor.unsafe_payload_gossip_client.expect_schedule_execution_payload_gossip().times(0);
+diff --git a/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs b/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs
+index 96b23e257bc998406b886fc21e9d098c1a56adc2..53ccd532f218eeb8e1fd01c72c2dd7109ede538a 100644
+--- a/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs
++++ b/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs
+@@ -1,3 +1,4 @@
++use alloy_primitives::B256;
+ use alloy_rpc_client::ReqwestClient;
+ use alloy_transport::{RpcError, TransportErrorKind};
+ use alloy_transport_http::reqwest;
+@@ -25,6 +26,45 @@ pub trait Conductor: Debug + Send + Sync {
+     ) -> Result<(), ConductorError>;
+ }
+
++/// An embedded conductor supplies a fresh epoch and its committed unsafe payload suffix.
++#[async_trait]
++pub trait EmbeddedConductor: Conductor {
++    /// Returns the admitted lease epoch or `None` if publication authority has expired.
++    fn local_epoch(&self) -> Option<u64>;
++
++    /// Reports the local execution head after reconciling with the committed unsafe history.
++    fn report_execution_head(&self, head: Option<B256>);
++
++    /// Signals that the previous sealed payload is durable and canonical.
++    fn work_boundary(&self);
++
++    /// Marks an unsafe block signing call in progress, if live admission is enabled.
++    async fn signing_work(&self) -> Option<tokio::sync::OwnedRwLockReadGuard<()>>;
++
++    /// Returns exact sealed payloads committed by the fleet, oldest first.
++    async fn recover_unsafe_payloads(&self) -> Result<Vec<OpExecutionPayloadEnvelope>, ConductorError>;
++
++    /// Returns live quorum status for the private rollup admin listener.
++    fn local_status(&self) -> serde_json::Value;
++
++    /// Replaces a voter with a distinct configured identity after learner catch-up.
++    async fn replace_member(&self, old: u64, new: u64) -> Result<Vec<u64>, ConductorError>;
++}
++
++#[async_trait]
++impl Conductor for std::sync::Arc<dyn Conductor> {
++    async fn leader(&self) -> Result<bool, ConductorError> {
++        self.as_ref().leader().await
++    }
++
++    async fn commit_unsafe_payload(
++        &self,
++        payload: &OpExecutionPayloadEnvelope,
++    ) -> Result<(), ConductorError> {
++        self.as_ref().commit_unsafe_payload(payload).await
++    }
++}
++
+ /// A client for communicating with the conductor service via RPC
+ #[derive(Debug, Clone)]
+ pub struct ConductorClient {
+@@ -72,6 +112,9 @@ pub enum ConductorError {
+     /// An error occurred while making an RPC call to the conductor.
+     #[error("RPC error: {0}")]
+     Rpc(#[from] RpcError<TransportErrorKind>),
++    /// The embedded controller rejected or could not commit the operation.
++    #[error("Embedded conductor: {0}")]
++    Embedded(String),
+ }
+
+ #[cfg(test)]
+diff --git a/rust/kona/crates/node/service/src/actors/sequencer/mod.rs b/rust/kona/crates/node/service/src/actors/sequencer/mod.rs
+index ac7c155da6727615717c236855b98eeadf58ff4c..0946032f2df271663a4b491f7de1dab29d01a494 100644
+--- a/rust/kona/crates/node/service/src/actors/sequencer/mod.rs
++++ b/rust/kona/crates/node/service/src/actors/sequencer/mod.rs
+@@ -24,7 +24,7 @@ pub use error::SequencerActorError;
+
+ mod conductor;
+
+-pub use conductor::{Conductor, ConductorClient, ConductorError};
++pub use conductor::{Conductor, ConductorClient, ConductorError, EmbeddedConductor};
+
+ mod engine_client;
+ pub use engine_client::{QueuedSequencerEngineClient, SequencerEngineClient};
+diff --git a/rust/kona/crates/node/service/src/actors/signer/actor.rs b/rust/kona/crates/node/service/src/actors/signer/actor.rs
+index 635853ceb5db92e359569155d76254365a8f547a..f953d855013ce60ba0c498760d6119335225602d 100644
+--- a/rust/kona/crates/node/service/src/actors/signer/actor.rs
++++ b/rust/kona/crates/node/service/src/actors/signer/actor.rs
+@@ -1,9 +1,11 @@
+-use crate::NodeActor;
++use crate::{EmbeddedConductor, NodeActor};
++use std::sync::Arc;
+ use alloy_primitives::Address;
+ use alloy_signer::Signature;
+ use async_trait::async_trait;
+ use kona_sources::{BlockSignerError, BlockSignerHandler};
+ use op_alloy_rpc_types_engine::OpExecutionPayloadEnvelope;
++use std::time::Duration;
+ use thiserror::Error;
+ use tokio::sync::{mpsc, watch};
+
+@@ -14,6 +16,7 @@ pub struct SignedPayload {
+     pub payload: OpExecutionPayloadEnvelope,
+     /// The signature over the payload hash.
+     pub signature: Signature,
++    pub(crate) epoch: Option<u64>,
+ }
+
+ /// Signs each payload the sequencer produces, in order, and passes it to the
+@@ -35,6 +38,8 @@ pub struct SignerActor {
+     payloads: mpsc::Receiver<OpExecutionPayloadEnvelope>,
+     /// Signed payloads for the network actor, in the same order.
+     signed: mpsc::Sender<SignedPayload>,
++    deadline: Option<Duration>,
++    embedded_conductor: Option<Arc<dyn EmbeddedConductor>>,
+ }
+
+ /// An error from the [`SignerActor`].
+@@ -46,6 +51,12 @@ pub enum SignerActorError {
+     /// The signer failed for a reason that retrying cannot fix.
+     #[error("Failed to sign the payload: {0}")]
+     Signing(#[from] BlockSignerError),
++    /// The caller's budget elapsed before the signer completed.
++    #[error("Unsafe block signing deadline elapsed")]
++    Deadline,
++    /// The signature does not match the currently authorized L1 address.
++    #[error("Unsafe block signature does not match the current signer")]
++    UnexpectedSigner,
+ }
+
+ impl SignerActor {
+@@ -57,7 +68,17 @@ impl SignerActor {
+         payloads: mpsc::Receiver<OpExecutionPayloadEnvelope>,
+         signed: mpsc::Sender<SignedPayload>,
+     ) -> Self {
+-        Self { signer, chain_id, unsafe_block_signer, payloads, signed }
++        Self { signer, chain_id, unsafe_block_signer, payloads, signed, deadline: None, embedded_conductor: None }
++    }
++
++    pub(crate) const fn with_deadline(mut self, deadline: Option<Duration>) -> Self {
++        self.deadline = deadline;
++        self
++    }
++
++    pub(crate) fn with_embedded_conductor(mut self, conductor: Option<Arc<dyn EmbeddedConductor>>) -> Self {
++        self.embedded_conductor = conductor;
++        self
+     }
+ }
+
+@@ -67,13 +88,39 @@ impl NodeActor for SignerActor {
+
+     async fn step(&mut self) -> Result<(), Self::Error> {
+         let payload = self.payloads.recv().await.ok_or(SignerActorError::ChannelClosed)?;
++        let _work = match &self.embedded_conductor {
++            Some(conductor) => conductor.signing_work().await,
++            None => None,
++        };
++        let epoch = self.embedded_conductor.as_ref().and_then(|conductor| conductor.local_epoch());
++        if self.embedded_conductor.is_some() && epoch.is_none() {
++            return Ok(());
++        }
+         // A remote signer rejects an address that is not its own, so a rotation seen before this
+         // call fails with `InvalidAddress`. A local signer ignores the address.
+         let sender = *self.unsafe_block_signer.borrow();
+-        let signature =
+-            self.signer.sign_block(payload.payload_hash(), self.chain_id, sender).await?;
++        let payload_hash = payload.payload_hash();
++        let signing = self.signer.sign_block(payload_hash, self.chain_id, sender);
++        let signature = if let Some(deadline) = self.deadline {
++            let result = tokio::time::timeout(deadline, signing).await;
++            if self.embedded_conductor.as_ref().is_some_and(|conductor| conductor.local_epoch() != epoch) {
++                return Ok(());
++            }
++            let signature = result.map_err(|_| SignerActorError::Deadline)??;
++            if sender != *self.unsafe_block_signer.borrow() ||
++                signature
++                    .recover_address_from_prehash(&payload_hash.signature_message(self.chain_id))
++                    .ok() !=
++                    Some(sender)
++            {
++                return Err(SignerActorError::UnexpectedSigner);
++            }
++            signature
++        } else {
++            signing.await?
++        };
+         self.signed
+-            .send(SignedPayload { payload, signature })
++            .send(SignedPayload { payload, signature, epoch })
+             .await
+             .map_err(|_| SignerActorError::ChannelClosed)
+     }
+@@ -246,4 +293,28 @@ mod tests {
+         assert_eq!(calls.load(Ordering::SeqCst), 0);
+         assert!(h.signed.try_recv().is_err());
+     }
++
++    #[tokio::test]
++    async fn bounded_signer_rejects_an_unauthorized_signature() {
++        let signer = BlockSignerHandler::Local(PrivateKeySigner::random());
++        let mut h = harness(signer, Address::repeat_byte(1));
++        h.actor = h.actor.with_deadline(Some(Duration::from_secs(1)));
++        h.payloads.send(payload(1)).await.unwrap();
++        assert!(matches!(h.actor.step().await, Err(SignerActorError::UnexpectedSigner)));
++        assert!(h.signed.try_recv().is_err());
++    }
++
++    #[tokio::test]
++    async fn bounded_signer_stops_retrying_when_the_remote_server_is_down() {
++        let key = PrivateKeySigner::random();
++        let (signer, _, server) = remote_signer(&key).await;
++        server.stop().unwrap();
++        server.stopped().await;
++        let mut h = harness(signer, key.address());
++        h.actor = h.actor.with_deadline(Some(Duration::from_millis(100)));
++        h.payloads.send(payload(1)).await.unwrap();
++        let result = tokio::time::timeout(Duration::from_secs(2), h.actor.step()).await.unwrap();
++        assert!(matches!(result, Err(SignerActorError::Deadline)));
++        assert!(h.signed.try_recv().is_err());
++    }
+ }
+diff --git a/rust/kona/crates/node/service/src/lib.rs b/rust/kona/crates/node/service/src/lib.rs
+index 86630b46d3f70564df3946a320a060b11ac98cdc..64d141c0d2d68b736b72000d295cf5ce5a79580a 100644
+--- a/rust/kona/crates/node/service/src/lib.rs
++++ b/rust/kona/crates/node/service/src/lib.rs
+@@ -15,7 +15,7 @@ pub use service::{L1Config, L1ConfigBuilder, NodeMode, RollupNode, RollupNodeBui
+ mod actors;
+ pub use actors::{
+     BlockStream, BuildRequest, CanonicalizeRequest, Clock, Conductor, ConductorClient,
+-    ConductorError, DelayedL1OriginSelectorProvider, DelegateDerivationActor, DerivationActor,
++    ConductorError, EmbeddedConductor, DelayedL1OriginSelectorProvider, DelegateDerivationActor, DerivationActor,
+     DerivationActorRequest, DerivationClientError, DerivationClientResult, DerivationEngineClient,
+     DerivationError, DerivationState, DerivationStateMachine, DerivationStateTransitionError,
+     DerivationStateUpdate, EngineActor, EngineActorRequest, EngineClientError, EngineClientResult,
+diff --git a/rust/kona/crates/node/service/src/service/builder.rs b/rust/kona/crates/node/service/src/service/builder.rs
+index e9f173f06be772ebdf299db1c1fbc1cbcf303018..2d93103cebbd19054308c6c25b3cda15f5067ed4 100644
+--- a/rust/kona/crates/node/service/src/service/builder.rs
++++ b/rust/kona/crates/node/service/src/service/builder.rs
+@@ -58,6 +58,8 @@ pub struct RollupNodeBuilder {
+     pub safe_db: Option<Arc<dyn SafeDb>>,
+     /// Number of L1 confirmations required before deriving L2 blocks.
+     pub verifier_l1_confs: u64,
++    /// Whether this node catches up through L1 derivation before accepting gossiped heads.
++    pub derive_from_l1: bool,
+ }
+
+ impl RollupNodeBuilder {
+@@ -82,6 +84,7 @@ impl RollupNodeBuilder {
+             dependency_set: None,
+             safe_db: None,
+             verifier_l1_confs: 0,
++            derive_from_l1: false,
+         }
+     }
+
+@@ -104,6 +107,11 @@ impl RollupNodeBuilder {
+         Self { verifier_l1_confs, ..self }
+     }
+
++    /// Enables L1 catch-up for a validator with local derivation.
++    pub fn with_l1_sync(self, derive_from_l1: bool) -> Self {
++        Self { derive_from_l1, ..self }
++    }
++
+     /// Sets the [`EngineConfig`] on the [`RollupNodeBuilder`].
+     pub fn with_engine_config(self, engine_config: EngineConfig) -> Self {
+         Self { engine_config, ..self }
+@@ -163,6 +171,11 @@ impl RollupNodeBuilder {
+             dependency_set: self.dependency_set,
+             safe_db: self.safe_db,
+             verifier_l1_confs: self.verifier_l1_confs,
++            derive_from_l1: self.derive_from_l1,
++            signing_deadline: None,
++            discard_client: None,
++            batcher_backpressure: None,
++            embedded_conductor: None,
+         }
+     }
+ }
+diff --git a/rust/kona/crates/node/service/src/service/node/rollup.rs b/rust/kona/crates/node/service/src/service/node/rollup.rs
+index bc575cb4ab0bd5ebf5d49f85c702942ea29ababc..26b16eaa4d02051fee35110c4937633bc3a28fb5 100644
+--- a/rust/kona/crates/node/service/src/service/node/rollup.rs
++++ b/rust/kona/crates/node/service/src/service/node/rollup.rs
+@@ -1,6 +1,6 @@
+ //! Contains the [`RollupNode`] implementation.
+ use crate::{
+-    ConductorClient, DelegateDerivationActor, DerivationActor, DerivationActorRequest,
++    Conductor, ConductorClient, EmbeddedConductor, DelegateDerivationActor, DerivationActor, DerivationActorRequest,
+     DerivationError, EngineActor, EngineActorRequest, EngineConfig, L1Feed, L1Feeds,
+     L1OriginSelector, L1WatcherActor, L1WatcherChain, NetworkActor, NetworkBuilder, NetworkConfig,
+     NetworkHandler, NodeActor, NodeMode, QueuedDerivationEngineClient,
+@@ -15,6 +15,7 @@ use crate::{
+ };
+ use alloy_eips::BlockNumHash;
+ use alloy_primitives::Address;
++use alloy_rpc_client::RpcClient;
+ use backon::{ExponentialBuilder, Retryable};
+ use futures::Stream;
+ use jsonrpsee::{
+@@ -106,6 +107,11 @@ pub struct RollupNode {
+     pub(crate) safe_db: Option<Arc<dyn SafeDb>>,
+     /// L1 confirmation depth for online derivation, independent of sequencing.
+     pub(crate) verifier_l1_confs: u64,
++    pub(crate) derive_from_l1: bool,
++    pub(crate) signing_deadline: Option<Duration>,
++    pub(crate) discard_client: Option<RpcClient>,
++    pub(crate) batcher_backpressure: Option<watch::Receiver<bool>>,
++    pub(crate) embedded_conductor: Option<Arc<dyn EmbeddedConductor>>,
+ }
+
+ /// A RollupNode-level derivation actor wrapper.
+@@ -146,7 +152,7 @@ type ConfiguredEngineActor = EngineActor<QueuedEngineDerivationClient>;
+ /// Concrete type of the sequencer actor used by `RollupNode`.
+ type ConfiguredSequencerActor = SequencerActor<
+     StatefulAttributesBuilder<PreparedAttributesProvider, BufferedAlloyL2ChainProvider>,
+-    ConductorClient,
++    Arc<dyn Conductor>,
+     L1OriginSelector<PreparedOriginProvider>,
+     QueuedSequencerEngineClient,
+     QueuedUnsafePayloadGossipClient,
+@@ -252,6 +258,9 @@ impl RollupNode {
+             Arc::new(BufferImportedBlocks::new(self.l2_block_buffer.clone())),
+         );
+
++        // A fresh validator can derive from L1 before execution has any peers. Otherwise
++        // incoming gossip above its execution head leaves it waiting for EL sync indefinitely.
++        let actor = if self.derive_from_l1 { actor.with_l1_sync() } else { actor };
+         (actor, engine_client.query_client(), engine_state_rx)
+     }
+
+@@ -362,13 +371,17 @@ impl RollupNode {
+         };
+         let signer =
+             signer.start().await.map_err(|e| format!("Failed to start block signer: {e}"))?;
+-        Ok(Some(SignerActor::new(
+-            signer,
+-            self.config.l2_chain_id.id(),
+-            unsafe_block_signer,
+-            payloads_rx,
+-            signed_payload_tx,
+-        )))
++        Ok(Some(
++            SignerActor::new(
++                signer,
++                self.config.l2_chain_id.id(),
++                unsafe_block_signer,
++                payloads_rx,
++                signed_payload_tx,
++            )
++            .with_deadline(self.signing_deadline)
++            .with_embedded_conductor(self.embedded_conductor.clone()),
++        ))
+     }
+
+     /// Builds the sequencer actor when the node is in sequencer mode; otherwise returns `None`.
+@@ -396,13 +409,15 @@ impl RollupNode {
+         let delayed_origin_selector =
+             L1OriginSelector::new(self.config.clone(), delayed_l1_provider);
+
+-        let conductor = self
+-            .sequencer_config
+-            .conductor_rpc_url
+-            .clone()
+-            .map(|url| ConductorClient::new_http(url, self.sequencer_config.conductor_rpc_timeout))
+-            .transpose()
+-            .map_err(|error| format!("Failed to build conductor HTTP client: {error}"))?;
++        let conductor: Option<Arc<dyn Conductor>> = if let Some(embedded) = &self.embedded_conductor {
++            Some(embedded.clone())
++        } else {
++            self.sequencer_config.conductor_rpc_url.clone()
++                .map(|url| ConductorClient::new_http(url, self.sequencer_config.conductor_rpc_timeout))
++                .transpose()
++                .map_err(|error| format!("Failed to build conductor HTTP client: {error}"))?
++                .map(|conductor| Arc::new(conductor) as Arc<dyn Conductor>)
++        };
+
+         let sequencer_engine_client =
+             QueuedSequencerEngineClient { engine_actor_request_tx, unsafe_head_rx };
+@@ -414,13 +429,16 @@ impl RollupNode {
+             self.create_attributes_builder(attributes_provider),
+             conductor,
+             sequencer_engine_client,
+-            self.sequencer_config.initially_active(),
++            self.embedded_conductor.is_none() && self.sequencer_config.initially_active(),
+             self.sequencer_config.sequencer_recovery_mode,
+             delayed_origin_selector,
+             self.config.clone(),
+             queued_gossip_client,
+             Arc::new(SystemClock),
+-        );
++        )
++        .with_discard_client(self.discard_client.clone())
++        .with_batcher_backpressure(self.batcher_backpressure.clone())
++        .with_embedded_conductor(self.embedded_conductor.clone());
+         Ok(Some(ConfiguredSequencer { actor, prefetcher }))
+     }
+
+@@ -439,6 +457,20 @@ impl RollupNode {
+         };
+
+         let mut modules = RpcModule::new(());
++        if let Some(conductor) = &self.embedded_conductor {
++            let mut ha = RpcModule::new(conductor.clone());
++            ha.register_method("admin_haStatus", |_, controller, _| controller.local_status())
++                .map_err(|error| format!("Failed to register quorum status: {error}"))?;
++            ha.register_async_method("admin_haReplaceMember", |params, controller, _| async move {
++                let (old, new): (u64, u64) = params.parse()?;
++                controller.replace_member(old, new).await.map_err(|error| {
++                    jsonrpsee::types::ErrorObjectOwned::owned(-32603, error.to_string(), None::<()>)
++                })
++            }).map_err(|error| format!("Failed to register membership operation: {error}"))?;
++            modules.merge(ha)
++                .map_err(|error| format!("Failed to merge quorum admin methods: {error}"))?;
++        }
++
+         modules
+             .merge(HealthzApiServer::into_rpc(HealthzRpc::new(self.version.clone())))
+             .map_err(|e| format!("Failed to register healthz module: {e:?}"))?;
+@@ -532,8 +564,58 @@ impl RollupNode {
+     /// next `select!`. Actors may log channel-closed errors while peers are torn down
+     /// concurrently; this is expected and not a sign of an unclean exit.
+     pub async fn start(&self) -> Result<(), String> {
+-        // Single umbrella cancellation token owned by the spawn_and_wait! macro.
+         let cancellation = CancellationToken::new();
++        let running = self.run(cancellation.clone());
++        tokio::pin!(running);
++        tokio::select! {
++            result = &mut running => result,
++            () = crate::service::shutdown_signal() => {
++                cancellation.cancel();
++                running.await
++            }
++        }
++    }
++
++    /// Replaces the default beacon client, for example to apply request deadlines.
++    pub fn with_beacon_client(mut self, client: OnlineBeaconClient) -> Self {
++        self.l1_config.beacon_client = client;
++        self
++    }
++
++    /// Bounds unsafe-block signing and verifies the returned signature before gossip.
++    pub fn with_signing_deadline(mut self, deadline: Option<Duration>) -> Self {
++        self.signing_deadline = deadline;
++        self
++    }
++
++    /// Wires the internal payload discard operation for an embedded execution client.
++    pub fn with_discard_client(mut self, client: Option<RpcClient>) -> Self {
++        self.discard_client = client;
++        self
++    }
++
++    /// Defers new sequencer jobs while the embedded batcher's backlog is above its limit.
++    pub fn with_batcher_backpressure(mut self, paused: Option<watch::Receiver<bool>>) -> Self {
++        self.batcher_backpressure = paused;
++        self
++    }
++
++    /// Installs the in-process HA controller for sequencing and outbound unsafe publication.
++    pub fn with_embedded_conductor(mut self, conductor: Option<Arc<dyn EmbeddedConductor>>) -> Self {
++        self.embedded_conductor = conductor;
++        self
++    }
++
++    /// Runs under the caller's shutdown token and joins actors on shutdown.
++    pub async fn run(&self, cancellation: CancellationToken) -> Result<(), String> {
++        if self.derive_from_l1 &&
++            ((!self.mode().is_validator() && self.embedded_conductor.is_none()) || self.derivation_delegate_url.is_some())
++        {
++            return Err("L1 catch-up requires validator mode and local derivation".to_owned());
++        }
++        if cancellation.is_cancelled() {
++            return Ok(());
++        }
+
+         // ─── cross-actor channels ───────────────────────────────────────────────────────────
+         // actor request channels
+@@ -576,31 +658,34 @@ impl RollupNode {
+             unsafe_head_tx,
+         );
+
+-        let derivation = self
+-            .build_derivation_actor(
++        let derivation = tokio::select! {
++            () = cancellation.cancelled() => return Ok(()),
++            result = self.build_derivation_actor(
+                 engine_actor_request_tx.clone(),
+                 derivation_actor_request_rx,
+                 derivation_origin_tx,
+                 engine_state_rx.clone(),
+                 l1_head_updates_rx.clone(),
+-            )
+-            .await?;
++            ) => result?,
++        };
+
+         // Start the block signer before the network, so a misconfigured or unreachable remote
+         // signer fails before the node binds its p2p ports.
+-        let signer_actor = self
+-            .build_signer_actor(gossip_payload_rx, signed_payload_tx, signer_rx.clone())
+-            .await?;
++        let signer_actor = tokio::select! {
++            () = cancellation.cancelled() => return Ok(()),
++            result = self.build_signer_actor(gossip_payload_rx, signed_payload_tx, signer_rx.clone()) => result?,
++        };
+
+         // Build and start the libp2p swarm upstream of `NetworkActor::new` so the constructor
+         // stays sync.
+-        let handler: NetworkHandler = self
++        let driver = self
+             .network_builder(signer_rx)
+             .build()
+-            .map_err(|e| format!("Failed to build network: {e:?}"))?
+-            .start()
+-            .await
+-            .map_err(|e| format!("Failed to start network: {e:?}"))?;
++            .map_err(|e| format!("Failed to build network: {e:?}"))?;
++        let handler: NetworkHandler = tokio::select! {
++            () = cancellation.cancelled() => return Ok(()),
++            result = driver.start() => result.map_err(|e| format!("Failed to start network: {e:?}"))?,
++        };
+
+         let discovery = handler.discovery.as_ref().map(|discovery| discovery.handler.clone());
+         let network = NetworkActor::new(
+@@ -609,7 +694,7 @@ impl RollupNode {
+             gossip_command_rx,
+             admin_payload_rx,
+             signed_payload_rx,
+-        );
++        ).with_embedded_conductor(self.embedded_conductor.clone());
+
+         let p2p_rpc = P2pRpc::new(
+             network.gossip_query_handle(),
+@@ -638,9 +723,10 @@ impl RollupNode {
+             .unwrap_or((None, None));
+
+         let admin_rpc = AdminRpc::new(sequencer_admin, engine_actor_request_tx, admin_payload_tx);
+-        let rpc = self
+-            .build_rpc_actor(l2_query_client, engine_state_rx, admin_rpc, p2p_rpc, l1_state)
+-            .await?;
++        let rpc = tokio::select! {
++            () = cancellation.cancelled() => return Ok(()),
++            result = self.build_rpc_actor(l2_query_client, engine_state_rx, admin_rpc, p2p_rpc, l1_state) => result?,
++        };
+
+         crate::service::spawn_and_wait!(
+             cancellation,
+@@ -654,8 +740,7 @@ impl RollupNode {
+                 Some(derivation),
+                 Some(engine_actor),
+             ]
+-        );
+-        Ok(())
++        )
+     }
+ }
+
+diff --git a/rust/kona/crates/node/service/src/service/util.rs b/rust/kona/crates/node/service/src/service/util.rs
+index ec33967ee47611fb14a52c800b7b1e05c2188010..63406bf0e5a4cfbce728cca5b51dc8d5007abe82 100644
+--- a/rust/kona/crates/node/service/src/service/util.rs
++++ b/rust/kona/crates/node/service/src/service/util.rs
+@@ -8,10 +8,9 @@
+ /// called in a loop, with external cancellation via the provided
+ /// [`CancellationToken`](tokio_util::sync::CancellationToken).
+ ///
+-/// This macro also handles OS shutdown signals (SIGTERM, SIGINT) and triggers graceful shutdown
+-/// when received.
++/// The caller controls shutdown through the provided token.
+ macro_rules! spawn_and_wait {
+-    ($cancellation:expr, actors = [$($actor:expr),* $(,)?]) => {
++    ($cancellation:expr, actors = [$($actor:expr),* $(,)?]) => {{
+         let mut task_handles = tokio::task::JoinSet::new();
+
+         $(
+@@ -39,40 +38,19 @@ macro_rules! spawn_and_wait {
+             }
+         )*
+
+-        // Create the shutdown signal future
+-        let shutdown = $crate::service::shutdown_signal();
+-        tokio::pin!(shutdown);
+-
+-        loop {
+-            tokio::select! {
+-                _ = &mut shutdown => {
+-                    tracing::info!(target: "rollup_node", "Received shutdown signal, initiating graceful shutdown...");
+-                    $cancellation.cancel();
+-                    break;
+-                }
+-                result = task_handles.join_next() => {
+-                    match result {
+-                        Some(Ok(Ok(()))) => { /* Actor completed successfully */ }
+-                        Some(Ok(Err(e))) => {
+-                            tracing::error!(target: "rollup_node", "Critical error in sub-routine: {e}");
+-                            // Cancel all tasks and gracefully shutdown.
+-                            $cancellation.cancel();
+-                            return Err(e);
+-                        }
+-                        Some(Err(e)) => {
+-                            let error_msg = format!("Task join error: {e}");
+-                            // Log the error and cancel all tasks.
+-                            tracing::error!(target: "rollup_node", "Task join error: {e}");
+-                            // Cancel all tasks and gracefully shutdown.
+-                            $cancellation.cancel();
+-                            return Err(error_msg);
+-                        }
+-                        None => break, // All tasks completed
+-                    }
+-                }
+-            }
++        let mut failure = None;
++        while let Some(result) = task_handles.join_next().await {
++            let error = match result {
++                Ok(Ok(())) => continue,
++                Ok(Err(error)) => error,
++                Err(error) => format!("Task join error: {error}"),
++            };
++            tracing::error!(target: "rollup_node", "Critical error in sub-routine: {error}");
++            $cancellation.cancel();
++            failure.get_or_insert(error);
+         }
+-    };
++        failure.map_or(Ok(()), Err)
++    }};
+ }
+
+ // Export the `spawn_and_wait` macro for use in other modules.

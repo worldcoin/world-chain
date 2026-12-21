@@ -8,6 +8,7 @@ repository = "https://github.com/worldcoin/world-chain/"
 
 [workspace]
 resolver = "3"
+exclude = [".embedded-kona"]
 members = [
     "bin/world-chain",
     "crates/chainspec",

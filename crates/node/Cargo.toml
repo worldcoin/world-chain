@@ -11,6 +11,12 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+jsonrpsee.workspace = true
+alloy-json-rpc.workspace = true
+alloy-rpc-client.workspace = true
+alloy-transport.workspace = true
+tower.workspace = true
+serde_json.workspace = true
 world-chain-signer.workspace = true
 world-chain-pool.workspace = true
 world-chain-p2p.workspace = true
@@ -31,6 +37,7 @@ reth-evm.workspace = true
 reth-optimism-chainspec.workspace = true
 reth-optimism-exex = { workspace = true, features = ["metrics"] }
 reth-optimism-payload-builder.workspace = true
+reth-payload-primitives.workspace = true
 reth-optimism-primitives.workspace = true
 reth-optimism-rpc.workspace = true
 reth-optimism-trie = { workspace = true, features = ["metrics"] }
@@ -78,8 +85,6 @@ vergen-git2.workspace = true
 
 [dev-dependencies]
 world-chain-test-utils.workspace = true
-jsonrpsee.workspace = true
-serde_json.workspace = true
 reth-eth-wire.workspace = true
 reth-provider.workspace = true
 reth-node-api.workspace = true

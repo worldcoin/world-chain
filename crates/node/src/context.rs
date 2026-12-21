@@ -350,6 +350,14 @@ pub struct WorldChainDefaultContext {
     witness: Option<WitnessChannels>,
 }
 
+impl WorldChainDefaultContext {
+    pub(crate) fn flashblocks_handle(&self) -> Option<FlashblocksHandle> {
+        self.components_context
+            .as_ref()
+            .map(|ctx| ctx.flashblocks_handle.clone())
+    }
+}
+
 impl WorldChainNodePrimitiveTypes for WorldChainDefaultContext {
     type Primitives = OpPrimitives;
     type Payload = OpEngineTypes;
@@ -598,11 +606,18 @@ pub struct FlashblocksComponentsContext {
 
 impl From<WorldChainNodeConfig> for WorldChainDefaultContext {
     fn from(value: WorldChainNodeConfig) -> Self {
-        let components_context = value
-            .args
-            .flashblocks
-            .as_ref()
-            .map(|_flashblocks_args| value.clone().into());
+        Self::with_local_publication_fence(value, None)
+    }
+}
+
+impl WorldChainDefaultContext {
+    pub(crate) fn with_local_publication_fence(
+        value: WorldChainNodeConfig,
+        fence: Option<world_chain_p2p::protocol::handler::LocalPublicationFence>,
+    ) -> Self {
+        let components_context = value.args.flashblocks.as_ref().map(|_| {
+            FlashblocksComponentsContext::with_local_publication_fence(value.clone(), fence)
+        });
 
         let witness = value.args.witness.collect.then(|| {
             let cache = Arc::new(WitnessCache::with_depth(value.args.witness.depth));
@@ -626,6 +641,15 @@ impl From<WorldChainNodeConfig> for WorldChainDefaultContext {
 
 impl From<WorldChainNodeConfig> for FlashblocksComponentsContext {
     fn from(value: WorldChainNodeConfig) -> Self {
+        Self::with_local_publication_fence(value, None)
+    }
+}
+
+impl FlashblocksComponentsContext {
+    fn with_local_publication_fence(
+        value: WorldChainNodeConfig,
+        fence: Option<world_chain_p2p::protocol::handler::LocalPublicationFence>,
+    ) -> Self {
         let flashblocks = value
             .args
             .flashblocks
@@ -661,7 +685,8 @@ impl From<WorldChainNodeConfig> for FlashblocksComponentsContext {
             publisher,
             flashblocks.fanout.clone(),
             recorder_config,
-        );
+        )
+        .with_local_publication_fence(fence);
         if value.args.flashblock_evidence {
             flashblocks_handle = flashblocks_handle.with_evidence_store(Default::default());
         }

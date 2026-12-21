@@ -137,6 +137,8 @@ pub struct ObservedPayload {
 /// central state management for the flashblocks P2P protocol handler.
 #[derive(Debug)]
 pub struct FlashblocksP2PState {
+    /// Blocks at or before this timestamp cannot publish after a local sequencer discards a slot.
+    pub(super) abandoned_through: Option<u64>,
     pub(super) publishing_error: watch::Sender<Option<FlashblocksP2PError>>,
     /// Invalidates unfinished start notifications when publishing intent changes.
     pub(super) pending_start: CancellationToken,
@@ -170,6 +172,7 @@ impl Default for FlashblocksP2PState {
         let (publishing_status, _) = watch::channel(PublishingStatus::default());
 
         Self {
+            abandoned_through: None,
             publishing_error: watch::channel(None).0,
             pending_start: CancellationToken::new(),
             pending_stop: CancellationToken::new(),
@@ -679,11 +682,48 @@ pub struct FlashblocksHandle {
     pub ctx: FlashblocksP2PCtx,
     /// Builder signing key used to sign outgoing authorized P2P messages.
     pub(crate) publisher: Option<Publisher>,
+    pub(crate) publication_fence: Option<LocalPublicationFence>,
     /// One active control and one cancellable handover while old I/O drains.
     pub(super) control_admission: Arc<tokio::sync::Semaphore>,
     /// Thread-safe mutable state of the flashblocks protocol.
     /// Protected by a mutex to allow concurrent access from multiple connections.
     pub state: Arc<Mutex<FlashblocksP2PState>>,
+}
+
+/// Supplies the currently admitted local publishing epoch.
+pub trait PublicationAuthority: std::fmt::Debug + Send + Sync {
+    fn publication_epoch(&self) -> Option<u64>;
+}
+
+/// Binds in-process grants to the epoch that issued them without changing signed P2P bytes.
+#[derive(Clone, Debug)]
+pub struct LocalPublicationFence {
+    authority: Arc<dyn PublicationAuthority>,
+    grant: Arc<Mutex<Option<(PayloadId, u64, u64)>>>,
+}
+
+impl LocalPublicationFence {
+    pub fn new(authority: Arc<dyn PublicationAuthority>) -> Self {
+        Self {
+            authority,
+            grant: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn bind_grant(&self, id: PayloadId, timestamp: u64) -> bool {
+        let Some(epoch) = self.authority.publication_epoch() else {
+            return false;
+        };
+        *self.grant.lock() = Some((id, timestamp, epoch));
+        true
+    }
+
+    fn permits(&self, authorization: Authorization) -> bool {
+        let Some(epoch) = self.authority.publication_epoch() else {
+            return false;
+        };
+        *self.grant.lock() == Some((authorization.payload_id, authorization.timestamp, epoch))
+    }
 }
 
 impl FlashblocksHandle {
@@ -734,6 +774,7 @@ impl FlashblocksHandle {
         let handle = Self {
             ctx,
             publisher,
+            publication_fence: None,
             control_admission: Arc::new(tokio::sync::Semaphore::new(2)),
             state,
         };
@@ -756,6 +797,25 @@ impl FlashblocksHandle {
         });
 
         handle
+    }
+
+    pub fn with_local_publication_fence(mut self, fence: Option<LocalPublicationFence>) -> Self {
+        self.publication_fence = fence;
+        self
+    }
+
+    pub fn check_local_publication(
+        &self,
+        authorization: Authorization,
+    ) -> Result<(), FlashblocksP2PError> {
+        if self
+            .publication_fence
+            .as_ref()
+            .is_some_and(|fence| !fence.permits(authorization))
+        {
+            return Err(FlashblocksP2PError::NotClearedToPublish);
+        }
+        Ok(())
     }
 
     pub(crate) fn on_peer_connected<N: FlashblocksP2PNetworkHandle>(
@@ -1145,6 +1205,12 @@ impl FlashblocksHandle {
             return Err(FlashblocksP2PError::NotClearedToPublish.into());
         };
 
+        if state
+            .abandoned_through
+            .is_some_and(|timestamp| authorization.timestamp <= timestamp)
+        {
+            return Err(FlashblocksP2PError::NotClearedToPublish.into());
+        }
         if authorization != authorized_payload.authorized.authorization {
             return Err(FlashblocksP2PError::ExpiredAuthorization.into());
         }
@@ -1169,7 +1235,9 @@ impl FlashblocksHandle {
         if scope.is_some_and(|lease| tokio::time::Instant::now() >= lease.deadline) {
             return Err(FlashblocksP2PError::Signing(world_chain_signer::Error::Deadline).into());
         }
+        self.check_local_publication(authorization)?;
         commit()?;
+        self.check_local_publication(authorization)?;
         self.ctx.publish(&mut state, authorized_payload);
         Ok(())
     }

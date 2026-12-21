@@ -438,6 +438,7 @@ where
         payload: FlashblocksPayloadV1,
         authorization: Authorization,
     ) -> Result<AuthorizedPayload<FlashblocksPayloadV1>, FlashblocksP2PError> {
+        self.p2p_handler.check_local_publication(authorization)?;
         Ok(AuthorizedPayload::new(
             self.p2p_handler.builder_sk()?,
             authorization,

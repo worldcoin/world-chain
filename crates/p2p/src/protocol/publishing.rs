@@ -217,6 +217,11 @@ impl FlashblocksHandle {
         deadline: tokio::time::Instant,
     ) -> Result<(), FlashblocksP2PError> {
         if let Some(Publisher::Local(key)) = &self.publisher {
+            let authority = self.check_local_publication(pending.authorization);
+            if authority.is_err() && matches!(pending.message, ControlMessage::Stop) {
+                return Ok(());
+            }
+            authority?;
             let signed = pending.sign_local(key);
             return self.complete_control_message(pending, signed);
         }
@@ -426,6 +431,7 @@ impl FlashblocksHandle {
         new_authorization: Authorization,
         expected: Option<&CancellationToken>,
     ) -> Result<Option<PreparedPublishing>, FlashblocksP2PError> {
+        self.check_local_publication(new_authorization)?;
         let key = self.publisher_key()?;
         if new_authorization.builder_vk != key
             || new_authorization.verify(self.ctx.authorizer_vk).is_err()
@@ -435,7 +441,11 @@ impl FlashblocksHandle {
         }
 
         let mut state = self.state.lock();
-        if expected.is_some_and(|scope| *scope != state.pending_start || scope.is_cancelled()) {
+        if expected.is_some_and(|scope| *scope != state.pending_start || scope.is_cancelled())
+            || state
+                .abandoned_through
+                .is_some_and(|timestamp| new_authorization.timestamp <= timestamp)
+        {
             return Err(FlashblocksP2PError::StaleControlMessage);
         }
         if state
@@ -495,6 +505,39 @@ impl FlashblocksHandle {
             }),
             scope: state.pending_start.clone(),
         }))
+    }
+
+    /// Fences an abandoned local slot before it can be rebuilt with different transactions.
+    pub fn abandon_local_slot(&self, timestamp: u64) -> Result<(), FlashblocksP2PError> {
+        let scope = {
+            let mut state = self.state.lock();
+            state.abandoned_through =
+                Some(state.abandoned_through.unwrap_or_default().max(timestamp));
+            let status = state.publishing_status.borrow();
+            match *status {
+                PublishingStatus::Publishing { authorization }
+                | PublishingStatus::WaitingToPublish { authorization, .. }
+                    if authorization.timestamp <= timestamp =>
+                {
+                    Some(state.pending_start.clone())
+                }
+                _ => None,
+            }
+        };
+        if let Some(scope) = scope
+            && let Some(stop) = self.prepare_stop_for(Some(&scope))?
+        {
+            self.dispatch_control(stop, tokio::time::Instant::now() + Duration::from_secs(3))?;
+        }
+        Ok(())
+    }
+
+    /// Whether a local slot can only be rebuilt without Flashblocks.
+    pub fn is_abandoned_local_slot(&self, timestamp: u64) -> bool {
+        self.state
+            .lock()
+            .abandoned_through
+            .is_some_and(|through| timestamp <= through)
     }
 
     /// Revokes local clearance before signing the stop notification outside the state lock.
@@ -678,6 +721,7 @@ impl FlashblocksHandle {
             self.ctx.metrics.publishing_control_stale.increment(1);
             return Err(FlashblocksP2PError::StaleControlMessage);
         }
+        self.check_local_publication(pending.authorization)?;
         state.send_to_all_peers(&bytes);
         if matches!(pending.message, ControlMessage::Start) {
             state.publishing_status.send_modify(|status| {
