@@ -160,7 +160,7 @@ fn static_network(config: &EmbeddedConfig, signer: Address) -> eyre::Result<Netw
         .iter()
         .map(|value| value.parse::<PeerAddr>())
         .collect::<Result<_, _>>()
-        .map_err(|_| eyre!("invalid --experimental-kona static peer"))?;
+        .map_err(|_| eyre!("invalid static peer in the rollup configuration"))?;
     Ok(NetworkConfig {
         discovery_config: NetworkConfig::discv5_config(SocketAddr::new(bind, 0).into(), None),
         discovery_address: LocalNode::new(key, bind, 0, 0),
@@ -198,15 +198,19 @@ pub async fn launch(
     execution: WorldChainNodeConfig,
     path: &Path,
 ) -> eyre::Result<()> {
-    let mut options: EmbeddedConfig =
-        serde_json::from_reader(File::open(path).wrap_err("open embedded rollup configuration")?)
-            .map_err(|error| {
-            eyre!(
-                "invalid embedded rollup configuration at line {} column {}",
-                error.line(),
-                error.column()
-            )
-        })?;
+    let file = File::open(path).wrap_err_with(|| {
+        format!(
+            "open rollup configuration {} (override the path with --rollup.config)",
+            path.display()
+        )
+    })?;
+    let mut options: EmbeddedConfig = serde_json::from_reader(file).map_err(|error| {
+        eyre!(
+            "invalid embedded rollup configuration at line {} column {}",
+            error.line(),
+            error.column()
+        )
+    })?;
     let chain = &builder.config().chain;
     let sequencer = options.sequencer.is_some();
     ensure!(

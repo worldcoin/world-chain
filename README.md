@@ -31,29 +31,29 @@ The `integration` branch runs Kona rollup derivation and Reth execution with `ev
 
 ## Getting started
 
-Prepare the pinned Optimism source and build the binary from the repository root.
+Build from the repository root. The recipe prepares and verifies the pinned Optimism source.
 
 ```sh
-./scripts/embedded-kona/prepare.sh
-cargo build --locked --bin world-chain
+just build-world-chain-bin
 ```
 
-Create a matching L2 genesis and embedded rollup configuration using the [embedded node guide](docs/support/embedded-kona-devnet.md). Start a follower with one command.
+Create a matching L2 genesis and `world-chain-rollup.json` in your node's working directory using the [node guide](docs/support/embedded-kona-devnet.md). The `node` command starts a follower by default.
 
 ```sh
-target/debug/world-chain node --chain /fixtures/l2-genesis.json \
-  --experimental-kona /fixtures/embedded-follower.json \
-  --datadir /fixtures/follower-data --http --http.addr 127.0.0.1 --http.port 18545
+world_chain_bin="$PWD/target/debug/world-chain"
+cd /fixtures
+"$world_chain_bin" node --chain l2-genesis.json \
+  --datadir follower-data --http --http.addr 127.0.0.1 --http.port 18545
 ```
 
 ## Run modes
 
 | Mode | Where to run it | Configuration |
 |---|---|---|
-| Embedded follower | Local devnet or World Chain Sepolia | Pass `--experimental-kona <FILE>` with matching L1 and L2 configuration. |
+| Embedded follower | Local devnet or World Chain Sepolia | Use `world-chain-rollup.json` in the working directory. Pass `--rollup.config <FILE>` to use a different file. |
 | Embedded sequencer | Local devnet | Add `sequencer` to the embedded configuration. Add `batcher` to submit L1 batches from the same process. |
 | Embedded HA fleet | Local devnet | Add `ha` to each member's sequencer and batcher configuration. Bootstrap with three voters or add two learners to a running one-voter fleet. |
-| Standalone execution | World Chain or a compatible custom chain | Run `world-chain node --chain <CHAIN>` with a separate rollup node. |
+| Standalone execution | World Chain or a compatible custom chain | Use `--execution-only` for a separate rollup node. |
 
 Embedded mode is experimental. The `evm2` integration has passed a single-node devnet run with signed Flashblocks, calldata batching, restart, and matching finalized output on an independent OP follower. Live fleet expansion with `evm2` and Lagoon activation are still pending qualification. Keep any Lagoon activation timestamp unset in embedded configurations.
 

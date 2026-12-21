@@ -1,12 +1,11 @@
 # Embedded Kona node
 
-The experimental embedded mode runs Kona and World Chain execution in one process. It supports a follower on local devnets and World Chain Sepolia. The local devnet sequencer builds blocks in process without Rollup Boost and can submit its own L1 batches. The authenticated Engine API stays in process, and the rollup RPC binds to loopback.
+The `world-chain node` command runs Kona and World Chain execution in one process by default. It supports a follower on local devnets and World Chain Sepolia. The local devnet sequencer builds blocks in process without Rollup Boost and can submit its own L1 batches. The authenticated Engine API stays in process, and the rollup RPC binds to loopback.
 
-From the repository root, prepare the pinned public Optimism source and apply the checked-in Kona patch before building. The prepared source stays in `.embedded-kona/` and Cargo uses it for the checked-in lockfile. Rerunning the preparation command verifies an existing checkout.
+From the repository root, build the binary. The recipe prepares or verifies the pinned public Optimism source and checked-in patch.
 
 ```sh
-./scripts/embedded-kona/prepare.sh
-cargo build --locked --bin world-chain
+just build-world-chain-bin
 ```
 
 ## Run a follower
@@ -17,12 +16,14 @@ Use the rollup configuration and L2 genesis from the same chain. Supply the L1 c
 jq -n --slurpfile rollup /fixtures/l2-rollup.json --slurpfile l1 /fixtures/l1-genesis.json \
   '{rollup: $rollup[0], l1: $l1[0].config, l1_rpc: "http://127.0.0.1:8545",
     l1_beacon: "http://127.0.0.1:5052", rpc_port: 9545, static_peers: []}' \
-  > /fixtures/embedded-follower.json
+  > /fixtures/world-chain-rollup.json
 
-target/debug/world-chain node --chain /fixtures/l2-genesis.json \
-  --experimental-kona /fixtures/embedded-follower.json \
-  --datadir /fixtures/follower-data --http --http.addr 127.0.0.1 --http.port 18545
+world_chain_bin="$PWD/target/debug/world-chain"
+(cd /fixtures && "$world_chain_bin" node --chain l2-genesis.json \
+  --datadir follower-data --http --http.addr 127.0.0.1 --http.port 18545)
 ```
+
+The node loads `world-chain-rollup.json` from its working directory. To select a different file, pass `--rollup.config <FILE>`. A missing or invalid file fails startup.
 
 Set `static_peers` to OP rollup peer multiaddresses to receive unsafe gossip. An empty list supports derivation from L1. Query `optimism_syncStatus` on port 9545 and compare common unsafe, safe and finalized hashes and `optimism_outputAtBlock` against an independent OP follower. The Ethereum RPC runs on a separate listener.
 
@@ -48,7 +49,7 @@ Add the `sequencer` object below to the embedded follower configuration for the 
 
 ```sh
 target/debug/world-chain node --chain /fixtures/l2-genesis.json \
-  --experimental-kona /fixtures/embedded-sequencer.json \
+  --rollup.config /fixtures/embedded-sequencer.json \
   --datadir /fixtures/sequencer-data --port 30304 --http --http.addr 127.0.0.1 --http.port 28545
 ```
 
@@ -56,4 +57,4 @@ The devnet can also use an OP-compatible fixture signer by setting `signer` to `
 
 For signed Flashblocks, set the fixture secrets `FLASHBLOCKS_BUILDER_SK` and `FLASHBLOCKS_OVERRIDE_AUTHORIZER_SK` privately and pass `--flashblocks.enabled`. Add `--flashblocks.access-list` to enable BAL. Configure an independent receiver with the authorizer's verifying key and opt in to `--rpc.preconfirmed-logs` and `--rpc.flashblock-evidence` on its intended listeners.
 
-Choose either [the embedded L1 batcher](embedded-kona-batcher.md) or an independent batcher for the devnet. Use a separate follower to verify unsafe gossip and L1 derivation. When switching an existing directory back to standalone execution, stop the embedded process before starting the standalone pair so that one process owns the database and forkchoice. For membership changes and failover, follow the [fleet runbook](embedded-kona-ha.md).
+Choose either [the embedded L1 batcher](embedded-kona-batcher.md) or an independent batcher for the devnet. Use a separate follower to verify unsafe gossip and L1 derivation. When switching an existing directory back to standalone execution, stop the embedded process before starting the World Chain node with `--execution-only` and its separate rollup node. For membership changes and failover, follow the [fleet runbook](embedded-kona-ha.md).

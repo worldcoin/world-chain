@@ -8,10 +8,12 @@ build:
 
 [group('build')]
 build-world-chain-bin:
-    cargo build -p world-chain
+    ./scripts/embedded-kona/prepare.sh
+    cargo build --locked --bin world-chain
 
 [group('build')]
 install *args='':
+    ./scripts/embedded-kona/prepare.sh
     cargo install --path bin/world-chain --locked $@
 
 # Generate CLI reference docs for the mdbook

@@ -45,13 +45,18 @@ use crate::config::WorldChainNodeConfig;
 pub struct WorldChainNodeArgs {
     #[command(flatten)]
     pub execution: WorldChainArgs,
-    /// Run Kona in-process with the execution client using the given rollup configuration.
+    /// Path to the embedded rollup configuration.
     #[arg(
-        long = "experimental-kona",
+        long = "rollup.config",
+        alias = "experimental-kona",
+        default_value = "world-chain-rollup.json",
         value_name = "FILE",
-        help_heading = "Embedded Rollup"
+        help_heading = "Rollup"
     )]
-    pub kona: Option<PathBuf>,
+    pub rollup_config: PathBuf,
+    /// Run only the execution client with an external rollup node.
+    #[arg(long, conflicts_with = "rollup_config", help_heading = "Rollup")]
+    pub execution_only: bool,
 }
 
 #[derive(Debug, Clone, clap::Args)]

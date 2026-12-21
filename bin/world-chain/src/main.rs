@@ -44,12 +44,12 @@ fn main() {
                     info!(target: "reth::cli", "Launching node");
                     let config: WorldChainNodeConfig =
                         args.execution.into_config(builder.config_mut())?;
-                    if let Some(path) = args.kona {
-                        return embedded::launch(builder, config, &path).await;
+                    if args.execution_only {
+                        info!(target: "reth::cli", "Starting execution-only node");
+                        proof_history::launch_node(builder, config).await
+                    } else {
+                        embedded::launch(builder, config, &args.rollup_config).await
                     }
-
-                    info!(target: "reth::cli", "Starting in Flashblocks mode");
-                    proof_history::launch_node(builder, config).await
                 },
                 |chain_spec: Arc<WorldChainSpec>| {
                     (

@@ -35,7 +35,7 @@ Resolve `signer_config` and `state_directory` relative to the embedded configura
 
 ```sh
 world-chain node --chain /fixtures/l2-genesis.json \
-  --experimental-kona /fixtures/embedded-sequencer.json \
+  --rollup.config /fixtures/embedded-sequencer.json \
   --datadir /fixtures/sequencer-data --http --http.addr 127.0.0.1
 ```
 

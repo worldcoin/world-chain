@@ -6,7 +6,7 @@ Each member uses the same invocation with its own rollup file and execution dire
 
 ```sh
 world-chain node --chain /fixtures/l2-genesis.json \
-  --experimental-kona /fixtures/embedded-member.json \
+  --rollup.config /fixtures/embedded-member.json \
   --datadir /data/execution --http --http.addr 127.0.0.1
 ```
 

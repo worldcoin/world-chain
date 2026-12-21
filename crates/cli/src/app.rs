@@ -372,6 +372,42 @@ mod tests {
     }
 
     #[test]
+    fn node_defaults_to_embedded_rollup() {
+        type TestCli = Cli<WorldChainSpecParser, crate::WorldChainNodeArgs>;
+        let base = ["world-chain", "node", "--chain", "dev"];
+        let command = |extra: &[&str]| {
+            let cli = TestCli::try_parse_args_from(base.into_iter().chain(extra.iter().copied()))
+                .expect("valid node arguments");
+            let Commands::Node(command) = cli.command else {
+                panic!("expected node command");
+            };
+            command.ext
+        };
+
+        let embedded = command(&[]);
+        assert!(!embedded.execution_only);
+        assert_eq!(
+            embedded.rollup_config,
+            std::path::Path::new("world-chain-rollup.json")
+        );
+
+        for flag in ["--rollup.config", "--experimental-kona"] {
+            let embedded = command(&[flag, "custom.json"]);
+            assert!(!embedded.execution_only);
+            assert_eq!(embedded.rollup_config, std::path::Path::new("custom.json"));
+        }
+
+        assert!(command(&["--execution-only"]).execution_only);
+        let err = TestCli::try_parse_args_from(base.into_iter().chain([
+            "--execution-only",
+            "--rollup.config",
+            "custom.json",
+        ]))
+        .expect_err("execution-only conflicts with a rollup configuration");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
     fn snap_v2_is_hidden_and_rejected_on_network_commands() {
         type TestCli = Cli<WorldChainSpecParser, WorldChainArgs>;
         for args in [

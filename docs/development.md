@@ -5,14 +5,13 @@
 Install Git with submodule support, Rust through rustup, and a C/C++ toolchain with Clang and libclang. Workspace tests also use `just`, Cargo Nextest, Protobuf, and Docker for container-backed fixtures.
 
 ```sh
-./scripts/embedded-kona/prepare.sh
-cargo build --locked --bin world-chain
+just build-world-chain-bin
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 just test --profile ci --locked
 ```
 
-The setup script fetches the pinned public Optimism revision, initializes its pinned registry submodule, and applies the checked-in Kona patch. The checkout lives under `.embedded-kona/`. Running setup again verifies the source and patch. The Docker build prepares the same source inside the build context.
+The build recipe fetches the pinned public Optimism revision, initializes its pinned registry submodule, and applies the checked-in patch on a fresh checkout. The checkout lives under `.embedded-kona/`. Subsequent builds verify the source and patch. The Docker build prepares the same source inside the build context. Before running Cargo directly on a fresh checkout, use `./scripts/embedded-kona/prepare.sh`.
 
 Run `cargo nextest run --locked -p world-chain -E 'test(embedded_)'` for the embedded fleet and batcher checks. The workspace suite includes in-process Engine API coverage and container-backed devnet tests. Fork-backed RPC tests use their built-in skip unless `WORLDCHAIN_PROVIDER` points to a read-only World Chain archive RPC.
 
@@ -43,7 +42,7 @@ world-chain/
 
 ## Execution backend upgrades
 
-World Chain uses the `revm` and `op-revm` APIs from its pinned OP Reth stack. Reth's move to `evm2` requires a compatible OP execution stack and a World Chain port across the custom EVM, block builder, Flashblock validator, pool, and RPC. Keep the existing execution path as the reference for differential replay. Compare state and receipt roots, deposits, fork transitions, PBH, Flashblock access lists, and execution RPC results before running throughput benchmarks. [Reth v2.9.0](https://github.com/paradigmxyz/reth/releases/tag/v2.9.0)
+The integration branch uses `evm2` for block execution, Flashblock building, and BAL validation. The custom user-operation simulator still uses its RevM inspector. Use the previous execution build as the reference for differential replay. Compare state and receipt roots, deposits, fork transitions, PBH, Flashblock access lists, and execution RPC results before running throughput benchmarks.
 
 ### Local Builder Playground
 

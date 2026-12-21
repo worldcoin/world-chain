@@ -123,6 +123,14 @@ Rollup:
           
           [default: 0]
 
+      --rollup.config <FILE>
+          Path to the embedded rollup configuration
+
+          [default: world-chain-rollup.json]
+
+      --execution-only
+          Run only the execution client with an external rollup node
+
 Priority Blockspace for Humans:
       --pbh.verified-blockspace-capacity <VERIFIED_BLOCKSPACE_CAPACITY>
           Sets the max blockspace reserved for verified transactions. If there are not enough verified transactions to fill the capacity, the remaining blockspace will be filled with unverified transactions. This arg is a percentage of the total blockspace with the default set to 70 (ie 70%)
@@ -311,9 +319,5 @@ Flashblocks:
           Forward only unsafe-block evidence RPCs to this replica's paired op-node
           
           [env: WORLD_CHAIN_UNSAFE_BLOCK_EVIDENCE_URL=]
-
-Embedded Rollup:
-      --experimental-kona <FILE>
-          Run Kona in-process with the execution client using the given rollup configuration
 
 ```

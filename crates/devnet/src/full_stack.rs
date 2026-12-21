@@ -1076,6 +1076,7 @@ async fn start_world_chain_el(
     let p2p_secret_key = plan.p2p_secret_key.clone();
     let mut args = vec![
         "node".to_string(),
+        "--execution-only".to_string(),
         "--chain".to_string(),
         genesis_arg,
         "--datadir".to_string(),
@@ -2724,7 +2725,7 @@ fn world_chain_binary() -> Result<PathBuf> {
     }
 
     bail!(
-        "failed to find native world-chain binary; run `cargo build -p world-chain` or set WORLD_CHAIN_BIN"
+        "failed to find native world-chain binary; run `just build-world-chain-bin` or set WORLD_CHAIN_BIN"
     );
 }
 
