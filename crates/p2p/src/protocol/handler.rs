@@ -152,6 +152,8 @@ pub struct FlashblocksP2PState {
     pub payload_id: PayloadId,
     /// Timestamp of the most recent flashblocks payload.
     pub payload_timestamp: u64,
+    /// Timestamp of the local canonical tip, which can move backwards on reorg.
+    pub(super) canonical_timestamp: Option<u64>,
     /// Timestamp at which the most recent flashblock was received in ns since the unix epoch.
     pub flashblock_timestamp: i64,
     /// The index of the next flashblock to emit over the flashblocks stream.
@@ -180,6 +182,7 @@ impl Default for FlashblocksP2PState {
             publishing_status,
             payload_id: PayloadId::default(),
             payload_timestamp: 0,
+            canonical_timestamp: None,
             flashblock_timestamp: 0,
             flashblock_index: 0,
             flashblocks: Vec::new(),
@@ -990,18 +993,20 @@ impl FlashblocksHandle {
             .ok()
             .flatten()
             .map(|h| {
+                self.state.lock().canonical_timestamp = Some(h.timestamp());
                 ChainEvent::Canon(alloy_eips::BlockNumHash {
                     number: h.number(),
                     hash: h.hash(),
                 })
             });
 
+        let state = self.state.clone();
         let canon = futures::stream::iter(initial_tip)
-            .chain(
-                provider
-                    .canonical_state_stream()
-                    .map(|n| ChainEvent::Canon(n.tip().num_hash())),
-            )
+            .chain(provider.canonical_state_stream().map(move |notification| {
+                let tip = notification.tip();
+                state.lock().canonical_timestamp = Some(tip.timestamp());
+                ChainEvent::Canon(tip.num_hash())
+            }))
             .boxed();
 
         world_chain_events_stream(

@@ -2,7 +2,7 @@ use alloy_consensus::BlockHeader;
 use alloy_eips::BlockNumHash;
 use alloy_primitives::B256;
 use eyre::eyre::eyre;
-use futures::{StreamExt, future::OptionFuture};
+use futures::StreamExt;
 use parking_lot::RwLock;
 use reth_chain_state::ExecutedBlock;
 use reth_evm::ConfigureEvm;
@@ -22,7 +22,6 @@ use reth_provider::{
     StateProviderFactory,
 };
 use std::{
-    future::Future,
     sync::{Arc, LazyLock},
     time::Instant,
 };
@@ -33,7 +32,6 @@ use tokio::{
     },
     task::JoinSet,
 };
-use tokio_stream::wrappers::BroadcastStream;
 use tracing::{error, trace};
 
 use crate::{
@@ -76,6 +74,7 @@ pub struct FlashblocksExecutionCoordinatorInner {
     latest_payload_generation: Option<u64>,
     /// Broadcast channel for built payload events
     payload_events: Option<Sender<Events<OpEngineTypes>>>,
+    cached_engine_generation: Option<u64>,
     validated: ValidatedSnapshot,
     validated_sequence: u64,
 }
@@ -100,6 +99,7 @@ impl FlashblocksExecutionCoordinator {
             latest_payload_at: None,
             latest_payload_generation: None,
             payload_events: None,
+            cached_engine_generation: None,
             validated: ValidatedSnapshot::default(),
             validated_sequence: 0,
         }));
@@ -113,34 +113,32 @@ impl FlashblocksExecutionCoordinator {
         }
     }
 
-    /// Returns a future that resolves once the flashblock executing `hash` broadcasts
-    /// its executed payload. If `hash` was already executed and broadcast, the caller's
-    /// validation gets a full engine-tree cache hit and wins the race instead; if no
-    /// flashblock produces `hash`, this future never resolves and simply loses.
-    pub fn resolve_pending(&self, hash: B256) -> impl Future<Output = ()> {
-        let rx = self
-            .inner
-            .read()
-            .payload_events
-            .as_ref()
-            .map(Sender::subscribe);
+    /// Offers a matching validated payload to the engine before normal newPayload processing.
+    pub fn cache_validated_payload(&self, hash: B256) {
+        let mut inner = self.inner.write();
+        let generation = inner.validated.canonical_generation;
+        if inner.cached_engine_generation == Some(generation) {
+            return;
+        }
+        let (Some(validated), Some((payload, index)), Some(events)) = (
+            inner.validated.current.as_ref(),
+            inner.latest_payload.as_ref(),
+            inner.payload_events.as_ref(),
+        ) else {
+            return;
+        };
+        if validated.canonical_generation != generation
+            || validated.payload_id != payload.id()
+            || validated.index != *index
+            || validated.executed.recovered_block().hash() != hash
+            || payload.block().hash() != hash
+        {
+            return;
+        }
 
-        async move {
-            let matched = OptionFuture::from(rx.map(|rx| {
-                BroadcastStream::new(rx).any(move |event| {
-                    std::future::ready(matches!(
-                        event,
-                        Ok(Events::BuiltPayload(payload)) if payload.block().hash() == hash
-                    ))
-                })
-            }))
-            .await
-            .unwrap_or(false);
-
-            // Pend forever when unmatched so the caller's full validation wins the race.
-            if !matched {
-                std::future::pending::<()>().await;
-            }
+        // Limit speculative insertion to one payload per canonical checkpoint.
+        if events.send(Events::BuiltPayload(payload.clone())).is_ok() {
+            inner.cached_engine_generation = Some(generation);
         }
     }
 
@@ -436,19 +434,6 @@ impl FlashblocksExecutionCoordinator {
             latest_payload,
         }
     }
-
-    /// Broadcasts a new payload to cache in the in memory tree.
-    pub fn broadcast_payload(
-        &self,
-        event: Events<OpEngineTypes>,
-        payload_events: Option<broadcast::Sender<Events<OpEngineTypes>>>,
-    ) {
-        if let Some(payload_events) = payload_events
-            && let Err(e) = payload_events.send(event)
-        {
-            error!("error broadcasting payload: {e:#?}");
-        }
-    }
 }
 
 /// Core flashblock processing loop extracted from [`FlashblocksExecutionCoordinator::launch`].
@@ -739,9 +724,6 @@ where
         "built payload from flashblock"
     );
 
-    let payload_events = coordinator.inner.read().payload_events.clone();
-    coordinator.broadcast_payload(Events::BuiltPayload(next_payload), payload_events);
-
     flashblock_validation_metrics
         .record_full_process_flashblock(process_flashblock_started.elapsed());
     Ok(())
@@ -774,23 +756,6 @@ mod tests {
         let (events_tx, _events_rx) = broadcast::channel(16);
         coordinator.register_payload_events(events_tx.clone());
         (coordinator, events_tx)
-    }
-
-    /// Builds an [`OpBuiltPayload`] over an empty block; `number` seeds a distinct
-    /// block hash. Returns the payload and its block hash.
-    fn built_payload(number: u64) -> (OpBuiltPayload, B256) {
-        let header = Header {
-            number,
-            ..Default::default()
-        };
-        let block = SealedBlock::seal_slow(Block {
-            header,
-            body: BlockBody::<OpTransactionSigned>::default(),
-        });
-        let hash = block.hash();
-        let payload =
-            OpBuiltPayload::new(PayloadId::new([0u8; 8]), Arc::new(block), U256::ZERO, None);
-        (payload, hash)
     }
 
     fn cache_executed_payload(
@@ -1099,55 +1064,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_pending_resolves_on_broadcast() {
+    async fn caches_only_an_exact_validated_engine_request_once_per_checkpoint() {
         let (coordinator, events_tx) = test_coordinator();
-        let (payload, hash) = built_payload(1);
+        let mut events = events_tx.subscribe();
+        let parent = BlockNumHash::new(10, B256::repeat_byte(1));
+        coordinator.observe_canonical_tip(parent);
 
-        let task = {
-            let coordinator = coordinator.clone();
-            tokio::spawn(async move { coordinator.resolve_pending(hash).await })
-        };
-
-        // Let the task subscribe before the payload is broadcast.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        events_tx.send(Events::BuiltPayload(payload)).unwrap();
-
-        // Resolves once the matching payload is broadcast.
+        let now = Instant::now();
+        let (first, executed) = cache_executed_payload(&coordinator, parent, 0, now);
+        let first_hash = first.block().hash();
+        coordinator.cache_validated_payload(first_hash);
         assert!(
-            tokio::time::timeout(Duration::from_millis(200), task)
-                .await
-                .is_ok()
+            events.is_empty(),
+            "execution has not been published as validated"
         );
-    }
+        coordinator.publish_validated(first.id(), 0, 0, executed, now);
 
-    #[tokio::test]
-    async fn resolve_pending_never_resolves_without_broadcast() {
-        let (coordinator, _events_tx) = test_coordinator();
+        let (latest, executed) = cache_executed_payload(&coordinator, parent, 1, now);
+        let latest_hash = latest.block().hash();
+        coordinator.publish_validated(latest.id(), 1, 0, executed, now);
+        coordinator.cache_validated_payload(first_hash);
+        assert!(events.is_empty(), "older payload must not be inserted");
 
-        // Nothing is broadcast → never resolves, leaving validation to win the race.
-        let resolved = tokio::time::timeout(
-            Duration::from_millis(50),
-            coordinator.resolve_pending(B256::repeat_byte(9)),
-        )
-        .await;
-        assert!(resolved.is_err());
-    }
+        coordinator.cache_validated_payload(latest_hash);
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            Events::BuiltPayload(payload) if payload.block().hash() == latest_hash
+        ));
 
-    #[tokio::test]
-    async fn resolve_pending_ignores_nonmatching_broadcast() {
-        let (coordinator, events_tx) = test_coordinator();
-        let (other_payload, _other_hash) = built_payload(1);
+        let (next, executed) = cache_executed_payload(&coordinator, parent, 2, now);
+        coordinator.publish_validated(next.id(), 2, 0, executed, now);
+        coordinator.cache_validated_payload(next.block().hash());
+        assert!(
+            events.is_empty(),
+            "already cached a payload for this checkpoint"
+        );
 
-        let task = {
-            let coordinator = coordinator.clone();
-            tokio::spawn(async move { coordinator.resolve_pending(B256::repeat_byte(9)).await })
-        };
-
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        events_tx.send(Events::BuiltPayload(other_payload)).unwrap();
-
-        // A broadcast for a different block hash must not resolve the future.
-        let resolved = tokio::time::timeout(Duration::from_millis(50), task).await;
-        assert!(resolved.is_err());
+        let reorg_parent = BlockNumHash::new(parent.number, B256::repeat_byte(2));
+        coordinator.observe_canonical_tip(reorg_parent);
+        coordinator.cache_validated_payload(next.block().hash());
+        assert!(events.is_empty(), "reorg invalidates the previous payload");
+        let (reorg_payload, executed) = cache_executed_payload(&coordinator, reorg_parent, 0, now);
+        let reorg_hash = reorg_payload.block().hash();
+        coordinator.publish_validated(reorg_payload.id(), 0, 1, executed, now);
+        coordinator.cache_validated_payload(reorg_hash);
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            Events::BuiltPayload(payload) if payload.block().hash() == reorg_hash
+        ));
     }
 }

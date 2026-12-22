@@ -1,10 +1,12 @@
 use crate::protocol::{
     handler::{
-        FlashblocksP2PNetworkHandle, FlashblocksP2PProtocol, MAX_FLASHBLOCK_INDEX, PublishingStatus,
+        FlashblocksP2PNetworkHandle, FlashblocksP2PProtocol, FlashblocksP2PState,
+        MAX_FLASHBLOCK_INDEX, PublishingStatus, RECEIVE_FLASHBLOCK_GRACE_WINDOW,
     },
     metrics::FlashblocksPeerMetrics,
 };
 use alloy_primitives::bytes::BytesMut;
+use alloy_rpc_types_engine::PayloadId;
 use chrono::Utc;
 use futures::{Stream, StreamExt};
 use reth_ethereum::network::{api::PeerId, eth_wire::multiplex::ProtocolConnection};
@@ -21,15 +23,25 @@ use world_chain_primitives::{
 const OUTBOUND_CHANNEL_CAPACITY: usize = 100;
 
 use std::{
+    collections::VecDeque,
     pin::Pin,
     task::{Context, Poll, ready},
     time::Instant,
 };
 use tokio::sync::mpsc;
 
-/// Grace period for authorization timestamp checks to reduce false positives from
-/// minor skew/races between peers.
+/// Allow out-of-order relay of pending epochs within this window.
 const AUTHORIZATION_TIMESTAMP_GRACE_SEC: u64 = 10;
+
+fn is_stale_flashblock(state: &FlashblocksP2PState, timestamp: u64) -> bool {
+    state
+        .canonical_timestamp
+        .is_some_and(|tip| timestamp <= tip)
+        || timestamp
+            < state
+                .payload_timestamp
+                .saturating_sub(AUTHORIZATION_TIMESTAMP_GRACE_SEC)
+}
 
 /// Represents the current flashblocks receive status for a peer connection.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -68,6 +80,7 @@ pub struct FlashblocksPeerState {
     pub control_msg_count: u32,
     /// Start of the current rate-limit window.
     pub control_msg_window_start: Instant,
+    stale_flashblocks: VecDeque<(PayloadId, u64)>,
 }
 
 impl FlashblocksPeerState {
@@ -81,7 +94,20 @@ impl FlashblocksPeerState {
             outbound_tx: None,
             control_msg_count: 0,
             control_msg_window_start: Instant::now(),
+            stale_flashblocks: VecDeque::new(),
         }
+    }
+
+    fn note_stale_flashblock(&mut self, payload_id: PayloadId, index: u64) -> bool {
+        let frame = (payload_id, index);
+        if self.stale_flashblocks.contains(&frame) {
+            return false;
+        }
+        if self.stale_flashblocks.len() >= RECEIVE_FLASHBLOCK_GRACE_WINDOW {
+            self.stale_flashblocks.pop_front();
+        }
+        self.stale_flashblocks.push_back(frame);
+        true
     }
 
     pub(crate) fn set_trusted(&mut self, peer_id: PeerId, trusted: bool) {
@@ -341,27 +367,6 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
         let flashblock_timestamp = msg.metadata.flashblock_timestamp;
         let mut p2p_state = self.protocol.handle.state.lock();
 
-        // Check if this payload is older than our current view by more than the allowed
-        // grace window.
-        if authorization.timestamp
-            < p2p_state
-                .payload_timestamp
-                .saturating_sub(AUTHORIZATION_TIMESTAMP_GRACE_SEC)
-        {
-            tracing::warn!(
-                target: "flashblocks::p2p",
-                peer_id = %self.peer_id,
-                current_timestamp = p2p_state.payload_timestamp,
-                timestamp = authorization.timestamp,
-                grace_sec = AUTHORIZATION_TIMESTAMP_GRACE_SEC,
-                "received flashblock with outdated timestamp",
-            );
-            self.protocol
-                .network
-                .reputation_change(self.peer_id, ReputationChangeKind::BadMessage);
-            return;
-        }
-
         // Check if the payload index is within the allowed range
         if msg.index as usize > MAX_FLASHBLOCK_INDEX {
             tracing::error!(
@@ -375,12 +380,31 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
             return;
         }
 
+        let stale = is_stale_flashblock(&p2p_state, authorization.timestamp);
+        let already_received =
+            stale && p2p_state.peer_received_flashblock(self.peer_id, msg.payload_id, msg.index);
         let Some(peer_state) = p2p_state.connection_state_mut(&self.peer_id) else {
             return;
         };
 
         let peer_metrics = peer_state.metrics.clone();
         peer_metrics.record_inbound_bandwidth_bytes(wire.len());
+
+        if stale {
+            let first_stale = peer_state.note_stale_flashblock(msg.payload_id, msg.index);
+            self.protocol
+                .handle
+                .ctx
+                .metrics
+                .stale_flashblocks
+                .increment(1);
+            if already_received || !first_stale {
+                self.protocol
+                    .network
+                    .reputation_change(self.peer_id, ReputationChangeKind::AlreadySeenTransaction);
+            }
+            return;
+        }
 
         match &peer_state.receive_status {
             ReceiveStatus::Requesting => {
@@ -652,5 +676,50 @@ impl Score {
 
     pub(crate) fn value(&self) -> Option<i64> {
         self.value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_canonical_epochs_and_preserves_pending_relay_grace() {
+        let mut state = FlashblocksP2PState {
+            canonical_timestamp: Some(20),
+            payload_timestamp: 32,
+            ..Default::default()
+        };
+
+        assert!(is_stale_flashblock(&state, 20));
+        assert!(is_stale_flashblock(&state, 21));
+        assert!(!is_stale_flashblock(&state, 22));
+
+        state.canonical_timestamp = Some(24);
+        assert!(is_stale_flashblock(&state, 24));
+        assert!(!is_stale_flashblock(&state, 25));
+
+        state.canonical_timestamp = Some(22);
+        assert!(!is_stale_flashblock(&state, 24));
+    }
+
+    #[test]
+    fn stale_replay_detection_is_bounded_and_peer_local() {
+        let mut peer = FlashblocksPeerState::new(PeerId::random());
+        let mut other = FlashblocksPeerState::new(PeerId::random());
+        let id = PayloadId::new([1; 8]);
+
+        assert!(peer.note_stale_flashblock(id, 0));
+        assert!(!peer.note_stale_flashblock(id, 0));
+        assert!(other.note_stale_flashblock(id, 0));
+
+        for index in 1..=RECEIVE_FLASHBLOCK_GRACE_WINDOW as u64 {
+            assert!(peer.note_stale_flashblock(id, index));
+        }
+        assert_eq!(
+            peer.stale_flashblocks.len(),
+            RECEIVE_FLASHBLOCK_GRACE_WINDOW
+        );
+        assert!(peer.note_stale_flashblock(id, 0));
     }
 }
