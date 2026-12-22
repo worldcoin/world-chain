@@ -102,15 +102,13 @@ pub enum PublishingStatus {
     WaitingToPublish {
         /// The authorization token we will use once we start publishing.
         authorization: Authorization,
-        /// A map of active publishers (excluding ourselves) to their most recently published
-        /// or requested to publish block number.
-        active_publishers: Vec<(VerifyingKey, u64)>,
+        /// Peers with a recent authorization to publish.
+        active_publishers: Vec<ActivePublisher>,
     },
     /// We are not currently publishing flashblocks.
     NotPublishing {
-        /// A map of previous publishers to their most recently published
-        /// or requested to publish block number.
-        active_publishers: Vec<(VerifyingKey, u64)>,
+        /// Peers with a recent authorization to publish.
+        active_publishers: Vec<ActivePublisher>,
     },
 }
 
@@ -122,17 +120,43 @@ impl Default for PublishingStatus {
     }
 }
 
+/// The freshest publishing grant observed for a remote builder.
+#[derive(Clone, Debug)]
+pub struct ActivePublisher {
+    /// The builder authorized to publish.
+    pub builder_vk: VerifyingKey,
+    /// The authorized slot timestamp.
+    pub timestamp: u64,
+    pub(super) observed_at: Instant,
+}
+
+impl ActivePublisher {
+    /// Records a grant received on the local monotonic clock.
+    pub fn new(builder_vk: VerifyingKey, timestamp: u64) -> Self {
+        Self {
+            builder_vk,
+            timestamp,
+            observed_at: Instant::now(),
+        }
+    }
+}
+
 pub(super) fn note_active_publisher(
-    active_publishers: &mut Vec<(VerifyingKey, u64)>,
+    active_publishers: &mut Vec<ActivePublisher>,
     authorization: Authorization,
 ) {
-    if let Some((_, timestamp)) = active_publishers
+    if let Some(publisher) = active_publishers
         .iter_mut()
-        .find(|(publisher, _)| *publisher == authorization.builder_vk)
+        .find(|publisher| publisher.builder_vk == authorization.builder_vk)
     {
-        *timestamp = (*timestamp).max(authorization.timestamp);
+        if publisher.timestamp < authorization.timestamp {
+            *publisher = ActivePublisher::new(authorization.builder_vk, authorization.timestamp);
+        }
     } else {
-        active_publishers.push((authorization.builder_vk, authorization.timestamp));
+        active_publishers.push(ActivePublisher::new(
+            authorization.builder_vk,
+            authorization.timestamp,
+        ));
     }
 }
 
@@ -2479,6 +2503,54 @@ mod tests {
             ReceiveStatus::NotReceiving
         );
         assert!(fanout.handle_reject(&ctx, peer).is_err());
+    }
+
+    #[test]
+    fn unanswered_request_resets_the_session_before_retrying_the_peer() {
+        let peer = PeerId::random();
+        let mut args = test_fanout_args();
+        args.max_receive_peers = 1;
+        args.force_receive_peers.push(peer);
+        let ctx = test_ctx(args);
+        let mut fanout = FlashblocksP2PState::default();
+        let (mut original, mut original_rx) = test_peer_state_with_channel(false);
+        let network = MockNetwork::default();
+        let disconnect = network.clone();
+        original.disconnect = Some(PeerDisconnect(Arc::new(move |id| {
+            disconnect.disconnect_peer(id)
+        })));
+        fanout.peers.insert(peer, original);
+
+        fanout.maybe_request_receive_peers(&ctx);
+        assert_eq!(
+            recv_direct(&mut original_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
+        fanout.peers.get_mut(&peer).unwrap().receive_control_since -=
+            Duration::from_secs(RECEIVE_REQUEST_TIMEOUT_SECS);
+        fanout.expire_stale_receive_requests(&ctx);
+        assert_eq!(
+            peer_state(&fanout, peer).receive_status,
+            ReceiveStatus::TimedOut
+        );
+        assert!(original_rx.try_recv().is_err());
+        assert!(network.disconnected_peers().is_empty());
+
+        fanout.peers.get_mut(&peer).unwrap().receive_control_since -=
+            Duration::from_secs(FlashblocksP2PState::receive_retry_cooldown_secs(&ctx));
+        fanout.expire_stale_receive_requests(&ctx);
+        fanout.expire_stale_receive_requests(&ctx);
+        assert!(peer_state(&fanout, peer).reset.is_cancelled());
+        assert_eq!(network.disconnected_peers(), vec![peer]);
+        assert!(original_rx.try_recv().is_err());
+
+        let (replacement, mut replacement_rx) = test_peer_state_with_channel(false);
+        fanout.peers.insert(peer, replacement);
+        fanout.maybe_request_receive_peers(&ctx);
+        assert_eq!(
+            recv_direct(&mut replacement_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
     }
 
     #[test]

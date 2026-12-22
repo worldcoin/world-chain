@@ -480,10 +480,9 @@ fn apply_publisher_stop(status: &mut PublishingStatus, stop: Authorization) -> b
         } => (active_publishers, Some(*authorization)),
         PublishingStatus::NotPublishing { active_publishers } => (active_publishers, None),
     };
-    let Some(index) = active_publishers
-        .iter()
-        .position(|(key, timestamp)| *key == stop.builder_vk && *timestamp <= stop.timestamp)
-    else {
+    let Some(index) = active_publishers.iter().position(|publisher| {
+        publisher.builder_vk == stop.builder_vk && publisher.timestamp <= stop.timestamp
+    }) else {
         return false;
     };
     active_publishers.remove(index);
@@ -848,7 +847,8 @@ mod tests {
         };
         assert!(!apply_publisher_stop(&mut status, make_grant(11, peer)));
         assert!(
-            matches!(&status, PublishingStatus::WaitingToPublish { active_publishers, .. } if active_publishers == &[(peer, 12)])
+            matches!(&status, PublishingStatus::WaitingToPublish { active_publishers, .. }
+                if active_publishers.iter().map(|p| (p.builder_vk, p.timestamp)).eq([(peer, 12)]))
         );
         assert!(apply_publisher_stop(&mut status, make_grant(12, peer)));
         assert!(

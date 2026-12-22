@@ -3,7 +3,7 @@ use ed25519_dalek::SigningKey;
 use futures::StreamExt as _;
 use std::time::Duration;
 use tokio::task;
-use world_chain_p2p::protocol::handler::{FlashblocksHandle, PublishingStatus};
+use world_chain_p2p::protocol::handler::{ActivePublisher, FlashblocksHandle, PublishingStatus};
 use world_chain_primitives::{
     flashblocks::FlashblockMetadata,
     p2p::{Authorization, AuthorizedPayload},
@@ -182,7 +182,7 @@ async fn stop_and_restart_with_active_publishers() {
         state
             .publishing_status
             .send_replace(PublishingStatus::NotPublishing {
-                active_publishers: vec![(other_vk, timestamp - 1)],
+                active_publishers: vec![ActivePublisher::new(other_vk, timestamp - 1)],
             });
     }
 
@@ -200,7 +200,7 @@ async fn stop_and_restart_with_active_publishers() {
             active_publishers, ..
         } => {
             assert_eq!(active_publishers.len(), 1);
-            assert_eq!(active_publishers[0].0, other_vk);
+            assert_eq!(active_publishers[0].builder_vk, other_vk);
         }
         s => panic!("unexpected status: {s:?}"),
     }
@@ -211,7 +211,7 @@ async fn stop_and_restart_with_active_publishers() {
     match handle.publishing_status() {
         PublishingStatus::NotPublishing { active_publishers } => {
             assert_eq!(active_publishers.len(), 1);
-            assert_eq!(active_publishers[0].0, other_vk);
+            assert_eq!(active_publishers[0].builder_vk, other_vk);
         }
         s => panic!("unexpected status after stop: {s:?}"),
     }

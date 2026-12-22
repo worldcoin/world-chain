@@ -1,6 +1,9 @@
 use super::{
     error::FlashblocksP2PError,
-    handler::{FlashblocksHandle, FlashblocksP2PState, MAX_FRAME, Publisher, PublishingStatus},
+    handler::{
+        ActivePublisher, FlashblocksHandle, FlashblocksP2PState, MAX_FRAME, Publisher,
+        PublishingStatus,
+    },
 };
 use alloy_rlp::Encodable;
 use alloy_rpc_types_engine::PayloadId;
@@ -21,6 +24,18 @@ use world_chain_signer::SigningAdmission;
 /// Maximum wait for a previous publisher before allowing failover.
 const MAX_PUBLISH_WAIT_SEC: u64 = 2;
 const MAX_PENDING_AUTHORIZATIONS: usize = 64;
+
+fn publisher_blocks_handover(
+    publisher: &ActivePublisher,
+    requested_timestamp: u64,
+    payload_timestamp: u64,
+) -> bool {
+    if publisher.timestamp > requested_timestamp && payload_timestamp <= requested_timestamp {
+        // A future grant observation can outlive a rollback of the sequencer's slot.
+        return publisher.observed_at.elapsed() < Duration::from_secs(MAX_PUBLISH_WAIT_SEC);
+    }
+    requested_timestamp.saturating_sub(publisher.timestamp) < MAX_PUBLISH_WAIT_SEC
+}
 
 #[derive(Clone, Copy)]
 enum ControlMessage {
@@ -506,6 +521,7 @@ impl FlashblocksHandle {
             return Ok(None);
         }
         state.new_publishing_request();
+        let payload_timestamp = state.payload_timestamp;
         let mut send_start = false;
         state.publishing_status.send_modify(|status| match status {
             PublishingStatus::Publishing { authorization } => {
@@ -517,16 +533,14 @@ impl FlashblocksHandle {
                 authorization,
                 active_publishers,
             } => {
-                let most_recent_publisher = active_publishers
-                    .iter()
-                    .map(|(_, timestamp)| *timestamp)
-                    .max()
-                    .unwrap_or_default();
-                if new_authorization
-                    .timestamp
-                    .saturating_sub(most_recent_publisher)
-                    >= MAX_PUBLISH_WAIT_SEC
-                {
+                active_publishers.retain(|publisher| {
+                    publisher_blocks_handover(
+                        publisher,
+                        new_authorization.timestamp,
+                        payload_timestamp,
+                    )
+                });
+                if active_publishers.is_empty() {
                     tracing::warn!(
                         target: "flashblocks::p2p",
                         payload_id = %new_authorization.payload_id,
@@ -701,7 +715,7 @@ impl FlashblocksHandle {
                 } => {
                     stopped = Some(*ours);
                     *status = PublishingStatus::NotPublishing {
-                        active_publishers: vec![(
+                        active_publishers: vec![ActivePublisher::new(
                             authorization.builder_vk,
                             authorization.timestamp,
                         )],
@@ -763,11 +777,15 @@ impl FlashblocksHandle {
         self.check_local_publication(pending.authorization)?;
         state.send_to_all_peers(bytes);
         if matches!(pending.message, ControlMessage::Start) {
+            let payload_timestamp = state.payload_timestamp;
             state.publishing_status.send_modify(|status| {
                 if let PublishingStatus::NotPublishing { active_publishers } = status {
-                    active_publishers.retain(|(_, timestamp)| {
-                        pending.authorization.timestamp.saturating_sub(*timestamp)
-                            < MAX_PUBLISH_WAIT_SEC
+                    active_publishers.retain(|publisher| {
+                        publisher_blocks_handover(
+                            publisher,
+                            pending.authorization.timestamp,
+                            payload_timestamp,
+                        )
                     });
                     if active_publishers.is_empty() {
                         tracing::info!(

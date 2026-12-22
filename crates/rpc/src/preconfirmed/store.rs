@@ -687,6 +687,14 @@ impl PreconfirmedLogStore {
         if state.epoch != epoch {
             return Err(resync(&state, "feed generation changed during snapshot"));
         }
+        if state.sequence != sequence
+            && state
+                .history
+                .front()
+                .is_none_or(|first| sequence < first.event.sequence.saturating_sub(1))
+        {
+            return Err(resync(&state, "event history expired during snapshot"));
+        }
         if let Some(snapshot) = state
             .snapshots
             .iter()
@@ -697,31 +705,41 @@ impl PreconfirmedLogStore {
         if bytes > self.limits.max_snapshot_bytes {
             return Err(FeedError::LimitExceeded("snapshot is too large"));
         }
-        // A slow query must not evict newer snapshots to admit an older view.
-        if state.sequence != sequence {
-            return Err(resync(&state, "feed advanced during snapshot"));
-        }
-        while state.snapshots.len() >= self.limits.max_snapshot_pages
-            || state.snapshot_bytes.saturating_add(bytes) > self.limits.max_snapshot_bytes
+        let mut evict = 0;
+        let mut retained_bytes = state.snapshot_bytes;
+        while state.snapshots.len() - evict >= self.limits.max_snapshot_pages
+            || retained_bytes.saturating_add(bytes) > self.limits.max_snapshot_bytes
         {
-            if let Some(evicted) = state.snapshots.pop_front() {
-                state.snapshot_bytes -= evicted.bytes;
-            }
+            // Delayed queries may reuse spare capacity or evict only older views.
+            let oldest = state
+                .snapshots
+                .get(evict)
+                .filter(|snapshot| snapshot.sequence < sequence)
+                .ok_or_else(|| resync(&state, "snapshot capacity reserved for newer views"))?;
+            retained_bytes -= oldest.bytes;
+            evict += 1;
         }
-        state.next_snapshot = state
+        let id = state
             .next_snapshot
             .checked_add(1)
             .ok_or(FeedError::LimitExceeded("snapshot identifier exhausted"))?;
-        let id = state.next_snapshot;
-        state.snapshot_bytes += bytes;
-        state.snapshots.push_back(Arc::new(Snapshot {
-            id,
-            sequence,
-            view,
-            canonical,
-            validated_at,
-            bytes,
-        }));
+        drop(state.snapshots.drain(..evict));
+        state.next_snapshot = id;
+        state.snapshot_bytes = retained_bytes + bytes;
+        let index = state
+            .snapshots
+            .partition_point(|snapshot| snapshot.sequence < sequence);
+        state.snapshots.insert(
+            index,
+            Arc::new(Snapshot {
+                id,
+                sequence,
+                view,
+                canonical,
+                validated_at,
+                bytes,
+            }),
+        );
         Ok(id)
     }
 

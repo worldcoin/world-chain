@@ -313,6 +313,61 @@ fn snapshot_pages_are_immutable_then_replay_live_updates_without_gaps() {
 }
 
 #[test]
+fn snapshot_captured_before_an_update_can_be_retained_without_evicting_newer_views() {
+    for max_snapshot_pages in [1, 2] {
+        let store = store(FeedLimits {
+            max_page_logs: 1,
+            max_snapshot_pages,
+            ..Default::default()
+        });
+        store
+            .apply_validated(block(1, 0, &[1, 2]), Instant::now())
+            .unwrap();
+        let (epoch, sequence, view, canonical, validated_at) = {
+            let state = store.inner.lock();
+            (
+                state.epoch,
+                state.sequence,
+                state.current.clone().unwrap(),
+                state.canonical,
+                state.last_validated,
+            )
+        };
+
+        store
+            .apply_validated(block(1, 1, &[1, 2, 3]), Instant::now())
+            .unwrap();
+        let newer = query(&store);
+        let delayed = store.retain_snapshot(epoch, sequence, view, canonical, validated_at);
+        if max_snapshot_pages == 1 {
+            assert!(matches!(delayed, Err(FeedError::ResyncRequired { .. })));
+        } else {
+            let cursor = Cursor {
+                version: API_VERSION,
+                epoch,
+                filter: filter_hash(&Filter::new()),
+                sequence,
+                offset: 1,
+                snapshot: Some(delayed.expect("retain captured view while replay is available")),
+            }
+            .encode()
+            .unwrap();
+            let last = poll(&store, &cursor, None);
+            assert_eq!(ids(&last), vec![B256::with_last_byte(2)]);
+            assert!(last.has_more);
+            assert_eq!(
+                ids(&poll(&store, &last.cursor, None)),
+                vec![B256::with_last_byte(3)]
+            );
+        }
+        assert_eq!(
+            ids(&poll(&store, &newer.cursor, None)),
+            vec![B256::with_last_byte(2)]
+        );
+    }
+}
+
+#[test]
 fn complete_snapshots_are_not_cached_and_pagination_eviction_is_explicit() {
     let store = store(FeedLimits {
         max_page_logs: 2,
