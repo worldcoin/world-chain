@@ -37,7 +37,7 @@ pub fn world_chain_validator()
         .no_cancun()
         .build(InMemoryBlobStore::default());
     let validator = OpTransactionValidator::new(validator).require_l1_data_gas_fee(false);
-    let root_validator = WorldChainRootValidator::new(client, DEV_WORLD_ID).unwrap();
+    let root_validator = WorldChainRootValidator::new(client, DEV_WORLD_ID);
     validator.client().add_account(
         PBH_DEV_ENTRYPOINT,
         ExtendedAccount::new(0, alloy_primitives::U256::ZERO).extend_storage(vec![

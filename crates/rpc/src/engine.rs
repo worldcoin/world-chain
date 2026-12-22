@@ -7,13 +7,14 @@ use alloy_rpc_types_engine::{
 use jsonrpsee::{proc_macros::rpc, types::ErrorObject};
 use jsonrpsee_core::{RpcResult, async_trait, server::RpcModule};
 use op_alloy_rpc_types_engine::OpExecutionPayloadV4;
-use reth_node_api::{EngineApiValidator, EngineTypes};
+use reth_node_api::{EngineApiValidator, EngineTypes, PayloadAttributes};
 use reth_optimism_node::{OpEngineTypes, payload::OpPayloadAttrs};
 use reth_optimism_rpc::{OpEngineApi, OpEngineApiServer};
 use reth_provider::{BalProvider, BlockReader, HeaderProvider, StateProviderFactory};
 use reth_rpc_api::IntoEngineApiRpcModule;
 use reth_transaction_pool::TransactionPool;
 use tracing::trace;
+use world_chain_p2p::protocol::handler::FlashblocksHandle;
 use world_chain_primitives::{
     p2p::Authorization,
     payload_id::{force_op_payload_id_v3, op_reth_payload_id_v4_lookup},
@@ -24,8 +25,8 @@ use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
 pub struct OpEngineApiExt<Provider, Pool, Validator> {
     /// The inner [`OpEngineApi`] instance that this extension wraps.
     inner: OpEngineApi<Provider, Pool, Validator>,
-    /// A (optional) watch channel notifier to the jobs generator.
-    to_jobs_generator: Option<tokio::sync::watch::Sender<Option<Authorization>>>,
+    /// Shares in-flight build grants with the payload generator.
+    flashblocks: Option<FlashblocksHandle>,
     /// An (optional) handle to the [`FlashblocksExecutionCoordinator`]
     ///  - `Some` when flashblocks is enabled, `None` otherwise.
     pending_state: Option<FlashblocksExecutionCoordinator>,
@@ -35,12 +36,12 @@ impl<Provider, Pool, Validator> OpEngineApiExt<Provider, Pool, Validator> {
     /// Creates a new instance of [`OpEngineApiExt`], and spawns a task to handle incoming flashblocks.
     pub fn new(
         inner: OpEngineApi<Provider, Pool, Validator>,
-        to_jobs_generator: Option<tokio::sync::watch::Sender<Option<Authorization>>>,
+        flashblocks: Option<FlashblocksHandle>,
         pending_state: Option<FlashblocksExecutionCoordinator>,
     ) -> Self {
         Self {
             inner,
-            to_jobs_generator,
+            flashblocks,
             pending_state,
         }
     }
@@ -119,12 +120,6 @@ where
         fork_choice_state: ForkchoiceState,
         payload_attributes: Option<OpPayloadAttrs>,
     ) -> RpcResult<ForkchoiceUpdated> {
-        // Send an empty authorization to the jobs generator if payload attributes are provided
-        if let (Some(to_jobs_gen), Some(_)) = (self.to_jobs_generator.as_ref(), &payload_attributes)
-        {
-            to_jobs_gen.send_modify(|b| *b = None)
-        }
-
         let mut response = self
             .inner
             .fork_choice_updated_v3(fork_choice_state, payload_attributes)
@@ -262,9 +257,18 @@ where
             ));
         }
 
-        if let (Some(a), Some(to_jobs_gen)) = (authorization, self.to_jobs_generator.as_ref()) {
-            to_jobs_gen.send_modify(|b| *b = Some(a))
-        }
+        let _grant = match (
+            self.flashblocks.as_ref(),
+            payload_attributes.as_ref(),
+            authorization,
+        ) {
+            (Some(flashblocks), Some(attrs), Some(grant)) => flashblocks.hold_build_authorization(
+                attrs.payload_id(&fork_choice_state.head_block_hash),
+                attrs.timestamp(),
+                grant,
+            ),
+            _ => None,
+        };
 
         let mut response = self
             .inner

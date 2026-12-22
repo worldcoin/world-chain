@@ -2,7 +2,9 @@ use crate::{
     payload_builder_metrics::{PayloadBuildRejectionReason, PayloadBuildTaskOutcome},
     traits::{context::PayloadBuilderCtx, context_builder::PayloadBuilderCtxBuilder},
 };
-use alloy_consensus::{Block, SignableTransaction, Transaction, transaction::SignerRecoverable};
+use alloy_consensus::{
+    Block, SignableTransaction, Transaction, TxReceipt, transaction::SignerRecoverable,
+};
 use alloy_eips::{Encodable2718, Typed2718};
 use alloy_network::TransactionBuilder;
 use alloy_primitives::{Address, U256};
@@ -291,18 +293,25 @@ where
                 return Ok(Some(()));
             }
 
-            // If the transaction is verified, check if it can be added within the verified gas limit
-            if let Some(payloads) = pooled_tx.pbh_payload() {
-                if info.cumulative_gas_used + tx.gas_limit() > verified_gas_limit {
+            let pbh = if let Some(payloads) = pooled_tx.pbh_payload().filter(|p| !p.is_empty()) {
+                let mut spend_gas = COLD_SSTORE_GAS * payloads.len() as u64;
+                if spent_nullifier_hashes.is_empty() {
+                    spend_gas += FIXED_GAS;
+                }
+                let tx_gas = info.cumulative_gas_used.saturating_add(tx.gas_limit());
+                let Some(limit_after_spend) = effective_gas_limit
+                    .checked_sub(spend_gas)
+                    .filter(|limit| tx_gas <= verified_gas_limit.min(*limit))
+                else {
                     attempt_metrics
                         .increment_rejection(PayloadBuildRejectionReason::VerifiedGasLimit);
                     best_txs.mark_invalid(tx.signer(), tx.nonce());
                     continue;
-                }
+                };
 
                 if payloads
                     .iter()
-                    .any(|payload| !spent_nullifier_hashes.insert(payload.nullifier_hash))
+                    .any(|payload| spent_nullifier_hashes.contains(&payload.nullifier_hash))
                 {
                     attempt_metrics
                         .increment_rejection(PayloadBuildRejectionReason::DuplicateNullifier);
@@ -310,7 +319,10 @@ where
                     invalid_txs.push(*pooled_tx.hash());
                     continue;
                 }
-            }
+                Some((payloads, limit_after_spend))
+            } else {
+                None
+            };
 
             let tx_execution_started = Instant::now();
 
@@ -318,12 +330,16 @@ where
             attempt_metrics.record_transaction_execution_duration(tx_execution_started.elapsed());
             let gas_used = match execution_result {
                 Ok(res) => {
-                    if let Some(payloads) = pooled_tx.pbh_payload() {
-                        if spent_nullifier_hashes.len() == payloads.len() {
-                            effective_gas_limit -= FIXED_GAS
-                        }
-
-                        effective_gas_limit -= COLD_SSTORE_GAS * payloads.len() as u64;
+                    if let Some((payloads, limit_after_spend)) = pbh
+                        && builder
+                            .executor()
+                            .receipts()
+                            .last()
+                            .is_some_and(TxReceipt::status)
+                    {
+                        spent_nullifier_hashes
+                            .extend(payloads.iter().map(|payload| payload.nullifier_hash));
+                        effective_gas_limit = limit_after_spend;
                     }
                     res
                 }

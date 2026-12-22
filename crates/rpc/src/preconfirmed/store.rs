@@ -32,7 +32,7 @@ struct State {
     epoch: B256,
     sequence: u64,
     canonical: CanonicalCheckpoint,
-    current: Option<Arc<PreparedLogBlock>>,
+    current: Option<(Arc<PreparedLogBlock>, usize)>,
     last_validated: Option<Instant>,
     unavailable: bool,
     history: VecDeque<Arc<StoredEvent>>,
@@ -49,15 +49,13 @@ struct StoredEvent {
     bytes: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Snapshot {
     id: u64,
     sequence: u64,
-    filter_hash: B256,
-    view: Option<PreconfirmedView>,
+    view: Arc<PreparedLogBlock>,
     canonical: CanonicalCheckpoint,
     validated_at: Option<Instant>,
-    logs: Vec<PreconfirmedLog>,
     bytes: usize,
 }
 
@@ -166,7 +164,7 @@ impl PreconfirmedLogStore {
                 });
             }
             let mut start = 0;
-            if let Some(previous) = state.current.clone() {
+            if let Some((previous, _)) = state.current.clone() {
                 let same_payload = previous.view.payload_id == block.view.payload_id
                     && previous.view.parent_hash == block.view.parent_hash;
                 if same_payload && previous.view.flashblock_index == block.view.flashblock_index {
@@ -222,7 +220,7 @@ impl PreconfirmedLogStore {
                 block.logs[start..].to_vec(),
                 None,
             )?;
-            state.current = Some(Arc::new(block));
+            state.current = Some((Arc::new(block), bytes));
             state.last_validated = Some(validated_at);
             state.unavailable = false;
             state.last_status = status(state, &self.limits, Instant::now());
@@ -257,7 +255,7 @@ impl PreconfirmedLogStore {
                 return Err(resync(state, "canonical update belongs to another chain"));
             }
             state.canonical = checkpoint;
-            if let Some(current) = state.current.take() {
+            if let Some((current, _)) = state.current.take() {
                 let accepted = committed
                     .iter()
                     .find(|block| block.view.block_number == current.view.block_number)
@@ -462,7 +460,7 @@ impl PreconfirmedLogStore {
             version: API_VERSION,
             chain_id,
             status: current_status,
-            view: current.as_ref().map(|block| block.view.clone()),
+            view: current.as_ref().map(|(block, _)| block.view.clone()),
             canonical,
             events: Vec::new(),
             cursor: String::new(),
@@ -470,44 +468,31 @@ impl PreconfirmedLogStore {
             view_age_ms: age_ms(last_validated),
         };
         if cursor.is_none() || snapshot.is_some() {
-            let is_new = snapshot.is_none();
-            let mut snapshot = if let Some(snapshot) = snapshot {
-                let cursor = cursor
+            if let Some(snapshot) = &snapshot {
+                if cursor
                     .as_ref()
-                    .ok_or(FeedError::InvalidCursor("missing snapshot cursor"))?;
-                if snapshot.sequence != cursor.sequence || snapshot.filter_hash != filter_hash {
+                    .is_none_or(|cursor| cursor.sequence != snapshot.sequence)
+                {
                     return Err(FeedError::InvalidCursor("snapshot scope does not match"));
                 }
-                snapshot
-            } else {
-                let logs = current
-                    .as_ref()
-                    .map(|block| matching(&block.logs, &filter))
-                    .unwrap_or_default();
-                let bytes = serialized_size(&logs)?;
-                Arc::new(Snapshot {
-                    id: 0,
-                    sequence,
-                    filter_hash,
-                    view: response.view.clone(),
-                    canonical,
-                    validated_at: last_validated,
-                    logs,
-                    bytes,
-                })
-            };
-            let offset = cursor
+                next.sequence = snapshot.sequence;
+                response.view = Some(snapshot.view.view.clone());
+                response.canonical = snapshot.canonical;
+                response.view_age_ms = age_ms(snapshot.validated_at);
+            }
+            let view = snapshot
                 .as_ref()
-                .map(|cursor| cursor.offset)
-                .unwrap_or_default();
-            if offset > snapshot.logs.len() || (!is_new && offset == snapshot.logs.len()) {
+                .map(|snapshot| &snapshot.view)
+                .or_else(|| current.as_ref().map(|(block, _)| block));
+            let validated_at = snapshot
+                .as_ref()
+                .map_or(last_validated, |snapshot| snapshot.validated_at);
+            let logs = view.map_or_else(Vec::new, |view| matching(&view.logs, &filter));
+            let offset = cursor.as_ref().map_or(0, |cursor| cursor.offset);
+            if offset > logs.len() || (snapshot.is_some() && offset == logs.len()) {
                 return Err(FeedError::InvalidCursor("snapshot offset is out of range"));
             }
-            next.sequence = snapshot.sequence;
-            response.view = snapshot.view.clone();
-            response.canonical = snapshot.canonical;
-            response.view_age_ms = age_ms(snapshot.validated_at);
-            if let Some(validated_at) = snapshot.validated_at {
+            if let Some(validated_at) = validated_at {
                 metrics::gauge!("worldchain.preconfirmed.snapshot_age_seconds").set(
                     Instant::now()
                         .saturating_duration_since(validated_at)
@@ -515,9 +500,9 @@ impl PreconfirmedLogStore {
                 );
             }
             let mut event = PreconfirmedLogEvent {
-                sequence: snapshot.sequence,
+                sequence: next.sequence,
                 kind: LogEventKind::Snapshot,
-                view: snapshot.view.clone(),
+                view: response.view.clone(),
                 logs: Vec::new(),
                 reason: None,
             };
@@ -526,26 +511,17 @@ impl PreconfirmedLogStore {
             let complete_cursor_bytes = next.encode()?.len();
             let full_bytes = envelope_bytes
                 .saturating_add(event_bytes)
-                .saturating_add(snapshot.bytes.saturating_sub(2))
+                .saturating_add(serialized_size(&logs)?.saturating_sub(2))
                 .saturating_add(complete_cursor_bytes);
-            if is_new && (snapshot.logs.len() > limit || full_bytes > self.limits.max_page_bytes) {
-                let mut state = self.inner.lock();
-                if state.epoch != epoch {
-                    return Err(resync(&state, "feed generation changed during snapshot"));
-                }
-                state.next_snapshot = state
-                    .next_snapshot
-                    .checked_add(1)
-                    .ok_or(FeedError::LimitExceeded("snapshot identifier exhausted"))?;
-                Arc::make_mut(&mut snapshot).id = state.next_snapshot;
-            }
-            let mut partial = next.clone();
-            partial.snapshot = Some(snapshot.id);
-            partial.offset = snapshot.logs.len().saturating_sub(1);
-            let cursor_bytes = if is_new && snapshot.id == 0 {
-                complete_cursor_bytes
-            } else {
+            let needs_partial_cursor =
+                offset != 0 || logs.len() > limit || full_bytes > self.limits.max_page_bytes;
+            let cursor_bytes = if needs_partial_cursor {
+                let mut partial = next.clone();
+                partial.snapshot = Some(snapshot.as_ref().map_or(u64::MAX, |snapshot| snapshot.id));
+                partial.offset = logs.len().saturating_sub(1);
                 complete_cursor_bytes.max(partial.encode()?.len())
+            } else {
+                complete_cursor_bytes
             };
             let reserve = envelope_bytes
                 .saturating_add(event_bytes)
@@ -557,37 +533,23 @@ impl PreconfirmedLogStore {
                     .ok_or(FeedError::LimitExceeded(
                         "snapshot metadata exceeds the response byte limit",
                     ))?;
-            let (logs, consumed) = page_logs(&snapshot.logs[offset..], limit, budget)?.ok_or(
+            let (page, consumed) = page_logs(&logs[offset..], limit, budget)?.ok_or(
                 FeedError::LimitExceeded("one log exceeds the response byte limit"),
             )?;
-            event.logs = logs;
+            event.logs = page;
             response.events.push(event);
-            if offset + consumed < snapshot.logs.len() {
-                next.snapshot = Some(snapshot.id);
+            if offset + consumed < logs.len() {
+                let id = if let Some(snapshot) = snapshot {
+                    snapshot.id
+                } else {
+                    let view = current.ok_or(FeedError::InvalidCursor("missing snapshot view"))?;
+                    self.retain_snapshot(epoch, sequence, view, canonical, last_validated)?
+                };
+                next.snapshot = Some(id);
                 next.offset = offset + consumed;
                 response.has_more = true;
-                if is_new {
-                    let mut state = self.inner.lock();
-                    if state.epoch != epoch {
-                        return Err(resync(&state, "feed generation changed during snapshot"));
-                    }
-                    while !state.snapshots.is_empty()
-                        && (state.snapshots.len() >= self.limits.max_snapshot_pages
-                            || state.snapshot_bytes.saturating_add(snapshot.bytes)
-                                > self.limits.max_snapshot_bytes)
-                    {
-                        if let Some(evicted) = state.snapshots.pop_front() {
-                            state.snapshot_bytes -= evicted.bytes;
-                        }
-                    }
-                    if snapshot.bytes > self.limits.max_snapshot_bytes {
-                        return Err(FeedError::LimitExceeded("snapshot is too large"));
-                    }
-                    state.snapshot_bytes += snapshot.bytes;
-                    state.snapshots.push_back(snapshot.clone());
-                }
             } else {
-                response.has_more = sequence > snapshot.sequence;
+                response.has_more = sequence > next.sequence;
             }
         } else if let Some(cursor) = cursor {
             if let Some(first) = history.first() {
@@ -710,6 +672,75 @@ impl PreconfirmedLogStore {
         metrics::counter!("worldchain.preconfirmed.resets", "reason" => format!("{reason:?}"))
             .increment(1);
         Ok(())
+    }
+
+    fn retain_snapshot(
+        &self,
+        epoch: B256,
+        sequence: u64,
+        view: (Arc<PreparedLogBlock>, usize),
+        canonical: CanonicalCheckpoint,
+        validated_at: Option<Instant>,
+    ) -> Result<u64, FeedError> {
+        let (view, bytes) = view;
+        let mut state = self.inner.lock();
+        if state.epoch != epoch {
+            return Err(resync(&state, "feed generation changed during snapshot"));
+        }
+        if state.sequence != sequence
+            && state
+                .history
+                .front()
+                .is_none_or(|first| sequence < first.event.sequence.saturating_sub(1))
+        {
+            return Err(resync(&state, "event history expired during snapshot"));
+        }
+        if let Some(snapshot) = state
+            .snapshots
+            .iter()
+            .find(|snapshot| snapshot.sequence == sequence)
+        {
+            return Ok(snapshot.id);
+        }
+        if bytes > self.limits.max_snapshot_bytes {
+            return Err(FeedError::LimitExceeded("snapshot is too large"));
+        }
+        let mut evict = 0;
+        let mut retained_bytes = state.snapshot_bytes;
+        while state.snapshots.len() - evict >= self.limits.max_snapshot_pages
+            || retained_bytes.saturating_add(bytes) > self.limits.max_snapshot_bytes
+        {
+            // Delayed queries may reuse spare capacity or evict only older views.
+            let oldest = state
+                .snapshots
+                .get(evict)
+                .filter(|snapshot| snapshot.sequence < sequence)
+                .ok_or_else(|| resync(&state, "snapshot capacity reserved for newer views"))?;
+            retained_bytes -= oldest.bytes;
+            evict += 1;
+        }
+        let id = state
+            .next_snapshot
+            .checked_add(1)
+            .ok_or(FeedError::LimitExceeded("snapshot identifier exhausted"))?;
+        drop(state.snapshots.drain(..evict));
+        state.next_snapshot = id;
+        state.snapshot_bytes = retained_bytes + bytes;
+        let index = state
+            .snapshots
+            .partition_point(|snapshot| snapshot.sequence < sequence);
+        state.snapshots.insert(
+            index,
+            Arc::new(Snapshot {
+                id,
+                sequence,
+                view,
+                canonical,
+                validated_at,
+                bytes,
+            }),
+        );
+        Ok(id)
     }
 
     fn append_locked(

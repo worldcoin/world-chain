@@ -37,7 +37,6 @@ use world_chain_p2p::{
         recorder::FlashblocksRecorderConfig,
     },
 };
-use world_chain_primitives::p2p::Authorization;
 use world_chain_rpc::eth::FlashblocksEthApiBuilder;
 
 use crossbeam_channel::{Receiver, Sender};
@@ -501,14 +500,6 @@ where
                         .map(|flashblocks_components_ctx| {
                             flashblocks_components_ctx.flashblocks_state.clone()
                         }),
-                    components_context
-                        .as_ref()
-                        .map(|flashblocks_components_ctx| {
-                            flashblocks_components_ctx
-                                .to_jobs_generator
-                                .clone()
-                                .subscribe()
-                        }),
                     override_authorizer_sk,
                     force_publish,
                     Duration::from_millis(flashblocks_interval),
@@ -527,12 +518,6 @@ where
             flashblocks_handle: self.components_context.as_ref().map(
                 |flashblocks_components_ctx| flashblocks_components_ctx.flashblocks_handle.clone(),
             ),
-            to_jobs_generator: self
-                .components_context
-                .as_ref()
-                .map(|flashblocks_components_ctx| {
-                    flashblocks_components_ctx.to_jobs_generator.clone()
-                }),
             authorizer_vk: self
                 .components_context
                 .as_ref()
@@ -603,7 +588,6 @@ where
 pub struct FlashblocksComponentsContext {
     pub flashblocks_handle: FlashblocksHandle,
     pub flashblocks_state: FlashblocksExecutionCoordinator,
-    pub to_jobs_generator: tokio::sync::watch::Sender<Option<Authorization>>,
     pub authorizer_vk: VerifyingKey,
 }
 
@@ -699,12 +683,9 @@ impl FlashblocksComponentsContext {
         let flashblocks_state =
             FlashblocksExecutionCoordinator::new(flashblocks_handle.clone(), pending_block);
 
-        let (to_jobs_generator, _) = tokio::sync::watch::channel(None);
-
         Self {
             flashblocks_state,
             flashblocks_handle,
-            to_jobs_generator,
             authorizer_vk,
         }
     }

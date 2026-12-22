@@ -131,6 +131,164 @@ async fn test_can_build_pbh_payload() -> eyre::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_pbh_spends_only_nullifiers_from_executed_bundles() -> eyre::Result<()> {
+    use alloy_consensus::Transaction;
+    use alloy_eips::eip2718::Decodable2718;
+    use alloy_sol_types::{SolCall, SolValue};
+    use world_chain_test_utils::{
+        PBH_DEV_ENTRYPOINT,
+        bindings::IPBHEntryPoint::{PBHPayload, handleAggregatedOpsCall},
+    };
+    alloy_sol_types::sol! { function spendNullifierHashes(uint256[] _nullifierHashes); }
+
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .nodes(1)
+        .flashblocks(false)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    let chain_id = CHAIN_SPEC.chain_id();
+    let first = OpTxEnvelope::decode_2718(
+        &mut raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, chain_id)
+            .await
+            .as_ref(),
+    )?;
+    let second = OpTxEnvelope::decode_2718(
+        &mut raw_pbh_bundle_bytes(1, 0, 0, U256::ZERO, chain_id)
+            .await
+            .as_ref(),
+    )?;
+    let mut first_call = handleAggregatedOpsCall::abi_decode(first.input())?;
+    let mut second_call = handleAggregatedOpsCall::abi_decode(second.input())?;
+    let first_group = first_call
+        ._0
+        .pop()
+        .ok_or_else(|| eyre!("missing first bundle group"))?;
+    let mut second_group = second_call
+        ._0
+        .pop()
+        .ok_or_else(|| eyre!("missing second bundle group"))?;
+    let mut payloads = Vec::<PBHPayload>::abi_decode(&second_group.signature)?;
+    let fresh = payloads[0].nullifierHash;
+    let duplicate = Vec::<PBHPayload>::abi_decode(&first_group.signature)?
+        .pop()
+        .ok_or_else(|| eyre!("missing first operation proof"))?;
+    let original = duplicate.nullifierHash;
+    assert_ne!(fresh, original);
+    payloads.push(duplicate);
+    second_group.userOps.extend(first_group.userOps);
+    second_group.signature = payloads.abi_encode().into();
+    second_call._0.push(second_group);
+
+    let mut first_request = tx(
+        chain_id,
+        Some(first.input().clone()),
+        0,
+        PBH_DEV_ENTRYPOINT,
+        500_000,
+    );
+    first_request.max_priority_fee_per_gas = Some(2_000_000_000);
+    first_request.max_fee_per_gas = Some(100_000_000_000);
+    let first_wallet = EthereumWallet::from(signer(0));
+    let first = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        first_request,
+        &first_wallet,
+    )
+    .await?;
+    let mut second_request = tx(
+        chain_id,
+        Some(second_call.abi_encode().into()),
+        0,
+        PBH_DEV_ENTRYPOINT,
+        1_000_000,
+    );
+    second_request.max_priority_fee_per_gas = Some(1_000_000_000);
+    second_request.max_fee_per_gas = Some(100_000_000_000);
+    let second_wallet = EthereumWallet::from(signer(1));
+    let second = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        second_request,
+        &second_wallet,
+    )
+    .await?;
+
+    let first_hash = node.rpc.inject_tx(first.encoded_2718().into()).await?;
+    let skipped_hash = node.rpc.inject_tx(second.encoded_2718().into()).await?;
+    let payload = node.advance_block().await?;
+    let txs = &payload.block().body().transactions;
+    assert!(txs.iter().any(|tx| *tx.tx_hash() == first_hash));
+    assert!(!txs.iter().any(|tx| *tx.tx_hash() == skipped_hash));
+    let (spend_hash, spend) = txs
+        .iter()
+        .find_map(|tx| {
+            spendNullifierHashesCall::abi_decode(tx.input())
+                .ok()
+                .map(|call| (B256::from(*tx.tx_hash()), call))
+        })
+        .expect("builder generated its spend transaction");
+    assert_eq!(spend._nullifierHashes, vec![original]);
+    node.assert_new_block(spend_hash, payload.block().hash(), payload.block().number)
+        .await?;
+    use reth_provider::ReceiptProvider;
+    let receipt = node
+        .inner
+        .provider
+        .receipt_by_hash(spend_hash)?
+        .expect("included spend receipt");
+    assert!(alloy_consensus::TxReceipt::status(&receipt));
+    let accepted = node
+        .inner
+        .provider
+        .receipt_by_hash(first_hash)?
+        .expect("included PBH receipt");
+    assert!(alloy_consensus::TxReceipt::status(&accepted));
+    assert!(node.inner.provider.receipt_by_hash(skipped_hash)?.is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_reverted_pbh_bundle_does_not_spend_its_nullifier() -> eyre::Result<()> {
+    use alloy_consensus::TxReceipt;
+    use reth_provider::ReceiptProvider;
+    use world_chain_chainspec::WorldChainSpecBuilder;
+    use world_chain_test_utils::PBH_DEV_ENTRYPOINT;
+
+    let mut genesis = CHAIN_SPEC.genesis().clone();
+    let pbh = genesis
+        .alloc
+        .get_mut(&PBH_DEV_ENTRYPOINT)
+        .ok_or_else(|| eyre!("missing dev PBH entrypoint"))?;
+    // Keep the pool's PBH configuration and have the entrypoint revert in the EVM.
+    pbh.code = Some(alloy_primitives::bytes!("60006000fd"));
+    let spec = WorldChainSpecBuilder::default()
+        .chain(CHAIN_SPEC.chain)
+        .genesis(genesis)
+        .karst_activated()
+        .build();
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .nodes(1)
+        .flashblocks(false)
+        .chain_spec(Arc::new(spec))
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    let bundle = raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, CHAIN_SPEC.chain_id()).await;
+    let hash = node.rpc.inject_tx(bundle).await?;
+    let payload = node.advance_block().await?;
+    node.assert_new_block(hash, payload.block().hash(), payload.block().number)
+        .await?;
+    let receipt = node
+        .inner
+        .provider
+        .receipt_by_hash(hash)?
+        .expect("included PBH receipt");
+    assert!(!receipt.status());
+    assert_eq!(payload.block().body().transactions.len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_transaction_pool_ordering() -> eyre::Result<()> {
     reth_tracing::init_test_tracing();
 

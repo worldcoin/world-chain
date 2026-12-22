@@ -303,6 +303,74 @@ fn waiting_job() -> FlashblocksPayloadJob<Builder> {
 }
 
 #[tokio::test]
+async fn publication_ticks_keep_the_build_for_the_unchanged_prefix() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.committed_payload = CommittedPayloadState::from(job.best_payload.clone());
+    let committed = job.builder.payload.block().hash();
+    let (built_tx, built_rx) = oneshot::channel();
+    let (access_tx, access_rx) = oneshot::channel();
+    drop(access_tx);
+    let cancel = CancelOnDrop::default();
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        cancel.clone(),
+        built_rx,
+        access_rx,
+    ));
+
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    for _ in 0..3 {
+        job.flashblock_deadline
+            .as_mut()
+            .reset(tokio::time::Instant::now() - Duration::from_secs(1));
+        assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
+        assert!(!cancel.is_cancelled());
+        assert_eq!(job.block_index, 0);
+    }
+
+    let block = SealedBlock::seal_slow(Block {
+        header: Header {
+            number: 1,
+            timestamp: 1,
+            extra_data: vec![1].into(),
+            ..Default::default()
+        },
+        body: Default::default(),
+    });
+    let updated = block.hash();
+    assert_ne!(committed, updated);
+    let payload = OpBuiltPayload::new(job.config.payload_id(), Arc::new(block), U256::ZERO, None);
+    assert!(
+        built_tx
+            .send(Ok(BuildOutcome::Better {
+                payload,
+                cached_reads: Default::default(),
+            }))
+            .is_ok()
+    );
+    job.flashblock_deadline
+        .as_mut()
+        .reset(tokio::time::Instant::now() - Duration::from_secs(1));
+    assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
+    assert_eq!(
+        job.best_payload.0.payload().unwrap().block().hash(),
+        updated
+    );
+    job.flashblock_deadline
+        .as_mut()
+        .reset(tokio::time::Instant::now() - Duration::from_secs(1));
+    assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
+    assert_eq!(
+        job.committed_payload.payload().unwrap().block().hash(),
+        updated
+    );
+    assert_eq!(job.block_index, 1);
+}
+
+#[tokio::test]
 async fn completed_build_wakes_overdue_publication() {
     let mut job = waiting_job();
     job.p2p_handler

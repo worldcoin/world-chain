@@ -179,8 +179,9 @@ expired, or foreign cursor does not repair it.
 Current defaults are: 5 seconds without a newly validated view before stale;
 256 retained events / 8 MiB history; 32,768 logs / 8 MiB per view; 1,000 logs /
 512 KiB per response; 8 retained paginated snapshots / 16 MiB total; 128 combined
-address/topic alternatives; 8 concurrent queries and 64 active subscriptions
-shared by the node's feed. Pages can be smaller than the requested `limit`.
+address/topic alternatives; 8 concurrent queries, 8 active subscriptions per
+WebSocket connection, and 64 active subscriptions per node. Pages can be smaller
+than the requested `limit`.
 These are implementation bounds, not a durability or delivery guarantee.
 
 Subscriptions permit at most 1 MiB per notification, an 8-message connection

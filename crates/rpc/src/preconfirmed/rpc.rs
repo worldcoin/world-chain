@@ -1,6 +1,7 @@
 //! Optional JSON-RPC transport for resumable preconfirmed logs.
 
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -8,10 +9,11 @@ use std::{
 use alloy_rpc_types::Filter;
 use jsonrpsee::{
     PendingSubscriptionSink, SubscriptionSink,
-    core::{RpcResult, SubscriptionResult, async_trait},
+    core::{RpcResult, SubscriptionResult, async_trait, server::ConnectionId},
     proc_macros::rpc,
     types::ErrorObjectOwned,
 };
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, watch};
 use tracing::warn;
@@ -22,9 +24,40 @@ use super::{
 };
 
 const MAX_SUBSCRIPTIONS: usize = 64;
+const MAX_CONNECTION_SUBSCRIPTIONS: usize = 8;
 const MAX_NOTIFICATION_BYTES: usize = 1024 * 1024;
 const MAX_QUEUED_NOTIFICATIONS: usize = 8;
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct ConnectionSubscription<'a> {
+    counts: &'a Mutex<HashMap<ConnectionId, usize>>,
+    id: ConnectionId,
+}
+
+impl<'a> ConnectionSubscription<'a> {
+    fn acquire(counts: &'a Mutex<HashMap<ConnectionId, usize>>, id: ConnectionId) -> Option<Self> {
+        let mut active = counts.lock();
+        let count = active.entry(id).or_default();
+        if *count >= MAX_CONNECTION_SUBSCRIPTIONS {
+            return None;
+        }
+        *count += 1;
+        Some(Self { counts, id })
+    }
+}
+
+impl Drop for ConnectionSubscription<'_> {
+    fn drop(&mut self) {
+        let mut active = self.counts.lock();
+        if let std::collections::hash_map::Entry::Occupied(mut count) = active.entry(self.id) {
+            if *count.get() == 1 {
+                count.remove();
+            } else {
+                *count.get_mut() -= 1;
+            }
+        }
+    }
+}
 
 struct ActiveSubscription;
 
@@ -76,6 +109,7 @@ pub trait PreconfirmedLogsSubscriptionApi {
 pub struct PreconfirmedLogsRpc {
     store: PreconfirmedLogStore,
     subscriptions: Arc<Semaphore>,
+    connection_subscriptions: Arc<Mutex<HashMap<ConnectionId, usize>>>,
 }
 
 impl PreconfirmedLogsRpc {
@@ -83,6 +117,7 @@ impl PreconfirmedLogsRpc {
         Self {
             store,
             subscriptions: Arc::new(Semaphore::new(MAX_SUBSCRIPTIONS)),
+            connection_subscriptions: Arc::default(),
         }
     }
 
@@ -162,6 +197,22 @@ impl PreconfirmedLogsSubscriptionApiServer for PreconfirmedLogsRpc {
         filter: Filter,
         options: Option<QueryOptions>,
     ) -> SubscriptionResult {
+        let Some(_connection) = ConnectionSubscription::acquire(
+            &self.connection_subscriptions,
+            pending.connection_id(),
+        ) else {
+            metrics::counter!("worldchain.preconfirmed.subscription_rejections", "reason" => "connection_capacity")
+                .increment(1);
+            reject(
+                pending,
+                rpc_error(FeedError::LimitExceeded(
+                    "too many subscriptions on this connection",
+                )),
+            )
+            .await;
+            return Ok(());
+        };
+
         let Ok(_permit) = self.subscriptions.clone().try_acquire_owned() else {
             metrics::counter!("worldchain.preconfirmed.subscription_rejections", "reason" => "capacity")
                 .increment(1);
@@ -488,6 +539,85 @@ mod tests {
             .await
             .expect_err("other namespaces' subscription kinds are not supported");
         assert!(matches!(error, MethodsError::JsonRpc(error) if error.code() == -32602));
+    }
+
+    #[tokio::test]
+    async fn websocket_client_cannot_consume_the_shared_subscription_budget() {
+        use jsonrpsee::{
+            core::client::SubscriptionClientT, server::ServerBuilder, ws_client::WsClientBuilder,
+        };
+
+        let api = api();
+        advance(&api, 0);
+        let server = ServerBuilder::default().build("127.0.0.1:0").await.unwrap();
+        let address = format!("ws://{}", server.local_addr().unwrap());
+        let handle = server.start(PreconfirmedLogsSubscriptionApiServer::into_rpc(api.clone()));
+        let sender = WsClientBuilder::default().build(&address).await.unwrap();
+        let other = WsClientBuilder::default().build(&address).await.unwrap();
+        let params = || rpc_params!["preconfirmedLogs", Filter::default()];
+        let mut held = Vec::new();
+
+        for _ in 0..MAX_CONNECTION_SUBSCRIPTIONS {
+            let mut subscription = sender
+                .subscribe::<SubscriptionNotification, _>(
+                    "worldchain_subscribe",
+                    params(),
+                    "worldchain_unsubscribe",
+                )
+                .await
+                .unwrap();
+            assert!(matches!(
+                subscription.next().await.unwrap().unwrap(),
+                SubscriptionNotification::Update { .. }
+            ));
+            held.push(subscription);
+        }
+        let refused = sender
+            .subscribe::<SubscriptionNotification, _>(
+                "worldchain_subscribe",
+                params(),
+                "worldchain_unsubscribe",
+            )
+            .await;
+        assert!(refused.err().unwrap().to_string().contains("-32052"));
+        let mut independent = other
+            .subscribe::<SubscriptionNotification, _>(
+                "worldchain_subscribe",
+                params(),
+                "worldchain_unsubscribe",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            independent.next().await.unwrap().unwrap(),
+            SubscriptionNotification::Update { .. }
+        ));
+        assert_eq!(
+            api.subscriptions.available_permits(),
+            MAX_SUBSCRIPTIONS - MAX_CONNECTION_SUBSCRIPTIONS - 1
+        );
+
+        held.pop().unwrap().unsubscribe().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while api.subscriptions.available_permits()
+                != MAX_SUBSCRIPTIONS - MAX_CONNECTION_SUBSCRIPTIONS
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            sender
+                .subscribe::<SubscriptionNotification, _>(
+                    "worldchain_subscribe",
+                    params(),
+                    "worldchain_unsubscribe",
+                )
+                .await
+                .is_ok()
+        );
+        handle.stop().unwrap();
     }
 
     #[tokio::test]

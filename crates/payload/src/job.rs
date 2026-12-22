@@ -667,12 +667,12 @@ where
         {
             trace!(target: "flashblocks::payload_builder", current_value = %payload.fees(), "committing to best payload");
 
-            if this
+            let new_commit = this
                 .committed_payload
                 .payload()
-                .is_none_or(|p| p.block().hash() != payload.block().hash())
-            {
-                trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "best payload already committed, publishing payload");
+                .is_none_or(|p| p.block().hash() != payload.block().hash());
+            if new_commit {
+                trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "publishing new best payload");
 
                 if let Some(authorization) = &this.authorization {
                     if this.p2p_handler.is_remote_publisher() {
@@ -708,8 +708,10 @@ where
                 this.block_index += 1;
             }
 
-            this.spawn_build_job();
-            this.recommit_interval.reset();
+            if new_commit || this.pending_block.is_none() {
+                this.spawn_build_job();
+                this.recommit_interval.reset();
+            }
 
             this.flashblock_deadline
                 .as_mut()

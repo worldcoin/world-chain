@@ -1,11 +1,11 @@
 use crate::protocol::{
     handler::{
         FlashblocksP2PNetworkHandle, FlashblocksP2PProtocol, FlashblocksP2PState,
-        MAX_FLASHBLOCK_INDEX, PublishingStatus, RECEIVE_FLASHBLOCK_GRACE_WINDOW,
+        MAX_FLASHBLOCK_INDEX, MAX_FRAME, PublishingStatus, RECEIVE_FLASHBLOCK_GRACE_WINDOW,
     },
     metrics::FlashblocksPeerMetrics,
 };
-use alloy_primitives::bytes::BytesMut;
+use alloy_primitives::bytes::{Bytes, BytesMut};
 use alloy_rpc_types_engine::PayloadId;
 use chrono::Utc;
 use futures::{Stream, StreamExt};
@@ -13,22 +13,26 @@ use reth_ethereum::network::{api::PeerId, eth_wire::multiplex::ProtocolConnectio
 use reth_network::types::ReputationChangeKind;
 use world_chain_primitives::{
     p2p::{
-        AuthorizedMsg, AuthorizedPayload, FlashblocksP2PMsg, FlashblocksP2PMsgParts, StartPublish,
-        StopPublish,
+        Authorization, AuthorizedMsg, AuthorizedPayload, FlashblocksP2PMsg, FlashblocksP2PMsgParts,
+        StartPublish, StopPublish,
     },
     primitives::FlashblocksPayloadV1,
 };
 
 /// Maximum number of outbound messages buffered per peer before dropping.
 const OUTBOUND_CHANNEL_CAPACITY: usize = 100;
+const OUTBOUND_CONTROL_SLOTS: usize = 4;
 
 use std::{
     collections::VecDeque,
+    future::Future,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll, ready},
     time::Instant,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio_util::sync::CancellationToken;
 
 /// Allow out-of-order relay of pending epochs within this window.
 const AUTHORIZATION_TIMESTAMP_GRACE_SEC: u64 = 10;
@@ -41,6 +45,37 @@ fn is_stale_flashblock(state: &FlashblocksP2PState, timestamp: u64) -> bool {
             < state
                 .payload_timestamp
                 .saturating_sub(AUTHORIZATION_TIMESTAMP_GRACE_SEC)
+}
+
+/// Keep the relay queue bounded independently of the transport's own buffer.
+const OUTBOUND_FRAME_BUDGET: usize = 2 * MAX_FRAME;
+
+#[derive(Debug)]
+pub(crate) struct OutboundMessage {
+    bytes: Bytes,
+    _budget: Option<OwnedSemaphorePermit>,
+}
+
+impl OutboundMessage {
+    pub(crate) fn control(bytes: Bytes) -> Self {
+        Self {
+            bytes,
+            _budget: None,
+        }
+    }
+
+    fn into_wire(self) -> BytesMut {
+        self.bytes
+            .try_into_mut()
+            .unwrap_or_else(|bytes| BytesMut::from(bytes.as_ref()))
+    }
+}
+
+#[cfg(test)]
+impl AsRef<[u8]> for OutboundMessage {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes.as_ref()
+    }
 }
 
 /// Represents the current flashblocks receive status for a peer connection.
@@ -57,6 +92,21 @@ pub enum ReceiveStatus {
     Receiving { score: Score },
     /// We have sent a request for flashblocks to this peer and are awaiting their response.
     Requesting,
+    /// The receive slot was released, but the request still has one outstanding response.
+    TimedOut,
+    /// A receive relationship is ending and its cancellation is waiting for outbound capacity.
+    Cancelling,
+    /// Cancel was queued. Discard frames that were already in flight.
+    Draining,
+}
+
+#[derive(Clone)]
+pub(crate) struct PeerDisconnect(pub(crate) Arc<dyn Fn(PeerId) + Send + Sync>);
+
+impl std::fmt::Debug for PeerDisconnect {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PeerDisconnect")
+    }
 }
 
 /// Shared connection metadata for a single peer connection.
@@ -75,7 +125,14 @@ pub struct FlashblocksPeerState {
     /// Used for late-message grace checks and receive retry cooldown.
     pub receive_status_timestamp: u64,
     /// Per-peer channel for sending serialized protocol messages to this peer.
-    pub outbound_tx: Option<mpsc::Sender<BytesMut>>,
+    pub(crate) outbound_tx: Option<mpsc::Sender<OutboundMessage>>,
+    outbound_frame_budget: Arc<Semaphore>,
+    pub(crate) reset: Arc<CancellationToken>,
+    pub(crate) disconnect: Option<PeerDisconnect>,
+    pub(crate) draining_previous_receive: bool,
+    pub(crate) receive_control_since: Instant,
+    pub(crate) trust_lookup_pending: bool,
+    pub(crate) send_request_pending: bool,
     /// Number of control messages received in the current rate-limit window.
     pub control_msg_count: u32,
     /// Start of the current rate-limit window.
@@ -92,10 +149,72 @@ impl FlashblocksPeerState {
             receive_status: ReceiveStatus::NotReceiving,
             receive_status_timestamp: 0,
             outbound_tx: None,
+            outbound_frame_budget: Arc::new(Semaphore::new(OUTBOUND_FRAME_BUDGET)),
+            reset: Arc::default(),
+            disconnect: None,
+            draining_previous_receive: false,
+            receive_control_since: Instant::now(),
+            trust_lookup_pending: false,
+            send_request_pending: false,
             control_msg_count: 0,
             control_msg_window_start: Instant::now(),
             stale_flashblocks: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn try_send_control(&self, bytes: Bytes) -> bool {
+        !self.reset.is_cancelled()
+            && self
+                .outbound_tx
+                .as_ref()
+                .is_some_and(|tx| tx.try_send(OutboundMessage::control(bytes)).is_ok())
+    }
+
+    pub(crate) fn try_send_frame(&self, bytes: &Bytes) -> bool {
+        if self.reset.is_cancelled() {
+            return false;
+        }
+        let Some(tx) = &self.outbound_tx else {
+            return false;
+        };
+        if tx.capacity() <= OUTBOUND_CONTROL_SLOTS {
+            return false;
+        }
+        let Ok(slot) = tx.try_reserve() else {
+            return false;
+        };
+        let Ok(size) = u32::try_from(bytes.len()) else {
+            return false;
+        };
+        let Ok(budget) = self
+            .outbound_frame_budget
+            .clone()
+            .try_acquire_many_owned(size)
+        else {
+            return false;
+        };
+        slot.send(OutboundMessage {
+            bytes: bytes.clone(),
+            _budget: Some(budget),
+        });
+        true
+    }
+
+    pub(crate) fn reset_connection(&self, peer_id: PeerId, reason: &'static str) {
+        if !self.reset.is_cancelled() {
+            tracing::debug!(target: "flashblocks::p2p", %peer_id, reason, "resetting Flashblocks connection");
+            self.reset.cancel();
+            // The transport can stop polling the subprotocol while its writer is saturated.
+            if let Some(disconnect) = &self.disconnect {
+                (disconnect.0)(peer_id);
+            }
+        }
+    }
+
+    pub(crate) fn set_receive_control(&mut self, status: ReceiveStatus, timestamp: u64) {
+        self.receive_status = status;
+        self.receive_status_timestamp = timestamp;
+        self.receive_control_since = Instant::now();
     }
 
     fn note_stale_flashblock(&mut self, payload_id: PayloadId, index: u64) -> bool {
@@ -136,7 +255,9 @@ pub struct FlashblocksConnection<N> {
     /// The unique identifier of the connected peer.
     peer_id: PeerId,
     /// Receiver for already serialized protocol messages targeted at this specific peer.
-    outbound_rx: mpsc::Receiver<BytesMut>,
+    outbound_rx: mpsc::Receiver<OutboundMessage>,
+    reset: Arc<CancellationToken>,
+    reset_wait: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
 impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
@@ -153,15 +274,19 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
     ) -> Self {
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
 
-        protocol
-            .handle
-            .on_peer_connected(protocol.network.clone(), peer_id, outbound_tx);
+        let reset =
+            protocol
+                .handle
+                .on_peer_connected(protocol.network.clone(), peer_id, outbound_tx);
+        let reset_wait = Box::pin(reset.as_ref().clone().cancelled_owned());
 
         Self {
             protocol,
             conn,
             peer_id,
             outbound_rx,
+            reset,
+            reset_wait,
         }
     }
 }
@@ -174,7 +299,9 @@ impl<N> Drop for FlashblocksConnection<N> {
             "dropping flashblocks connection"
         );
 
-        self.protocol.handle.on_peer_disconnected(self.peer_id);
+        self.protocol
+            .handle
+            .on_peer_disconnected(self.peer_id, &self.reset);
     }
 }
 
@@ -185,13 +312,16 @@ impl<N: FlashblocksP2PNetworkHandle> Stream for FlashblocksConnection<N> {
         let this = self.get_mut();
 
         loop {
+            if this.reset_wait.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
             if let Poll::Ready(Some(bytes)) = this.outbound_rx.poll_recv(cx) {
                 tracing::trace!(
                     target: "flashblocks::p2p",
                     peer_id = %this.peer_id,
                     "Sending serialized flashblocks protocol message to peer"
                 );
-                return Poll::Ready(Some(bytes));
+                return Poll::Ready(Some(bytes.into_wire()));
             }
 
             // Check if there are any messages from the peer.
@@ -341,6 +471,29 @@ impl<N: FlashblocksP2PNetworkHandle> Stream for FlashblocksConnection<N> {
     }
 }
 
+fn apply_publisher_stop(status: &mut PublishingStatus, stop: Authorization) -> bool {
+    let (active_publishers, waiting) = match status {
+        PublishingStatus::Publishing { .. } => return false,
+        PublishingStatus::WaitingToPublish {
+            active_publishers,
+            authorization,
+        } => (active_publishers, Some(*authorization)),
+        PublishingStatus::NotPublishing { active_publishers } => (active_publishers, None),
+    };
+    let Some(index) = active_publishers.iter().position(|publisher| {
+        publisher.builder_vk == stop.builder_vk && publisher.timestamp <= stop.timestamp
+    }) else {
+        return false;
+    };
+    active_publishers.remove(index);
+    if active_publishers.is_empty()
+        && let Some(authorization) = waiting
+    {
+        *status = PublishingStatus::Publishing { authorization };
+    }
+    true
+}
+
 impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
     /// Handles incoming flashblock payload messages from a peer.
     ///
@@ -390,6 +543,10 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
         let peer_metrics = peer_state.metrics.clone();
         peer_metrics.record_inbound_bandwidth_bytes(wire.len());
 
+        if peer_state.draining_previous_receive {
+            return;
+        }
+
         if stale {
             let first_stale = peer_state.note_stale_flashblock(msg.payload_id, msg.index);
             self.protocol
@@ -407,7 +564,7 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
         }
 
         match &peer_state.receive_status {
-            ReceiveStatus::Requesting => {
+            ReceiveStatus::Requesting | ReceiveStatus::TimedOut => {
                 tracing::warn!(
                     target: "flashblocks::p2p",
                     peer_id = %self.peer_id,
@@ -420,6 +577,7 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
                     .reputation_change(self.peer_id, ReputationChangeKind::BadMessage);
                 return;
             }
+            ReceiveStatus::Cancelling | ReceiveStatus::Draining => return,
             ReceiveStatus::NotReceiving => {
                 if peer_state.receive_status_timestamp + 2 < authorization.timestamp {
                     tracing::warn!(
@@ -469,14 +627,7 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
                 PublishingStatus::NotPublishing { active_publishers } => active_publishers,
             };
 
-            if let Some((_, timestamp)) = active_publishers
-                .iter_mut()
-                .find(|(publisher, _)| *publisher == authorization.builder_vk)
-            {
-                *timestamp = authorization.timestamp;
-            } else {
-                active_publishers.push((authorization.builder_vk, authorization.timestamp));
-            }
+            super::handler::note_active_publisher(active_publishers, *authorization);
         });
 
         if let Some(flashblock_timestamp) = flashblock_timestamp {
@@ -581,74 +732,9 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
             return;
         }
 
-        state.publishing_status.send_modify(|status| {
-            match status {
-                PublishingStatus::Publishing { .. } => {
-                    tracing::warn!(
-                        target: "flashblocks::p2p",
-                        peer_id = %self.peer_id,
-                        "Received StopPublish over p2p while we are the publisher"
-                    );
-                }
-                PublishingStatus::WaitingToPublish {
-                    active_publishers,
-                    authorization,
-                    ..
-                } => {
-                    // We are currently waiting to build, and someone else is requesting to stop building.
-                    tracing::debug!(
-                        target: "flashblocks::p2p",
-                        peer_id = %self.peer_id,
-                        "Received StopPublish over p2p while waiting to publish",
-                    );
-
-                    // Remove the publisher from the list of active publishers
-                    if let Some(index) = active_publishers.iter().position(|(publisher, _)| {
-                        *publisher == authorized_payload.authorized.authorization.builder_vk
-                    }) {
-                        active_publishers.remove(index);
-                    } else {
-                        tracing::warn!(
-                            target: "flashblocks::p2p",
-                            peer_id = %self.peer_id,
-                            "Received StopPublish for unknown publisher",
-                        );
-                    }
-
-                    if active_publishers.is_empty() {
-                        // If there are no active publishers left, we should stop waiting to publish
-                        tracing::debug!(
-                            target: "flashblocks::p2p",
-                            peer_id = %self.peer_id,
-                            "starting to publish"
-                        );
-                        *status = PublishingStatus::Publishing {
-                            authorization: *authorization,
-                        };
-                    } else {
-                        tracing::debug!(
-                            target: "flashblocks::p2p",
-                            peer_id = %self.peer_id,
-                            "still waiting on active publishers",
-                        );
-                    }
-                }
-                PublishingStatus::NotPublishing { active_publishers } => {
-                    // Remove the publisher from the list of active publishers
-                    if let Some(index) = active_publishers.iter().position(|(publisher, _)| {
-                        *publisher == authorized_payload.authorized.authorization.builder_vk
-                    }) {
-                        active_publishers.remove(index);
-                    } else {
-                        tracing::warn!(
-                            target: "flashblocks::p2p",
-                            peer_id = %self.peer_id,
-                            "Received StopPublish for unknown publisher",
-                        );
-                    }
-                }
-            }
-        });
+        state
+            .publishing_status
+            .send_if_modified(|status| apply_publisher_stop(status, *authorization));
     }
 }
 
@@ -682,6 +768,7 @@ impl Score {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::SigningKey;
 
     #[test]
     fn rejects_canonical_epochs_and_preserves_pending_relay_grace() {
@@ -721,5 +808,51 @@ mod tests {
             RECEIVE_FLASHBLOCK_GRACE_WINDOW
         );
         assert!(peer.note_stale_flashblock(id, 0));
+    }
+
+    #[test]
+    fn relay_queue_leaves_room_for_ordered_control() {
+        let peer_id = PeerId::random();
+        let mut peer = FlashblocksPeerState::new(peer_id);
+        let (tx, mut rx) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
+        peer.outbound_tx = Some(tx);
+        let data = Bytes::from_static(b"data");
+        let control = Bytes::from_static(b"control");
+        let frame_slots = OUTBOUND_CHANNEL_CAPACITY - OUTBOUND_CONTROL_SLOTS;
+        for _ in 0..frame_slots {
+            assert!(peer.try_send_frame(&data));
+        }
+        assert!(!peer.try_send_frame(&data));
+        assert!(peer.try_send_control(control.clone()));
+        for _ in 0..frame_slots {
+            assert_eq!(rx.try_recv().unwrap().as_ref(), data.as_ref());
+        }
+        assert_eq!(rx.try_recv().unwrap().as_ref(), control.as_ref());
+    }
+    #[test]
+    fn older_stop_preserves_newer_grant_and_current_stop_releases_waiter() {
+        let authorizer = SigningKey::from_bytes(&[1; 32]);
+        let peer = SigningKey::from_bytes(&[2; 32]).verifying_key();
+        let waiter = SigningKey::from_bytes(&[3; 32]).verifying_key();
+        let make_grant = |timestamp, key| {
+            Authorization::new(PayloadId::new([1; 8]), timestamp, &authorizer, key)
+        };
+        let own = make_grant(13, waiter);
+        let mut active_publishers = Vec::new();
+        super::super::handler::note_active_publisher(&mut active_publishers, make_grant(12, peer));
+        super::super::handler::note_active_publisher(&mut active_publishers, make_grant(11, peer));
+        let mut status = PublishingStatus::WaitingToPublish {
+            authorization: own,
+            active_publishers,
+        };
+        assert!(!apply_publisher_stop(&mut status, make_grant(11, peer)));
+        assert!(
+            matches!(&status, PublishingStatus::WaitingToPublish { active_publishers, .. }
+                if active_publishers.iter().map(|p| (p.builder_vk, p.timestamp)).eq([(peer, 12)]))
+        );
+        assert!(apply_publisher_stop(&mut status, make_grant(12, peer)));
+        assert!(
+            matches!(status, PublishingStatus::Publishing { authorization } if authorization == own)
+        );
     }
 }
