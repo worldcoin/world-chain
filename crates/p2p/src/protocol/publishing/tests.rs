@@ -13,6 +13,49 @@ use world_chain_primitives::{p2p::AuthorizedPayload, primitives::FlashblocksPayl
 #[path = "../../../../signer/tests/common/runtime.rs"]
 mod runtime;
 
+#[tokio::test]
+async fn overlapping_build_authorizations_are_scoped_and_consumed_independently() {
+    let handle = handle();
+    let authorizer = SigningKey::from_bytes(&[7; 32]);
+    let builder = handle.builder_sk().expect("builder key").verifying_key();
+    let first_id = PayloadId::new([3, 1, 0, 0, 0, 0, 0, 0]);
+    let second_id = PayloadId::new([4, 2, 0, 0, 0, 0, 0, 0]);
+    let first = Authorization::new(first_id, 10, &authorizer, builder);
+    let second = Authorization::new(second_id, 12, &authorizer, builder);
+
+    assert!(
+        handle
+            .hold_build_authorization(first_id, 10, second)
+            .is_none()
+    );
+    assert!(
+        handle
+            .hold_build_authorization(second_id, 10, second)
+            .is_none()
+    );
+    let _first_request = handle
+        .hold_build_authorization(first_id, 10, first)
+        .expect("first grant");
+    let second_request = handle
+        .hold_build_authorization(second_id, 12, second)
+        .expect("second grant");
+
+    assert_eq!(handle.take_build_authorization(second_id, 10), None);
+    assert_eq!(handle.take_build_authorization(first_id, 10), Some(first));
+    assert_eq!(handle.take_build_authorization(first_id, 10), None);
+    assert_eq!(
+        handle.take_build_authorization(force_op_payload_id_v3(second_id), 12),
+        Some(second)
+    );
+
+    drop(second_request);
+    let cancelled = handle
+        .hold_build_authorization(second_id, 12, second)
+        .expect("new request");
+    drop(cancelled);
+    assert_eq!(handle.take_build_authorization(second_id, 12), None);
+}
+
 #[test]
 fn complete_frame_preflight_rejects_limit_plus_one_and_length_overflow() {
     let auth = 111;

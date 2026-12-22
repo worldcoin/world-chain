@@ -16,6 +16,7 @@ use world_chain_node::{
     context::WorldChainDefaultContext,
     version::{WORLD_CHAIN_CLIENT_NAME, WORLD_CHAIN_CLIENT_VERSION_SHA, version_metadata},
 };
+use world_chain_p2p::protocol::handler::PublishingStatus;
 use world_chain_primitives::{
     evidence::{FlashblockEvidence, FlashblockEvidenceId},
     receipt_proof::{FlashblockReceiptProof, FlashblockReceipts, verify_log},
@@ -447,6 +448,88 @@ async fn preconfirmed_shared_listener_keeps_subscriptions_websocket_only() -> ey
     ] {
         assert_rpc_error(error, -32603);
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forkchoice_with_an_unrelated_grant_does_not_block_payload_builds() -> eyre::Result<()> {
+    let (_, nodes, _exec, env, _spammer) = WorldChainTestBuilder::builder()
+        .nodes(1)
+        .flashblocks(true)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let parent = nodes[0].node.block_hash(0);
+    let chain_spec = nodes[0].node.inner.chain_spec();
+    let timestamp = current_timestamp() + 10;
+    let attributes = build_payload_attributes(
+        timestamp,
+        encode_eip1559_params(chain_spec.as_ref(), timestamp)?,
+        Some(vec![TX_SET_L1_BLOCK.clone()]),
+    );
+    let mut other_attributes = attributes.clone();
+    other_attributes.0.payload_attributes.timestamp += 2;
+    let handle = &nodes[0]
+        .ext_context
+        .as_ref()
+        .expect("Flashblocks context")
+        .flashblocks_handle;
+    let unrelated_grant = create_authorization_generator(
+        parent,
+        handle.builder_sk()?.verifying_key(),
+    )(other_attributes.clone());
+    let engine = env.node_clients[0].engine.http_client();
+    let fcu = ForkchoiceState {
+        head_block_hash: parent,
+        safe_block_hash: parent,
+        finalized_block_hash: parent,
+    };
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(3),
+        FlashblocksEngineApiExtClient::<OpEngineTypes>::flashblocks_fork_choice_updated_v3(
+            &engine,
+            fcu,
+            Some(attributes),
+            Some(unrelated_grant),
+        ),
+    )
+    .await
+    .wrap_err("forkchoice stalled for an unrelated grant")??;
+    assert!(matches!(
+        response.payload_status.status,
+        PayloadStatusEnum::Valid
+    ));
+    let first = response.payload_id.expect("first payload ID");
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(3),
+        EngineApiClient::<OpEngineTypes>::fork_choice_updated_v3(
+            &engine,
+            fcu,
+            Some(other_attributes),
+        ),
+    )
+    .await
+    .wrap_err("ordinary forkchoice stalled after the unrelated grant")??;
+    assert!(matches!(
+        response.payload_status.status,
+        PayloadStatusEnum::Valid
+    ));
+    let second = response.payload_id.expect("second payload ID");
+    assert_ne!(first, second);
+    for id in [first, second] {
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            EngineApiClient::<OpEngineTypes>::get_payload_v5(&engine, id),
+        )
+        .await??;
+    }
+    assert!(matches!(
+        handle.publishing_status(),
+        PublishingStatus::NotPublishing { .. }
+    ));
+
     Ok(())
 }
 

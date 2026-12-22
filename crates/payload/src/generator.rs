@@ -18,15 +18,12 @@ use reth_provider::{
     BlockReaderIdExt, CanonStateNotification, ChainSpecProvider, StateProviderFactory,
 };
 use reth_tasks::Runtime;
-use tokio::runtime::Handle;
 use tracing::{debug, warn};
 use world_chain_chainspec::WorldChainSpec;
 use world_chain_p2p::protocol::handler::FlashblocksHandle;
 use world_chain_primitives::{
-    access_list::FlashblockAccessList,
-    ed25519_dalek::SigningKey,
-    p2p::Authorization,
-    payload_id::{force_op_payload_id_v3, payload_id_with_version},
+    access_list::FlashblockAccessList, ed25519_dalek::SigningKey, p2p::Authorization,
+    payload_id::force_op_payload_id_v3,
 };
 
 use crate::job::{CommittedPayloadState, FlashblocksPayloadJob};
@@ -50,8 +47,6 @@ pub struct FlashblocksPayloadJobGenerator<Client, Builder> {
     builder: Builder,
     /// Stored `cached_reads` for new payload jobs.
     pre_cached: Option<PrecachedState>,
-    /// The cached authorizations for payload ids.
-    authorizations: tokio::sync::watch::Receiver<Option<Authorization>>,
     /// An optional signing key used to override authorizations.
     override_authorizer_sk: Option<SigningKey>,
     /// Whether to publish payloads even when no authorization has been received.
@@ -74,7 +69,6 @@ impl<Client, Builder> FlashblocksPayloadJobGenerator<Client, Builder> {
         config: FlashblocksJobGeneratorConfig,
         builder: Builder,
         p2p_handler: FlashblocksHandle,
-        auth_rx: tokio::sync::watch::Receiver<Option<Authorization>>,
         override_authorizer_sk: Option<SigningKey>,
         force_publish: bool,
         flashblocks_state: FlashblocksExecutionCoordinator,
@@ -87,7 +81,6 @@ impl<Client, Builder> FlashblocksPayloadJobGenerator<Client, Builder> {
             flashblocks_state,
             pre_cached: None,
             p2p_handler,
-            authorizations: auth_rx,
             signing_deadlines: None,
             grant_signer: None,
             override_authorizer_sk,
@@ -210,48 +203,6 @@ where
         };
 
         let payload_id = config.payload_id();
-        let mut authorization = self.authorizations.clone();
-
-        let pending = async move {
-            debug!(
-                target: "flashblocks::payload_builder",
-                payload_id = %payload_id,
-                "Waiting for authorization for payload",
-            );
-
-            // We wait for a change to avoid skipping on initialization
-            authorization
-                .changed()
-                .await
-                .map_err(PayloadBuilderError::other)?;
-
-            // Wait for either an authorization which matches our payload id or for a negative authorization
-            Result::<_, PayloadBuilderError>::Ok(
-                *authorization
-                    .wait_for(|a| match a {
-                        Some(auth) => {
-                            // TODO: FIXME: Change Payload ID to be derived from Engine API Message Version
-                            if auth.payload_id == payload_id_with_version(payload_id, 4)
-                                || auth.payload_id == payload_id_with_version(payload_id, 3)
-                            {
-                                true
-                            } else {
-                                warn!(
-                                    target: "flashblocks::payload_builder",
-                                    payload_id = %payload_id,
-                                    received_payload_id = %auth.payload_id,
-                                    "Received authorization for different payload, ignoring",
-                                );
-                                false
-                            }
-                        }
-                        None => true,
-                    })
-                    .await
-                    .map_err(PayloadBuilderError::other)?,
-            )
-        };
-
         let remote_grant = self.grant_signer.is_some();
         let pending_grant = if let Some(signer) = &self.grant_signer
             && !config.attributes.no_tx_pool.unwrap_or(false)
@@ -279,14 +230,9 @@ where
         } else {
             None
         };
-        let authorization = if remote_grant {
-            None
-        } else if !abandoned && self.p2p_handler.can_publish() {
-            tokio::task::block_in_place(|| {
-                let handle = Handle::current();
-                handle.block_on(tokio::time::timeout_at(until, pending))
-            })
-            .map_err(PayloadBuilderError::other)??
+        let authorization = if !remote_grant && !abandoned && self.p2p_handler.can_publish() {
+            self.p2p_handler
+                .take_build_authorization(payload_id, timestamp)
         } else {
             None
         };

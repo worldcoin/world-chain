@@ -22,7 +22,6 @@ use world_chain_p2p::protocol::handler::FlashblocksHandle;
 use world_chain_payload::generator::{
     FlashblocksJobGeneratorConfig, FlashblocksPayloadJobGenerator,
 };
-use world_chain_primitives::p2p::Authorization;
 use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
 
 /// Basic payload service builder that spawns a [`BasicPayloadJobGenerator`]
@@ -31,7 +30,6 @@ pub struct FlashblocksPayloadServiceBuilder<PB> {
     pb: PB,
     p2p_handler: Option<FlashblocksHandle>,
     flashblocks_state: Option<FlashblocksExecutionCoordinator>,
-    authorizations_rx: Option<tokio::sync::watch::Receiver<Option<Authorization>>>,
     override_authorizer_sk: Option<SigningKey>,
     force_publish: bool,
     interval: Duration,
@@ -46,7 +44,6 @@ impl<PB> FlashblocksPayloadServiceBuilder<PB> {
         pb: PB,
         p2p_handler: Option<FlashblocksHandle>,
         flashblocks_state: Option<FlashblocksExecutionCoordinator>,
-        authorizations_rx: Option<tokio::sync::watch::Receiver<Option<Authorization>>>,
         override_authorizer_sk: Option<SigningKey>,
         force_publish: bool,
         interval: Duration,
@@ -56,7 +53,6 @@ impl<PB> FlashblocksPayloadServiceBuilder<PB> {
             pb,
             p2p_handler,
             flashblocks_state,
-            authorizations_rx,
             override_authorizer_sk,
             force_publish,
             interval,
@@ -114,11 +110,9 @@ where
             .deadline(conf.deadline)
             .max_payload_tasks(conf.max_payload_tasks);
 
-        if let (Some(p2p_handler), Some(authorizations_rx), Some(flashblocks_state)) = (
-            self.p2p_handler,
-            self.authorizations_rx,
-            self.flashblocks_state,
-        ) {
+        if let (Some(p2p_handler), Some(flashblocks_state)) =
+            (self.p2p_handler, self.flashblocks_state)
+        {
             // flashblocks enabled
             let payload_generator = FlashblocksPayloadJobGenerator::with_builder(
                 ctx.provider().clone(),
@@ -126,7 +120,6 @@ where
                 payload_job_config,
                 payload_builder,
                 p2p_handler,
-                authorizations_rx.clone(),
                 self.override_authorizer_sk,
                 self.force_publish,
                 flashblocks_state.clone(),

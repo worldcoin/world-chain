@@ -57,6 +57,12 @@ pub enum ReceiveStatus {
     Receiving { score: Score },
     /// We have sent a request for flashblocks to this peer and are awaiting their response.
     Requesting,
+    /// The receive slot was released, but the request still has one outstanding response.
+    TimedOut,
+    /// The peer accepted after timeout and its cancellation is waiting for outbound capacity.
+    Cancelling,
+    /// Cancel was queued. Discard frames that were already in flight.
+    Draining,
 }
 
 /// Shared connection metadata for a single peer connection.
@@ -407,7 +413,7 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
         }
 
         match &peer_state.receive_status {
-            ReceiveStatus::Requesting => {
+            ReceiveStatus::Requesting | ReceiveStatus::TimedOut => {
                 tracing::warn!(
                     target: "flashblocks::p2p",
                     peer_id = %self.peer_id,
@@ -420,6 +426,7 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
                     .reputation_change(self.peer_id, ReputationChangeKind::BadMessage);
                 return;
             }
+            ReceiveStatus::Cancelling | ReceiveStatus::Draining => return,
             ReceiveStatus::NotReceiving => {
                 if peer_state.receive_status_timestamp + 2 < authorization.timestamp {
                     tracing::warn!(
