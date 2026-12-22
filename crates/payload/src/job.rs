@@ -731,6 +731,10 @@ where
                         {
                             this.cached_reads = Some(cached_reads);
                             this.best_payload = (PayloadState::Best(payload), access_list);
+                            // Publication has already been checked in this poll.
+                            if interval_ready {
+                                cx.waker().wake_by_ref();
+                            }
                         }
                     }
                     BuildOutcome::Freeze(payload) => {

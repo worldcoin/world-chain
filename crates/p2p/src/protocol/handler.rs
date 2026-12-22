@@ -339,9 +339,15 @@ impl FlashblocksP2PState {
     }
 
     fn receive_retry_cooldown_secs(ctx: &FlashblocksP2PCtx) -> u64 {
-        Duration::from_secs(ctx.fanout_args.rotation_interval)
-            .as_secs()
-            .max(1)
+        ctx.fanout_args
+            .rotation_interval
+            .max(CONTROL_MSG_WINDOW.as_secs())
+    }
+
+    fn can_request_peer(peer: &FlashblocksPeerState, now: u64, cooldown: u64) -> bool {
+        peer.receive_status == ReceiveStatus::NotReceiving
+            && (peer.receive_status_timestamp == 0
+                || now.saturating_sub(peer.receive_status_timestamp) >= cooldown)
     }
 
     fn clear_receive_state(peer_state: &mut FlashblocksPeerState, receive_status_timestamp: u64) {
@@ -355,10 +361,7 @@ impl FlashblocksP2PState {
         self.peers
             .iter()
             .filter_map(|(peer_id, peer_state)| {
-                if peer_state.receive_status == ReceiveStatus::NotReceiving
-                    && (peer_state.receive_status_timestamp == 0
-                        || peer_state.receive_status_timestamp + retry_cooldown <= now)
-                {
+                if Self::can_request_peer(peer_state, now, retry_cooldown) {
                     Some((*peer_id, peer_state.trusted))
                 } else {
                     None
@@ -395,11 +398,13 @@ impl FlashblocksP2PState {
     }
 
     pub fn maybe_request_receive_peers(&mut self, ctx: &FlashblocksP2PCtx) {
+        let now = Utc::now().timestamp() as u64;
+        let retry_cooldown = Self::receive_retry_cooldown_secs(ctx);
         // First, request any force-receive peers that are connected but not yet
         // receiving/requesting, regardless of the max_receive_peers limit.
         for force_peer in &ctx.fanout_args.force_receive_peers {
             if let Some(peer_state) = self.peers.get(force_peer)
-                && peer_state.receive_status == ReceiveStatus::NotReceiving
+                && Self::can_request_peer(peer_state, now, retry_cooldown)
             {
                 self.begin_requesting_peer(*force_peer);
             }
@@ -2159,7 +2164,7 @@ mod tests {
             .connection_state_mut(&peer)
             .expect("peer exists")
             .receive_status_timestamp =
-            Utc::now().timestamp() as u64 - ctx.fanout_args.rotation_interval.max(1);
+            Utc::now().timestamp() as u64 - FlashblocksP2PState::receive_retry_cooldown_secs(&ctx);
 
         fanout.maybe_request_receive_peers(&ctx);
         assert_eq!(
@@ -2502,6 +2507,53 @@ mod tests {
             assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::RejectFlashblocks);
         }
         assert!(fanout.handle_request(&ctx, peer).is_err());
+    }
+
+    #[test]
+    fn pinned_receive_peer_observes_cooldown_after_rejection() {
+        let pinned = PeerId::random();
+        let fallback = PeerId::random();
+        let mut args = test_fanout_args();
+        args.rotation_interval = 1;
+        args.max_receive_peers = 2;
+        args.force_receive_peers = vec![pinned];
+        let ctx = test_ctx(args);
+        let (pinned_state, mut pinned_rx) = test_peer_state_with_channel(false);
+        let (fallback_state, mut fallback_rx) = test_peer_state_with_channel(false);
+        let mut fanout = FlashblocksP2PState::default();
+        fanout.peers.insert(pinned, pinned_state);
+        fanout.peers.insert(fallback, fallback_state);
+
+        fanout.maybe_request_receive_peers(&ctx);
+        assert_eq!(
+            recv_direct(&mut pinned_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
+        assert_eq!(
+            recv_direct(&mut fallback_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
+        assert!(fanout.handle_reject(&ctx, pinned).is_ok());
+        assert!(
+            pinned_rx.try_recv().is_err(),
+            "reject must not cause an immediate retry"
+        );
+
+        let pinned_state = fanout.connection_state_mut(&pinned).expect("pinned peer");
+        pinned_state.receive_status_timestamp -= 2;
+        fanout.maybe_request_receive_peers(&ctx);
+        assert!(
+            pinned_rx.try_recv().is_err(),
+            "short rotation must not shorten retry backoff"
+        );
+
+        let pinned_state = fanout.connection_state_mut(&pinned).expect("pinned peer");
+        pinned_state.receive_status_timestamp -= CONTROL_MSG_WINDOW.as_secs();
+        fanout.maybe_request_receive_peers(&ctx);
+        assert_eq!(
+            recv_direct(&mut pinned_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
     }
 
     #[test]

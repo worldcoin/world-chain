@@ -13,6 +13,8 @@ use crate::cli::p2p::FanoutArgs;
 /// should be adequate. Users running critical infrastructure may want 2.
 pub const DEFAULT_MAX_SENTRY_CONNECTIONS: usize = 1;
 
+const DEFAULT_BLOCK_UNCOMPRESSED_SIZE_LIMIT: u64 = 2 * 1024 * 1024;
+
 /// Parameters for pbh builder configuration
 #[derive(Debug, Clone, PartialEq, clap::Args)]
 #[command(next_help_heading = "Block Builder", group=ArgGroup::new("pbh.signer").args(["private_key","builder.signer-config"]).multiple(false))]
@@ -48,7 +50,9 @@ pub struct BuilderArgs {
     )]
     pub signer_config: Option<PathBuf>,
 
-    /// Maximum cumulative uncompressed (EIP-2718 encoded) block size in bytes
+    /// Maximum cumulative uncompressed transaction bytes used for block building.
+    /// Defaults to 2 MiB if neither size flag is supplied. When both this and
+    /// `--rollup.max-uncompressed-block-size` are set, the lower limit is used.
     #[arg(
         long = "builder.block-uncompressed-size-limit",
         env = "BUILDER_BLOCK_UNCOMPRESSED_SIZE_LIMIT"
@@ -79,6 +83,15 @@ impl TypedValueParser for LocalPbhKeyParser {
 }
 
 impl BuilderArgs {
+    /// Returns the effective uncompressed transaction size budget.
+    pub fn effective_block_uncompressed_size_limit(&self, rollup_limit: Option<u64>) -> u64 {
+        self.block_uncompressed_size_limit
+            .into_iter()
+            .chain(rollup_limit)
+            .min()
+            .unwrap_or(DEFAULT_BLOCK_UNCOMPRESSED_SIZE_LIMIT)
+    }
+
     pub fn wallet(&self) -> eyre::Result<Option<world_chain_signer::PbhWallet>> {
         use world_chain_signer::{PbhSigner, PbhWallet, bridge::PbhBridge, config::PbhConfig};
         match (&self.signer_config, &self.private_key) {
@@ -296,6 +309,38 @@ mod tests {
     struct BuilderCommandParser {
         #[command(flatten)]
         builder: BuilderArgs,
+    }
+
+    #[test]
+    fn block_transaction_size_limit_respects_both_flags() {
+        let defaults = BuilderCommandParser::parse_from(["bin"]).builder;
+        assert_eq!(
+            defaults.effective_block_uncompressed_size_limit(None),
+            2 * 1024 * 1024
+        );
+        assert_eq!(
+            defaults.effective_block_uncompressed_size_limit(Some(32)),
+            32
+        );
+
+        let explicit = BuilderCommandParser::parse_from([
+            "bin",
+            "--builder.block-uncompressed-size-limit",
+            "4194304",
+        ])
+        .builder;
+        assert_eq!(
+            explicit.effective_block_uncompressed_size_limit(None),
+            4 * 1024 * 1024
+        );
+        assert_eq!(
+            explicit.effective_block_uncompressed_size_limit(Some(64)),
+            64
+        );
+        assert_eq!(
+            explicit.effective_block_uncompressed_size_limit(Some(8 * 1024 * 1024)),
+            4 * 1024 * 1024
+        );
     }
 
     #[test]

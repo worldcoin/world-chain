@@ -9,7 +9,6 @@ use crate::{
     },
 };
 use alloy_eips::Encodable2718;
-use alloy_primitives::TxHash;
 use evm2::evm::Db;
 use op_alloy_consensus::OpTxEnvelope;
 use reth_evm::{
@@ -357,10 +356,6 @@ where
         "building new payload"
     );
 
-    let visited_transactions = committed_state
-        .transaction_hashes_iter()
-        .collect::<Vec<_>>();
-
     let cumulative_uncompressed_bytes: u64 = committed_state
         .transactions
         .iter()
@@ -389,7 +384,6 @@ where
     build_inner(
         client,
         committed_payload,
-        visited_transactions,
         effective_gas_limit,
         best,
         pool,
@@ -414,7 +408,6 @@ fn payload_build_outcome<P>(outcome: &BuildOutcomeKind<P>) -> PayloadBuildOutcom
 fn build_inner<'a, Txs, Ctx, Pool>(
     client: impl StateProviderFactory + Clone,
     committed_payload: Option<&OpBuiltPayload>,
-    visited_transactions: Vec<TxHash>,
     effective_gas_limit: u64,
     best: impl Fn(BestTransactionsAttributes) -> Txs + Send + Sync + 'a,
     pool: Option<Pool>,
@@ -495,7 +488,7 @@ where
     {
         let txpool_fetch_started = Instant::now();
         let best_txs = best(ctx.best_transaction_attributes(builder.evm_env()));
-        let mut best_txns = BestPayloadTxns::new(best_txs).with_prev(visited_transactions);
+        let mut best_txns = BestPayloadTxns::new(best_txs).with_committed(committed_state);
         attempt_metrics.record_stage_duration(
             PayloadBuildStage::TxPoolFetch,
             txpool_fetch_started.elapsed(),

@@ -302,6 +302,59 @@ fn waiting_job() -> FlashblocksPayloadJob<Builder> {
     job
 }
 
+#[tokio::test]
+async fn completed_build_wakes_overdue_publication() {
+    let mut job = waiting_job();
+    job.p2p_handler
+        .state
+        .lock()
+        .publishing_status
+        .send_replace(PublishingStatus::Publishing {
+            authorization: job.authorization.expect("grant"),
+        });
+    job.best_payload = (PayloadState::Missing, None);
+    let elapsed = tokio::time::Instant::now() - Duration::from_secs(1);
+    job.recommit_interval = tokio::time::interval_at(elapsed, Duration::from_secs(60));
+
+    let (built_tx, built_rx) = oneshot::channel();
+    let (access_tx, access_rx) = oneshot::channel();
+    drop(access_tx);
+    assert!(
+        built_tx
+            .send(Ok(BuildOutcome::Better {
+                payload: job.builder.payload.clone(),
+                cached_reads: Default::default(),
+            }))
+            .is_ok()
+    );
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        CancelOnDrop::default(),
+        built_rx,
+        access_rx,
+    ));
+
+    let wakes = Arc::new(WakeCounter::default());
+    let waker = futures::task::waker(wakes.clone());
+    assert!(
+        Pin::new(&mut job)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    assert!(job.pending_block.is_none());
+    assert_eq!(job.block_index, 0);
+    tokio::time::timeout(Duration::from_secs(1), wakes.notified.notified())
+        .await
+        .expect("completed build must wake overdue publication");
+
+    assert!(
+        Pin::new(&mut job)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    assert_eq!(job.block_index, 1);
+    assert!(job.flashblocks_state.snapshot().latest_payload.is_some());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pending_clearance_retains_its_wakeup_registration() {
     let mut job = waiting_job();

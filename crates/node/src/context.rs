@@ -414,6 +414,7 @@ where
             disable_txpool_gossip,
             compute_pending_block: _,
             discovery_v4,
+            max_uncompressed_block_size,
             ..
         } = rollup;
 
@@ -464,7 +465,9 @@ where
             pbh_signature_aggregator: pbh.signature_aggregator,
             builder_wallet: self.config.pbh_wallet.clone(),
             signing_deadlines: signing_deadlines.clone(),
-            block_uncompressed_size_limit: builder.block_uncompressed_size_limit,
+            block_uncompressed_size_limit: Some(
+                builder.effective_block_uncompressed_size_limit(max_uncompressed_block_size),
+            ),
         };
 
         ComponentsBuilder::default()

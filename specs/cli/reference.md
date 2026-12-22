@@ -125,7 +125,7 @@ Rollup:
 
       --rollup.config <FILE>
           Path to the embedded rollup configuration
-
+          
           [default: world-chain-rollup.json]
 
       --execution-only
@@ -167,7 +167,7 @@ Block Builder:
           [env: BUILDER_SIGNER_CONFIG=]
 
       --builder.block-uncompressed-size-limit <BLOCK_UNCOMPRESSED_SIZE_LIMIT>
-          Maximum cumulative uncompressed (EIP-2718 encoded) block size in bytes
+          Maximum cumulative uncompressed transaction bytes used for block building. Defaults to 2 MiB if neither size flag is supplied. When both this and `--rollup.max-uncompressed-block-size` are set, the lower limit is used
           
           [env: BUILDER_BLOCK_UNCOMPRESSED_SIZE_LIMIT=]
 
