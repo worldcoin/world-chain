@@ -720,14 +720,7 @@ impl FlashblocksHandle {
                 }
                 PublishingStatus::NotPublishing { active_publishers } => active_publishers,
             };
-            if let Some((_, timestamp)) = active_publishers
-                .iter_mut()
-                .find(|(publisher, _)| *publisher == authorization.builder_vk)
-            {
-                *timestamp = authorization.timestamp;
-            } else {
-                active_publishers.push((authorization.builder_vk, authorization.timestamp));
-            }
+            super::handler::note_active_publisher(active_publishers, authorization);
         });
         Ok(stopped.map(|auth| PendingControlMessage::new(&state, auth, ControlMessage::Stop)))
     }
@@ -768,7 +761,7 @@ impl FlashblocksHandle {
             return Err(FlashblocksP2PError::StaleControlMessage);
         }
         self.check_local_publication(pending.authorization)?;
-        state.send_to_all_peers(&bytes);
+        state.send_to_all_peers(bytes);
         if matches!(pending.message, ControlMessage::Start) {
             state.publishing_status.send_modify(|status| {
                 if let PublishingStatus::NotPublishing { active_publishers } = status {

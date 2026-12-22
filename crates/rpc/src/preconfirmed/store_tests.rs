@@ -333,6 +333,31 @@ fn complete_snapshots_are_not_cached_and_pagination_eviction_is_explicit() {
     let second = query(&store);
     assert!(second.has_more);
     assert_eq!(store.inner.lock().snapshots.len(), 1);
+    assert_eq!(
+        ids(&poll(&store, &first.cursor, None)),
+        vec![B256::with_last_byte(3)]
+    );
+    // Another filter on the same view shares the snapshot without weakening cursor scope.
+    let other = store
+        .query(
+            Filter::new().address(Address::repeat_byte(0x42)),
+            QueryOptions {
+                cursor: None,
+                limit: Some(1),
+            },
+        )
+        .unwrap();
+    assert!(other.has_more);
+    assert_eq!(store.inner.lock().snapshots.len(), 1);
+    assert_eq!(
+        ids(&poll(&store, &first.cursor, None)),
+        vec![B256::with_last_byte(3)]
+    );
+
+    store
+        .apply_validated(block(1, 2, &[1, 2, 3, 4]), Instant::now())
+        .unwrap();
+    assert!(query(&store).has_more);
     assert!(matches!(
         store.query(
             Filter::new(),
@@ -617,7 +642,10 @@ fn oversized_views_logs_and_snapshot_cache_have_explicit_limits() {
         .apply_validated(block(1, 0, &[1, 2, 3, 4, 5]), Instant::now())
         .unwrap();
     let oldest = query(&cached);
-    for _ in 0..4 {
+    for index in 1..=4 {
+        cached
+            .apply_validated(block(1, index, &[1, 2, 3, 4, 5]), Instant::now())
+            .unwrap();
         assert!(query(&cached).has_more);
     }
     let state = cached.inner.lock();

@@ -1,7 +1,7 @@
 use super::*;
-use crate::protocol::connection::FlashblocksPeerState;
+use crate::protocol::connection::{FlashblocksPeerState, OutboundMessage};
 use alloy_primitives::Bytes;
-use alloy_rlp::{BytesMut, Decodable};
+use alloy_rlp::Decodable;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 use world_chain_primitives::{p2p::AuthorizedPayload, primitives::FlashblocksPayloadV1};
@@ -762,7 +762,7 @@ fn peer_authorization(timestamp: u64, key: u8) -> Authorization {
     )
 }
 
-fn peer(handle: &FlashblocksHandle) -> mpsc::Receiver<BytesMut> {
+fn peer(handle: &FlashblocksHandle) -> mpsc::Receiver<OutboundMessage> {
     let peer_id = PeerId::random();
     let mut state = FlashblocksPeerState::new(peer_id);
     let (tx, rx) = mpsc::channel(8);
@@ -980,7 +980,10 @@ async fn handover_fences_publication_before_signing_its_stop() {
         StopPublish.into(),
     ))
     .encode();
-    assert_eq!(rx.try_recv().expect("stop frame"), expected);
+    assert_eq!(
+        rx.try_recv().expect("stop frame").as_ref(),
+        expected.as_ref()
+    );
 }
 
 #[tokio::test]
