@@ -157,6 +157,10 @@ where
         self.inner.is_better_payload(total_fees)
     }
 
+    fn is_finalization_requested(&self) -> bool {
+        self.inner.cancel.is_finalization_requested()
+    }
+
     fn block_builder<'a, DB: Database + 'a>(
         &'a self,
         db: DB,
@@ -196,6 +200,7 @@ where
         mut cumulative_uncompressed_bytes: u64,
         reverted_pbh: &RevertedPbhTransactions,
         committed_prefix: Option<B256>,
+        allow_optional_finalization: bool,
     ) -> Result<Option<()>, PayloadBuilderError>
     where
         Pool: TransactionPool,
@@ -234,7 +239,9 @@ where
         let discarded_work_limit = (verified_capacity * self.effective_gas_limit()) / 100;
 
         let mut spent_nullifier_hashes = HashSet::new();
-        while let Some(pooled_tx) = best_txs.next(()) {
+        while !(allow_optional_finalization && self.inner.cancel.is_finalization_requested())
+            && let Some(pooled_tx) = best_txs.next(())
+        {
             transactions_considered += 1;
             let tx_da_size = pooled_tx.estimated_da_size();
             let tx = pooled_tx.clone().into_consensus();

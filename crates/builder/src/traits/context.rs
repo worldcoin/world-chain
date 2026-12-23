@@ -90,6 +90,9 @@ pub trait PayloadBuilderCtx: Send + Sync {
     /// transaction count, MEV opportunities, or builder preferences.
     fn is_better_payload(&self, total_fees: U256) -> bool;
 
+    /// Returns whether the active build has been asked to seal.
+    fn is_finalization_requested(&self) -> bool;
+
     /// Returns the local gas limit to use for payload building.
     ///
     /// This may be lower than the protocol gas limit if `--builder.gaslimit` is configured.
@@ -140,6 +143,7 @@ pub trait PayloadBuilderCtx: Send + Sync {
         cumulative_uncompressed_bytes: u64,
         reverted_pbh: &super::payload_builder::RevertedPbhTransactions,
         committed_prefix: Option<alloy_primitives::B256>,
+        allow_optional_finalization: bool,
     ) -> Result<Option<()>, PayloadBuilderError>
     where
         Pool: TransactionPool,
