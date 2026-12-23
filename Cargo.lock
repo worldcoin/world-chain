@@ -16717,6 +16717,7 @@ dependencies = [
  "world-chain-p2p",
  "world-chain-primitives",
  "world-chain-signer",
+ "world-chain-test-utils",
  "world-chain-validator",
 ]
 

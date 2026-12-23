@@ -25,6 +25,7 @@ mod runtime;
 struct Builder {
     payload: OpBuiltPayload,
     empty_builds: Arc<AtomicUsize>,
+    build_attempts: Arc<AtomicUsize>,
     fallback_succeeds: bool,
     next_build_succeeds: bool,
 }
@@ -37,6 +38,7 @@ impl PayloadBuilder for Builder {
         &self,
         _args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> Result<BuildOutcome<Self::BuiltPayload>, PayloadBuilderError> {
+        self.build_attempts.fetch_add(1, Ordering::SeqCst);
         if self.next_build_succeeds {
             return Ok(BuildOutcome::Freeze(self.payload.clone()));
         }
@@ -127,6 +129,8 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         id,
     );
     FlashblocksPayloadJob {
+        pending_prefix: None,
+        prefix_wait_until: None,
         pending_grant: None,
         pending_publication: None,
         publishing_clearance: None,
@@ -146,6 +150,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         builder: Builder {
             payload,
             empty_builds: Arc::new(AtomicUsize::new(0)),
+            build_attempts: Arc::new(AtomicUsize::new(0)),
             fallback_succeeds: false,
             next_build_succeeds: false,
         },
@@ -154,12 +159,209 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         flashblock_deadline: Box::pin(tokio::time::sleep_until(
             tokio::time::Instant::now() - Duration::from_secs(1),
         )),
+        publication_due: false,
         flashblock_interval: Duration::from_millis(200),
         recommit_interval: tokio::time::interval_at(until, Duration::from_secs(60)),
         p2p_handler: handle,
         flashblocks_state: coordinator,
         block_index: 0,
     }
+}
+
+#[tokio::test]
+async fn a_frame_received_after_job_creation_starts_bounded_catch_up() {
+    use world_chain_primitives::primitives::ExecutionPayloadBaseV1;
+
+    let builder_key = SigningKey::from_bytes(&[8; 32]);
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(builder_key.clone()),
+    );
+    let mut job = job(handle.clone());
+    job.flashblock_deadline
+        .as_mut()
+        .reset(Instant::now() + Duration::from_secs(1));
+    assert!(futures::poll!(&mut job).is_pending());
+    assert!(job.pending_prefix.is_none());
+    let authorization = job.authorization.unwrap();
+    let mut flashblock = FlashblocksPayloadV1 {
+        payload_id: job.config.payload_id(),
+        base: Some(ExecutionPayloadBaseV1 {
+            parent_hash: job.config.parent_header.hash(),
+            timestamp: authorization.timestamp,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    flashblock.diff.block_hash = B256::repeat_byte(3);
+    handle
+        .publish_new(AuthorizedPayload::new(
+            &builder_key,
+            authorization,
+            flashblock,
+        ))
+        .unwrap();
+
+    assert!(futures::poll!(&mut job).is_pending());
+    assert!(job.pending_prefix.is_some());
+    let until = job.prefix_wait_until.unwrap();
+    assert!(until <= job.deadline.deadline());
+    assert!(job.refresh_prefix_catchup());
+    assert_eq!(job.prefix_wait_until, Some(until));
+}
+
+#[tokio::test]
+async fn resolving_a_handover_prefers_the_caught_up_prefix() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    let fallback_hash = job.builder.payload.block().hash();
+    let prefix = OpBuiltPayload::new(
+        job.config.payload_id(),
+        Arc::new(SealedBlock::seal_slow(Block {
+            header: Header {
+                parent_hash: job.config.parent_header.hash(),
+                number: 1,
+                timestamp: 1,
+                extra_data: vec![1].into(),
+                ..Default::default()
+            },
+            body: BlockBody::<OpTransactionSigned>::default(),
+        })),
+        U256::ZERO,
+        None,
+    );
+    let expected_hash = prefix.block().hash();
+    assert_ne!(expected_hash, fallback_hash);
+    let (built, waiting) = oneshot::channel();
+    job.pending_prefix = Some(async move { Ok(waiting.await.ok()) }.boxed());
+
+    let (mut resolve, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(futures::poll!(&mut resolve).is_pending());
+    built.send((prefix, 2, None)).unwrap();
+    assert_eq!(resolve.await.unwrap().block().hash(), expected_hash);
+}
+
+#[tokio::test]
+async fn resolution_falls_back_to_execution_after_the_prefix_grace() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.flashblock_interval = Duration::from_millis(20);
+    job.pending_prefix = Some(futures::future::pending().boxed());
+    let expected_hash = job.builder.payload.block().hash();
+    let before = Instant::now();
+
+    let (mut resolve, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(futures::poll!(&mut resolve).is_pending());
+    let result = timeout_at(before + Duration::from_secs(1), resolve)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.block().hash(), expected_hash);
+    assert!(before.elapsed() >= job.flashblock_interval);
+}
+
+#[tokio::test]
+async fn publication_resumes_from_the_executed_prefix_after_catch_up() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    let ready_interval = job.flashblock_deadline.deadline();
+    assert!(ready_interval < Instant::now());
+    let prefix = job.builder.payload.clone();
+    let expected_hash = prefix.block().hash();
+    let (built, waiting) = oneshot::channel();
+    job.pending_prefix = Some(async move { Ok(waiting.await.ok()) }.boxed());
+    assert!(futures::poll!(&mut job).is_pending());
+    assert!(job.committed_payload.is_empty());
+    built.send((prefix, 2, None)).unwrap();
+    assert!(futures::poll!(&mut job).is_pending());
+    assert_eq!(job.block_index, 2);
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert!(job.pending_prefix.is_none());
+    assert_eq!(job.flashblock_deadline.deadline(), ready_interval);
+    assert!(job.publication_due);
+}
+
+#[tokio::test]
+async fn an_aborted_continuation_can_rebuild_from_the_caught_up_prefix() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    let prefix = job.builder.payload.clone();
+    let expected_hash = prefix.block().hash();
+    job.flashblock_deadline
+        .as_mut()
+        .reset(Instant::now() + Duration::from_secs(5));
+    job.pending_prefix = Some(async move { Ok(Some((prefix, 2, None))) }.boxed());
+
+    timeout_at(Instant::now() + Duration::from_secs(1), async {
+        loop {
+            assert!(futures::poll!(&mut job).is_pending());
+            if job.pending_block.is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first continuation must finish");
+
+    assert_eq!(job.builder.build_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert_eq!(job.block_index, 2);
+    job.recommit_interval.reset_immediately();
+    timeout_at(Instant::now() + Duration::from_secs(1), async {
+        while job.builder.build_attempts.load(Ordering::SeqCst) < 2 {
+            assert!(futures::poll!(&mut job).is_pending());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("recommit must retry the aborted continuation");
+
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert_eq!(job.block_index, 2);
+}
+
+#[tokio::test]
+async fn a_ready_interval_retries_an_idle_continuation_without_consuming_publication() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.flashblock_interval = Duration::from_secs(5);
+    job.recommit_interval = tokio::time::interval_at(
+        Instant::now() + Duration::from_secs(20),
+        Duration::from_secs(20),
+    );
+    let prefix = job.builder.payload.clone();
+    let expected_hash = prefix.block().hash();
+    job.pending_prefix = Some(async move { Ok(Some((prefix, 2, None))) }.boxed());
+
+    timeout_at(Instant::now() + Duration::from_secs(1), async {
+        while job.builder.build_attempts.load(Ordering::SeqCst) < 2 {
+            assert!(futures::poll!(&mut job).is_pending());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("ready interval must retry without waiting for recommit");
+
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert_eq!(job.block_index, 2);
+    assert!(job.publication_due);
+    assert!(job.flashblock_deadline.deadline() > Instant::now());
 }
 
 #[tokio::test]
