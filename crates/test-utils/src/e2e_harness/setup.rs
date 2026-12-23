@@ -39,7 +39,7 @@ use reth_node_builder::{
     NodeHandle,
     rpc::{EngineValidatorAddOn, RethRpcAddOns},
 };
-use reth_node_core::args::{PayloadBuilderArgs, RpcServerArgs};
+use reth_node_core::args::{PayloadBuilderArgs, RpcServerArgs, TxPoolArgs};
 use reth_optimism_forks::OpHardfork;
 use reth_optimism_node::OpPayloadAttributes;
 use reth_optimism_payload_builder::OpPayloadAttrs;
@@ -51,6 +51,7 @@ use std::{
     collections::BTreeMap,
     net::TcpListener,
     ops::Range,
+    path::PathBuf,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -211,6 +212,11 @@ pub struct WorldChainTestBuilder {
     flashblock_receipt_proofs: bool,
     unsafe_block_evidence_url: Option<String>,
     block_uncompressed_size_limit: Option<u64>,
+    builder_gas_limit: Option<u64>,
+    data_dir: Option<PathBuf>,
+    tx_pool_args: Option<TxPoolArgs>,
+    rpc_tx_fee_cap: Option<u128>,
+    sequencer_url: Option<String>,
     #[builder(default = Arc::new(CHAIN_SPEC.clone()))]
     chain_spec: Arc<WorldChainSpec>,
 }
@@ -376,6 +382,11 @@ where
         flashblock_receipt_proofs,
         unsafe_block_evidence_url,
         block_uncompressed_size_limit,
+        builder_gas_limit,
+        data_dir,
+        tx_pool_args,
+        rpc_tx_fee_cap,
+        sequencer_url,
         chain_spec,
     } = config;
     unsafe {
@@ -400,6 +411,9 @@ where
     if let Some(http_api) = http_api {
         rpc_args = rpc_args.with_http_api(http_api);
     }
+    if let Some(fee_cap) = rpc_tx_fee_cap {
+        rpc_args.rpc_tx_fee_cap = fee_cap;
+    }
 
     let mut node_config: NodeConfig<WorldChainSpec> = NodeConfig::new(chain_spec.clone())
         .with_chain(chain_spec)
@@ -412,6 +426,9 @@ where
             ..Default::default()
         })
         .with_unused_ports();
+    if let Some(tx_pool_args) = tx_pool_args {
+        node_config = node_config.with_txpool(tx_pool_args);
+    }
 
     // discv5 ports seem to be clashing
     node_config.network.discovery.disable_discovery = true;
@@ -458,6 +475,7 @@ where
             )
         };
         let mut config = config;
+        config.args.rollup.sequencer.clone_from(&sequencer_url);
         config.args.preconfirmed_logs = preconfirmed_logs;
         config.args.flashblock_evidence = flashblock_evidence;
         config.args.flashblock_receipt_proofs = flashblock_receipt_proofs;
@@ -470,6 +488,9 @@ where
         }
 
         node_config.network.disable_tx_gossip = disable_tx_gossip;
+        if let Some(gas_limit) = builder_gas_limit {
+            node_config.builder.gas_limit = Some(gas_limit);
+        }
         let node = WorldChainNode::<T>::new(config.args.clone().into_config(&mut node_config)?);
 
         let ext_context = node.ext_context::<FullNodeTypesAdapter<
@@ -484,12 +505,18 @@ where
             (None, None)
         };
 
+        let builder = NodeBuilder::new(node_config.clone());
+        let builder = match &data_dir {
+            Some(root) => {
+                builder.testing_node_with_datadir(exec.clone(), root.join(idx.to_string()))
+            }
+            None => builder.testing_node(exec.clone()),
+        };
         let NodeHandle {
             node,
             node_exit_future: _,
         } =
-            NodeBuilder::new(node_config.clone())
-                .testing_node(exec.clone())
+            builder
                 .with_types_and_provider::<WorldChainNode<T>, BlockchainProvider<
                     NodeTypesWithDBAdapter<WorldChainNode<T>, TmpDB>,
                 >>()

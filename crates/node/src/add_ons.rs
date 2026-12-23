@@ -1,5 +1,6 @@
 //! World Chain node add-ons.
 
+use crate::miner::WorldChainMinerApi;
 use crossbeam_channel::Receiver;
 use eyre::eyre::eyre;
 
@@ -21,7 +22,7 @@ use reth_optimism_rpc::{
     SequencerClient as OpSequencerClient,
     eth::ext::OpEthExtApi,
     historical::{HistoricalRpc, HistoricalRpcClient},
-    miner::{MinerApiExtServer, OpMinerExtApi},
+    miner::MinerApiExtServer,
     witness::{DebugExecutionWitnessApiServer, OpDebugWitnessApi},
 };
 use reth_provider::{
@@ -471,7 +472,12 @@ where
             builder,
             evm_config.clone(),
         );
-        let miner_ext = OpMinerExtApi::new(da_config, gas_limit_config);
+        let miner_ext = WorldChainMinerApi::new(
+            da_config,
+            gas_limit_config,
+            sequencer_url.is_none().then(|| ctx.node.pool().clone()),
+            ctx.node.task_executor().clone(),
+        );
 
         let world_chain_sequencer_url = sequencer_url.clone();
         let sequencer_client = if let Some(url) = sequencer_url {
