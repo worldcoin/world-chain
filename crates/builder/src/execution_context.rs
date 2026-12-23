@@ -1,13 +1,14 @@
 use crate::{
     payload_builder_metrics::{PayloadBuildRejectionReason, PayloadBuildTaskOutcome},
-    traits::{context::PayloadBuilderCtx, context_builder::PayloadBuilderCtxBuilder},
+    traits::{
+        context::PayloadBuilderCtx, context_builder::PayloadBuilderCtxBuilder,
+        payload_builder::RevertedPbhTransactions,
+    },
 };
-use alloy_consensus::{
-    Block, SignableTransaction, Transaction, TxReceipt, transaction::SignerRecoverable,
-};
+use alloy_consensus::{Block, SignableTransaction, Transaction, transaction::SignerRecoverable};
 use alloy_eips::{Encodable2718, Typed2718};
 use alloy_network::TransactionBuilder;
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, B256, U256};
 use eyre::eyre::eyre;
 use op_alloy_consensus::EIP1559ParamError;
 use op_alloy_rpc_types::OpTransactionRequest;
@@ -17,8 +18,8 @@ use alloy_rpc_types_engine::PayloadId;
 use op_evm2::{L1BlockInfo, constants::L1_BLOCK_CONTRACT};
 use reth_basic_payload_builder::PayloadConfig;
 use reth_evm::{
-    BlockBuilder, BlockExecutionError, BlockExecutor, BlockValidationError, ConfigureEvm, Database,
-    Evm, EvmEnv,
+    BlockBuilder, BlockExecutionError, BlockExecutor, BlockValidationError, CommitChanges,
+    ConfigureEvm, Database, Evm, EvmEnv,
 };
 use reth_node_api::PayloadBuilderError;
 use reth_optimism_evm::{OpEvmEnv, OpRethEvmTypes};
@@ -193,6 +194,8 @@ where
         attempt_metrics: &mut crate::payload_builder_metrics::PayloadBuildAttemptMetrics,
         mut effective_gas_limit: u64,
         mut cumulative_uncompressed_bytes: u64,
+        reverted_pbh: &RevertedPbhTransactions,
+        committed_prefix: Option<B256>,
     ) -> Result<Option<()>, PayloadBuilderError>
     where
         Pool: TransactionPool,
@@ -225,8 +228,10 @@ where
         let mut transactions_considered = 0;
         let mut transactions_executed = 0;
         let mut invalid_txs = vec![];
-        let verified_gas_limit =
-            (self.verified_blockspace_capacity as u64 * effective_gas_limit) / 100;
+        let verified_capacity = u64::from(self.verified_blockspace_capacity);
+        let verified_gas_limit = (verified_capacity * effective_gas_limit) / 100;
+        // Discarded work belongs to the entire job, before subtracting committed gas.
+        let discarded_work_limit = (verified_capacity * self.effective_gas_limit()) / 100;
 
         let mut spent_nullifier_hashes = HashSet::new();
         while let Some(pooled_tx) = best_txs.next(()) {
@@ -284,6 +289,10 @@ where
             }
 
             let pbh = if let Some(payloads) = pooled_tx.pbh_payload().filter(|p| !p.is_empty()) {
+                if reverted_pbh.excludes(pooled_tx.hash(), committed_prefix, discarded_work_limit) {
+                    best_txs.mark_invalid(tx.signer(), tx.nonce());
+                    continue;
+                }
                 let mut spend_gas = COLD_SSTORE_GAS * payloads.len() as u64;
                 if spent_nullifier_hashes.is_empty() {
                     spend_gas += FIXED_GAS;
@@ -315,23 +324,35 @@ where
             };
 
             let tx_execution_started = Instant::now();
+            let mut discarded_gas = 0;
 
-            let execution_result = builder.execute_transaction(tx.clone());
+            let execution_result =
+                builder.execute_transaction_with_commit_condition(tx.clone(), |result, _| {
+                    if pbh.is_none() || result.is_success() {
+                        CommitChanges::Yes
+                    } else {
+                        discarded_gas = result
+                            .total_gas_spent
+                            .max(result.floor_gas)
+                            .saturating_add(result.ext.post_exec_refund);
+                        CommitChanges::No
+                    }
+                });
             attempt_metrics.record_transaction_execution_duration(tx_execution_started.elapsed());
             let gas_used = match execution_result {
-                Ok(res) => {
-                    if let Some((payloads, limit_after_spend)) = pbh
-                        && builder
-                            .executor()
-                            .receipts()
-                            .last()
-                            .is_some_and(TxReceipt::status)
-                    {
+                Ok(Some(res)) => {
+                    if let Some((payloads, limit_after_spend)) = pbh {
                         spent_nullifier_hashes
                             .extend(payloads.iter().map(|payload| payload.nullifier_hash));
                         effective_gas_limit = limit_after_spend;
                     }
                     res
+                }
+                Ok(None) => {
+                    reverted_pbh.record(*pooled_tx.hash(), committed_prefix, discarded_gas);
+                    attempt_metrics.increment_rejection(PayloadBuildRejectionReason::RevertedPbh);
+                    best_txs.mark_invalid(tx.signer(), tx.nonce());
+                    continue;
                 }
                 Err(err) => {
                     match err {
