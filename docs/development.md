@@ -44,6 +44,8 @@ world-chain/
 
 The integration branch uses `evm2` for block execution, Flashblock building, and BAL validation. The custom user-operation simulator still uses its RevM inspector. Use the previous execution build as the reference for differential replay. Compare state and receipt roots, deposits, fork transitions, PBH, Flashblock access lists, and execution RPC results before running throughput benchmarks.
 
+The transaction pool accepts up to 32 operations per PBH bundle across all aggregator groups. Submit larger batches as separate bundles. A local builder with zero configured verified blockspace rejects PBH bundles at pool admission.
+
 ### Local Builder Playground
 
 Spawn an in-process node swarm — no Docker:

@@ -480,8 +480,9 @@ where
         let mut pool_builder =
             WorldChainPoolBuilder::new(pbh.entrypoint, pbh.signature_aggregator, pbh.world_id);
         if sequencer.is_none() {
-            pool_builder =
-                pool_builder.with_gas_limit_config(builder_config.inner.gas_limit_config.clone());
+            pool_builder = pool_builder
+                .with_gas_limit_config(builder_config.inner.gas_limit_config.clone())
+                .with_pbh_admission(pbh.verified_blockspace_capacity != 0);
         }
         ComponentsBuilder::default()
             .node_types::<N>()

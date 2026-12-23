@@ -42,6 +42,9 @@ pub const PBH_NONCE_LIMIT_OFFSET: u32 = 160;
 /// Max u16
 pub const MAX_U16: U256 = U256::from_limbs([0xFFFF, 0, 0, 0]);
 
+// Bound proof work across all groups in one PBH transaction.
+const MAX_PBH_BUNDLE_OPERATIONS: usize = 32;
+
 /// Validator for World Chain transactions.
 #[derive(Debug, Clone)]
 pub struct WorldChainTransactionValidator<Client, Tx, Evm>
@@ -60,6 +63,7 @@ where
     pbh_entrypoint: Address,
     /// The address of the World ID PBH signature aggregator.
     pbh_signature_aggregator: Address,
+    pbh_admission_enabled: bool,
 }
 
 impl<Client, Tx, Evm> WorldChainTransactionValidator<Client, Tx, Evm>
@@ -112,7 +116,13 @@ where
             max_pbh_gas_limit: Arc::new(AtomicU64::new(max_pbh_gas_limit)),
             pbh_entrypoint,
             pbh_signature_aggregator,
+            pbh_admission_enabled: true,
         })
+    }
+
+    pub fn with_pbh_admission(mut self, enabled: bool) -> Self {
+        self.pbh_admission_enabled = enabled;
+        self
     }
 
     /// Get a reference to the inner transaction validator.
@@ -128,6 +138,10 @@ where
         origin: TransactionOrigin,
         tx: Tx,
     ) -> TransactionValidationOutcome<Tx> {
+        if !self.pbh_admission_enabled {
+            return WorldChainPoolTransactionError::from(PBHValidationError::NoVerifiedBlockspace)
+                .to_outcome(tx);
+        }
         // Ensure that the tx is a valid OP transaction and return early if invalid
         let mut tx_outcome = self.inner.validate_one(origin, tx.clone()).await;
         if !tx_outcome.is_valid() {
@@ -149,6 +163,14 @@ where
         {
             return WorldChainPoolTransactionError::from(PBHValidationError::MissingPbhPayload)
                 .to_outcome(tx);
+        }
+
+        let operation_count: usize = calldata._0.iter().map(|group| group.userOps.len()).sum();
+        if operation_count > MAX_PBH_BUNDLE_OPERATIONS {
+            return WorldChainPoolTransactionError::from(
+                PBHValidationError::BundleOperationLimitExceeded(MAX_PBH_BUNDLE_OPERATIONS),
+            )
+            .to_outcome(tx);
         }
 
         if !calldata
@@ -577,6 +599,35 @@ pub mod tests {
         pool.add_external_transaction(tx.into())
             .await
             .expect("Failed to add multi-group PBH transaction");
+    }
+
+    #[tokio::test]
+    async fn bounds_pbh_proof_work_across_groups_before_decoding_proofs() {
+        use super::MAX_PBH_BUNDLE_OPERATIONS;
+
+        let pool = setup().await;
+        for (total, expected) in [
+            (MAX_PBH_BUNDLE_OPERATIONS, "Missing PBH Payload"),
+            (
+                MAX_PBH_BUNDLE_OPERATIONS + 1,
+                "PBH bundle exceeds the operation limit of 32",
+            ),
+        ] {
+            let mut bundle = pbh_bundle(vec![Default::default(); 1], vec![]);
+            bundle._0.push(
+                pbh_bundle(vec![Default::default(); total - 1], vec![])
+                    ._0
+                    .remove(0),
+            );
+            let tx = eip1559()
+                .to(PBH_DEV_ENTRYPOINT)
+                .gas_limit(1_000_000)
+                .input(bundle.abi_encode())
+                .call();
+            let tx = eth_tx(9, tx).await;
+            let error = pool.add_external_transaction(tx.into()).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     #[tokio::test]
