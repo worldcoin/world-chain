@@ -421,6 +421,7 @@ where
             compute_pending_block: _,
             discovery_v4,
             max_uncompressed_block_size,
+            sequencer,
             ..
         } = rollup;
 
@@ -476,13 +477,15 @@ where
             ),
         };
 
+        let mut pool_builder =
+            WorldChainPoolBuilder::new(pbh.entrypoint, pbh.signature_aggregator, pbh.world_id);
+        if sequencer.is_none() {
+            pool_builder =
+                pool_builder.with_gas_limit_config(builder_config.inner.gas_limit_config.clone());
+        }
         ComponentsBuilder::default()
             .node_types::<N>()
-            .pool(WorldChainPoolBuilder::new(
-                pbh.entrypoint,
-                pbh.signature_aggregator,
-                pbh.world_id,
-            ))
+            .pool(pool_builder)
             .executor(WorldChainExecutorBuilder::new(
                 witness.as_ref().map(|w| w.sender.clone()),
             ))
