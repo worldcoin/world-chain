@@ -228,8 +228,10 @@ where
         let mut transactions_considered = 0;
         let mut transactions_executed = 0;
         let mut invalid_txs = vec![];
-        let verified_gas_limit =
-            (self.verified_blockspace_capacity as u64 * effective_gas_limit) / 100;
+        let verified_capacity = u64::from(self.verified_blockspace_capacity);
+        let verified_gas_limit = (verified_capacity * effective_gas_limit) / 100;
+        // Discarded work belongs to the entire job, before subtracting committed gas.
+        let discarded_work_limit = (verified_capacity * self.effective_gas_limit()) / 100;
 
         let mut spent_nullifier_hashes = HashSet::new();
         while let Some(pooled_tx) = best_txs.next(()) {
@@ -297,7 +299,7 @@ where
             }
 
             let pbh = if let Some(payloads) = pooled_tx.pbh_payload().filter(|p| !p.is_empty()) {
-                if reverted_pbh.excludes(pooled_tx.hash(), committed_prefix, verified_gas_limit) {
+                if reverted_pbh.excludes(pooled_tx.hash(), committed_prefix, discarded_work_limit) {
                     best_txs.mark_invalid(tx.signer(), tx.nonce());
                     continue;
                 }

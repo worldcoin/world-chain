@@ -24,6 +24,7 @@ struct PbhRejections {
     active_prefix: Option<B256>,
     failures: HashMap<B256, PbhFailure>,
     discarded_gas: u64,
+    work_limit: Option<u64>,
 }
 
 /// Rejected transactions and discarded execution work for one payload job.
@@ -37,7 +38,8 @@ impl RevertedPbhTransactions {
     }
 
     pub(crate) fn excludes(&self, hash: &B256, prefix: Option<B256>, work_limit: u64) -> bool {
-        let reverted = self.0.lock();
+        let mut reverted = self.0.lock();
+        let work_limit = *reverted.work_limit.get_or_insert(work_limit);
         // Already-running workers can each finish one attempt after the work limit is crossed.
         reverted.active_prefix != prefix
             || reverted.discarded_gas >= work_limit
@@ -175,8 +177,8 @@ mod tests {
         tracker.record(other, None, 1);
 
         assert!(tracker.excludes(&wrapper, latest, u64::MAX));
-        assert!(!tracker.excludes(&other, latest, 11));
-        assert!(tracker.excludes(&other, latest, 10));
+        assert_eq!(tracker.0.lock().discarded_gas, 10);
+        assert!(!tracker.excludes(&other, latest, u64::MAX));
 
         let next = Some(B256::repeat_byte(2));
         tracker.set_prefix(next);
@@ -186,6 +188,21 @@ mod tests {
         tracker.set_prefix(later);
         assert!(tracker.excludes(&wrapper, later, u64::MAX));
         assert!(!tracker.excludes(&other, later, u64::MAX));
+    }
+
+    #[test]
+    fn discarded_work_limit_survives_a_committed_prefix() {
+        let tracker = RevertedPbhTransactions::default();
+        let failed = B256::repeat_byte(1);
+        let other = B256::repeat_byte(2);
+        let next_prefix = Some(B256::repeat_byte(3));
+
+        assert!(!tracker.excludes(&failed, None, 70));
+        tracker.record(failed, None, 50);
+        tracker.set_prefix(next_prefix);
+        assert!(!tracker.excludes(&other, next_prefix, 35));
+        tracker.record(failed, next_prefix, 20);
+        assert!(tracker.excludes(&other, next_prefix, 100));
     }
 
     #[test]
