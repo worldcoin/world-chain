@@ -10,6 +10,7 @@ use validator::WorldChainTransactionValidator;
 use world_chain_evm::WorldChainEvmConfig;
 
 pub mod bindings;
+mod calldata;
 pub mod eip4337;
 pub mod error;
 pub mod noop;

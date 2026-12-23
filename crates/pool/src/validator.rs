@@ -1,13 +1,14 @@
 //! World Chain transaction pool types
 use super::{root::WorldChainRootValidator, tx::WorldChainPoolTransaction};
 use crate::{
-    bindings::{IPBHEntryPoint, IPBHEntryPoint::PBHPayload},
+    bindings::IPBHEntryPoint,
+    calldata::{decode_bundle, decode_payloads},
     error::WorldChainTransactionPoolError,
     tx::WorldChainPoolTransactionError,
 };
 use alloy_eips::BlockId;
 use alloy_primitives::Address;
-use alloy_sol_types::{SolCall, SolValue};
+use alloy_sol_types::SolCall;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use reth_evm::ConfigureEvm;
 use reth_optimism_forks::OpHardforks;
@@ -134,7 +135,7 @@ where
         }
 
         // Decode the calldata and check that all UserOp specify the PBH signature aggregator
-        let Ok(calldata) = IPBHEntryPoint::handleAggregatedOpsCall::abi_decode(tx.input()) else {
+        let Ok(calldata) = decode_bundle(tx.input()) else {
             return WorldChainPoolTransactionError::from(PBHValidationError::InvalidCalldata)
                 .to_outcome(tx);
         };
@@ -166,7 +167,7 @@ where
 
         for aggregated_ops in calldata._0 {
             let buff = aggregated_ops.signature.as_ref();
-            let pbh_payloads = match <Vec<PBHPayload>>::abi_decode(buff) {
+            let pbh_payloads = match decode_payloads(buff) {
                 Ok(pbh_payloads) => pbh_payloads,
                 Err(_) => {
                     return WorldChainPoolTransactionError::from(
