@@ -8,7 +8,7 @@ use crate::protocol::{
     metrics::FlashblocksP2PMetrics,
     recorder::{FlashblocksRecorder, FlashblocksRecorderConfig},
 };
-use alloy_primitives::bytes::Bytes;
+use alloy_primitives::{B256, bytes::Bytes};
 use alloy_rlp::BytesMut;
 use alloy_rpc_types_engine::PayloadId;
 use chrono::Utc;
@@ -1325,7 +1325,10 @@ impl FlashblocksHandle {
         authorized_payload: AuthorizedPayload<FlashblocksPayloadV1>,
         commit: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
-        self.publish_guarded(authorized_payload, None, commit)
+        self.publish_guarded(authorized_payload, None, |_, _| {
+            commit()?;
+            Ok(None)
+        })
     }
 
     pub fn publish_new_with_lease<E: From<FlashblocksP2PError>>(
@@ -1334,14 +1337,83 @@ impl FlashblocksHandle {
         lease: &super::PublishingLease,
         commit: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
-        self.publish_guarded(authorized_payload, Some(lease), commit)
+        self.publish_guarded(authorized_payload, Some(lease), |_, _| {
+            commit()?;
+            Ok(None)
+        })
+    }
+
+    /// Returns the highest accepted Flashblock index and hash for this payload.
+    pub fn received_prefix_head(&self, id: PayloadId, timestamp: u64) -> Option<(u64, B256)> {
+        Self::received_head(&self.state.lock(), id, timestamp)
+    }
+
+    fn received_head(
+        state: &FlashblocksP2PState,
+        id: PayloadId,
+        timestamp: u64,
+    ) -> Option<(u64, B256)> {
+        if state.payload_id != id || state.payload_timestamp != timestamp {
+            return None;
+        }
+        state
+            .flashblocks
+            .iter()
+            .rev()
+            .flatten()
+            .next()
+            .map(|frame| (frame.index, frame.diff.block_hash))
+    }
+
+    /// Publish only when the executed predecessor is still the latest accepted wire frame.
+    pub fn publish_after_received_prefix(
+        &self,
+        authorized_payload: AuthorizedPayload<FlashblocksPayloadV1>,
+        lease: Option<&super::PublishingLease>,
+        previous: Option<B256>,
+    ) -> Result<(), FlashblocksP2PError> {
+        let timestamp = authorized_payload.authorized.authorization.timestamp;
+        let id = authorized_payload.msg().payload_id;
+        let index = authorized_payload.msg().index;
+        self.publish_guarded(authorized_payload, lease, |state, authorized| {
+            if state.payload_timestamp > timestamp
+                || (state.payload_timestamp == timestamp && state.payload_id != id)
+                || index > MAX_FLASHBLOCK_INDEX as u64
+            {
+                return Err(FlashblocksP2PError::StaleControlMessage);
+            }
+            let prefix_matches = match (previous, Self::received_head(state, id, timestamp)) {
+                (Some(previous), Some((last, hash))) => {
+                    previous == hash && last.checked_add(1) == Some(index)
+                }
+                (None, None) => index == 0,
+                _ => false,
+            };
+            if !prefix_matches {
+                return Err(FlashblocksP2PError::StaleControlMessage);
+            }
+
+            let bytes = FlashblocksP2PMsg::Authorized(authorized.authorized.clone()).encode();
+            if bytes.len() > MAX_FRAME {
+                return Err(FlashblocksP2PError::FrameTooLarge);
+            }
+            if lease.is_some_and(|lease| tokio::time::Instant::now() >= lease.deadline) {
+                return Err(FlashblocksP2PError::Signing(
+                    world_chain_signer::Error::Deadline,
+                ));
+            }
+            Ok(Some(bytes))
+        })
     }
 
     fn publish_guarded<E: From<FlashblocksP2PError>>(
         &self,
         authorized_payload: AuthorizedPayload<FlashblocksPayloadV1>,
         scope: Option<&super::PublishingLease>,
-        commit: impl FnOnce() -> Result<(), E>,
+        prepare: impl FnOnce(
+            &FlashblocksP2PState,
+            &AuthorizedPayload<FlashblocksPayloadV1>,
+        ) -> Result<Option<BytesMut>, E>,
     ) -> Result<(), E> {
         let mut state = self.state.lock();
         let PublishingStatus::Publishing { authorization } = *state.publishing_status.borrow()
@@ -1380,9 +1452,9 @@ impl FlashblocksHandle {
             return Err(FlashblocksP2PError::Signing(world_chain_signer::Error::Deadline).into());
         }
         self.check_local_publication(authorization)?;
-        commit()?;
+        let wire = prepare(&state, &authorized_payload)?;
         self.check_local_publication(authorization)?;
-        self.ctx.publish(&mut state, authorized_payload);
+        self.ctx.publish_frame(&mut state, authorized_payload, wire);
         Ok(())
     }
 

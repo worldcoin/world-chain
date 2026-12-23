@@ -39,6 +39,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+world-chain-test-utils.workspace = true
 reth-optimism-primitives.workspace = true
 reth-provider = { workspace = true, features = ["test-utils"] }
 tokio.workspace = true

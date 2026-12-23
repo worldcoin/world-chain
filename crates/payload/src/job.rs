@@ -43,6 +43,9 @@ use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
 
 const MAX_SEALING_GRACE: Duration = Duration::from_millis(200);
 
+pub(crate) type ExecutedPrefix = (OpBuiltPayload, u64, Option<FlashblockAccessList>);
+type PendingPrefix = BoxFuture<'static, Result<Option<ExecutedPrefix>, PayloadBuilderError>>;
+
 #[cfg(test)]
 mod tests;
 
@@ -235,6 +238,7 @@ pub(crate) struct PendingPublication {
 /// payloads will be built and this future will wait to be resolved: [`PayloadJob::resolve`] or
 /// terminated if the deadline is reached.
 pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
+    pub(crate) pending_prefix: Option<PendingPrefix>,
     pub(crate) pending_grant: Option<world_chain_p2p::protocol::PendingGrant>,
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) publishing_clearance:
@@ -569,6 +573,29 @@ where
             return Poll::Ready(Ok(()));
         }
 
+        if let Some(mut pending) = this.pending_prefix.take() {
+            match pending.poll_unpin(cx) {
+                Poll::Pending => this.pending_prefix = Some(pending),
+                Poll::Ready(Ok(Some((prefix, index, access_list)))) => {
+                    this.pending_block.take();
+                    this.cached_reads.take();
+                    this.committed_payload = CommittedPayloadState::from((
+                        PayloadState::Frozen(prefix.clone()),
+                        access_list.clone(),
+                    ));
+                    this.best_payload = (PayloadState::Frozen(prefix), access_list);
+                    this.block_index = index;
+                    this.spawn_build_job();
+                    this.recommit_interval.reset();
+                }
+                Poll::Ready(result) => {
+                    debug!(target: "flashblocks::payload_builder", error = ?result.err(),
+                        "Could not execute the received Flashblock prefix before publication");
+                    this.disable_publication(FlashblocksP2PError::StaleControlMessage);
+                }
+            }
+        }
+
         if let Some(mut pending) = this.pending_grant.take() {
             match pending.poll_unpin(cx) {
                 Poll::Pending => this.pending_grant = Some(pending),
@@ -677,6 +704,7 @@ where
         };
         let interval_ready = this.flashblock_deadline.as_mut().poll(cx).is_ready();
         if this.pending_grant.is_none()
+            && this.pending_prefix.is_none()
             && clearance
             && interval_ready
             && !this.best_payload.0.is_frozen()
@@ -843,6 +871,7 @@ where
         info!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), ?kind, "resolving payload job");
 
         self.pending_grant.take();
+        self.pending_prefix.take();
 
         let remote_execution = if self.p2p_handler.is_remote_publisher() {
             // Sealing needs the executed block, not an optional Flashblock signature.

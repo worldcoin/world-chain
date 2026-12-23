@@ -127,6 +127,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         id,
     );
     FlashblocksPayloadJob {
+        pending_prefix: None,
         pending_grant: None,
         pending_publication: None,
         publishing_clearance: None,
@@ -160,6 +161,26 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         flashblocks_state: coordinator,
         block_index: 0,
     }
+}
+
+#[tokio::test]
+async fn publication_resumes_from_the_executed_prefix_after_catch_up() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    let prefix = job.builder.payload.clone();
+    let expected_hash = prefix.block().hash();
+    let (built, waiting) = oneshot::channel();
+    job.pending_prefix = Some(async move { Ok(waiting.await.ok()) }.boxed());
+    assert!(futures::poll!(&mut job).is_pending());
+    assert!(job.committed_payload.is_empty());
+    built.send((prefix, 2, None)).unwrap();
+    assert!(futures::poll!(&mut job).is_pending());
+    assert_eq!(job.block_index, 2);
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert!(job.pending_prefix.is_none());
 }
 
 #[tokio::test]
