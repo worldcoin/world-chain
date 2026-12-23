@@ -287,6 +287,8 @@ pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
     pub(crate) deadline: Pin<Box<Sleep>>,
     /// The interval at which we should attempt to build new payloads
     pub(crate) flashblock_deadline: Pin<Box<Sleep>>,
+    /// Whether a new commitment can publish before the next timer tick.
+    pub(crate) publication_due: bool,
     /// The interval timer for spawning new build tasks
     pub(crate) flashblock_interval: Duration,
     /// The recommit interval duration
@@ -715,6 +717,7 @@ where
                         this.block_index += 1;
                         this.spawn_build_job();
                         this.recommit_interval.reset();
+                        this.publication_due = false;
                         this.flashblock_deadline
                             .as_mut()
                             .reset(tokio::time::Instant::now() + this.flashblock_interval);
@@ -756,11 +759,13 @@ where
             Poll::Pending => false,
         };
         let interval_ready = this.flashblock_deadline.as_mut().poll(cx).is_ready();
-        if this.pending_grant.is_none()
+        this.publication_due |= interval_ready;
+        let can_continue = this.pending_grant.is_none()
             && this.pending_prefix.is_none()
             && clearance
-            && interval_ready
-            && !this.best_payload.0.is_frozen()
+            && !this.best_payload.0.is_frozen();
+        if can_continue
+            && this.publication_due
             && let (Some(payload), access_list) = (
                 this.best_payload.0.payload().cloned(),
                 this.best_payload.1.clone(),
@@ -809,9 +814,20 @@ where
 
             this.spawn_build_job();
             this.recommit_interval.reset();
+            this.publication_due = false;
             this.flashblock_deadline
                 .as_mut()
-                .reset(tokio::time::Instant::now() + this.flashblock_interval);
+                .reset(Instant::now() + this.flashblock_interval);
+        } else if can_continue
+            && interval_ready
+            && this.pending_block.is_none()
+            && this.best_payload.0.payload().is_some()
+        {
+            this.spawn_build_job();
+            this.recommit_interval.reset();
+            this.flashblock_deadline
+                .as_mut()
+                .reset(Instant::now() + this.flashblock_interval);
         }
 
         // poll the pending block
@@ -830,7 +846,7 @@ where
                             this.cached_reads = Some(cached_reads);
                             this.best_payload = (PayloadState::Best(payload), access_list);
                             // Publication has already been checked in this poll.
-                            if interval_ready {
+                            if this.publication_due {
                                 cx.waker().wake_by_ref();
                             }
                         }
@@ -867,6 +883,13 @@ where
                 Poll::Pending => {
                     this.pending_block = Some(fut);
                 }
+            }
+            if can_continue
+                && interval_ready
+                && this.pending_block.is_none()
+                && !this.best_payload.0.is_frozen()
+            {
+                cx.waker().wake_by_ref();
             }
         }
 

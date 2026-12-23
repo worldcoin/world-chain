@@ -159,6 +159,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         flashblock_deadline: Box::pin(tokio::time::sleep_until(
             tokio::time::Instant::now() - Duration::from_secs(1),
         )),
+        publication_due: false,
         flashblock_interval: Duration::from_millis(200),
         recommit_interval: tokio::time::interval_at(until, Duration::from_secs(60)),
         p2p_handler: handle,
@@ -286,6 +287,7 @@ async fn publication_resumes_from_the_executed_prefix_after_catch_up() {
     assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
     assert!(job.pending_prefix.is_none());
     assert_eq!(job.flashblock_deadline.deadline(), ready_interval);
+    assert!(job.publication_due);
 }
 
 #[tokio::test]
@@ -329,6 +331,37 @@ async fn an_aborted_continuation_can_rebuild_from_the_caught_up_prefix() {
 
     assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
     assert_eq!(job.block_index, 2);
+}
+
+#[tokio::test]
+async fn a_ready_interval_retries_an_idle_continuation_without_consuming_publication() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.flashblock_interval = Duration::from_secs(5);
+    job.recommit_interval = tokio::time::interval_at(
+        Instant::now() + Duration::from_secs(20),
+        Duration::from_secs(20),
+    );
+    let prefix = job.builder.payload.clone();
+    let expected_hash = prefix.block().hash();
+    job.pending_prefix = Some(async move { Ok(Some((prefix, 2, None))) }.boxed());
+
+    timeout_at(Instant::now() + Duration::from_secs(1), async {
+        while job.builder.build_attempts.load(Ordering::SeqCst) < 2 {
+            assert!(futures::poll!(&mut job).is_pending());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("ready interval must retry without waiting for recommit");
+
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert_eq!(job.block_index, 2);
+    assert!(job.publication_due);
+    assert!(job.flashblock_deadline.deadline() > Instant::now());
 }
 
 #[tokio::test]

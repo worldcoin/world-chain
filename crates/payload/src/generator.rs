@@ -319,6 +319,7 @@ where
             committed_payload,
             flashblock_interval: self.config.interval,
             flashblock_deadline,
+            publication_due: false,
             recommit_interval,
             best_payload,
             pending_block: None,
