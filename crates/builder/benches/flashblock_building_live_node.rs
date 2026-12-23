@@ -164,7 +164,7 @@ fn bench_build_flashblock_case<F>(
                 };
 
                 let (outcome, access_list) = builder
-                    .try_build_with_precommit(args, None)
+                    .try_build_with_precommit(args, None, &Default::default())
                     .expect("flashblock build failed");
 
                 let payload = match outcome {

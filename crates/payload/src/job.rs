@@ -1,6 +1,7 @@
 use std::{
     future::Future,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll, ready},
     time::Duration,
 };
@@ -25,7 +26,9 @@ use tokio::{
     time::{Interval, Sleep},
 };
 use tracing::{debug, error, info, span, trace, warn};
-use world_chain_builder::traits::payload_builder::FlashblockPayloadBuilder;
+use world_chain_builder::traits::payload_builder::{
+    FlashblockPayloadBuilder, RevertedPbhTransactions,
+};
 use world_chain_p2p::protocol::{error::FlashblocksP2PError, handler::FlashblocksHandle};
 use world_chain_primitives::{
     access_list::{FlashblockAccessList, FlashblockAccessListData},
@@ -248,6 +251,7 @@ pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
     pub(crate) pending_block: Option<FlashblocksPendingPayload<Builder::BuiltPayload>>,
     /// Restricts how many generator tasks can be executed at once.
     pub(crate) payload_task_guard: PayloadTaskGuard,
+    pub(crate) reverted_pbh: Arc<RevertedPbhTransactions>,
     /// Caches all disk reads for the state the new payloads builds on
     ///
     /// This is used to avoid reading the same state over and over again when new attempts are
@@ -334,6 +338,7 @@ where
         let state_root_handle = self.state_root_handle.take();
         let leases = self.leases.clone();
         let builder = self.builder.clone();
+        let reverted_pbh = self.reverted_pbh.clone();
 
         self.executor.spawn_blocking_task(Box::pin(async move {
             let _permit = guard.acquire().await;
@@ -354,8 +359,11 @@ where
             );
             // Send the access list before the outcome so it is observable as soon as the
             // outcome resolves. See [`FlashblocksPendingPayload`].
-            let outcome = match builder.try_build_with_precommit(args, committed_payload.payload())
-            {
+            let outcome = match builder.try_build_with_precommit(
+                args,
+                committed_payload.payload(),
+                &reverted_pbh,
+            ) {
                 Ok((outcome, access_list)) => {
                     if let Some(access_list) = access_list {
                         let _ = access_list_tx.send(access_list);

@@ -318,6 +318,7 @@ where
             pending_block: None,
             cached_reads,
             payload_task_guard,
+            reverted_pbh: Default::default(),
             builder: self.builder.clone(),
             authorization,
             p2p_handler: self.p2p_handler.clone(),

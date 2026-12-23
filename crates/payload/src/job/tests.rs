@@ -65,6 +65,7 @@ impl FlashblockPayloadBuilder for Builder {
         &self,
         args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
         _committed: Option<&Self::BuiltPayload>,
+        _reverted_pbh: &RevertedPbhTransactions,
     ) -> Result<
         (
             BuildOutcome<Self::BuiltPayload>,
@@ -118,6 +119,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         committed_payload: CommittedPayloadState::Empty,
         pending_block: None,
         payload_task_guard: PayloadTaskGuard::new(1),
+        reverted_pbh: Default::default(),
         cached_reads: None,
         execution_cache: None,
         state_root_handle: None,

@@ -69,15 +69,17 @@
 //! incrementally on top of a previously committed payload:
 //!
 //! ```ignore
-//! use flashblocks_builder::traits::payload_builder::FlashblockPayloadBuilder;
+//! use flashblocks_builder::traits::payload_builder::{FlashblockPayloadBuilder, RevertedPbhTransactions};
 //!
 //! // Build first flashblock
-//! let (outcome, access_list) = builder.try_build_with_precommit(args, None)?;
+//! let reverted_pbh = RevertedPbhTransactions::default();
+//! let (outcome, access_list) = builder.try_build_with_precommit(args, None, &reverted_pbh)?;
 //!
 //! // Build next flashblock, reusing committed state
 //! let (outcome2, access_list2) = builder.try_build_with_precommit(
 //!     args2,
 //!     Some(&outcome.payload()),
+//!     &reverted_pbh,
 //! )?;
 //! ```
 //!

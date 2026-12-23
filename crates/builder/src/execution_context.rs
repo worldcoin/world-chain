@@ -1,6 +1,9 @@
 use crate::{
     payload_builder_metrics::{PayloadBuildRejectionReason, PayloadBuildTaskOutcome},
-    traits::{context::PayloadBuilderCtx, context_builder::PayloadBuilderCtxBuilder},
+    traits::{
+        context::PayloadBuilderCtx, context_builder::PayloadBuilderCtxBuilder,
+        payload_builder::RevertedPbhTransactions,
+    },
 };
 use alloy_consensus::{Block, SignableTransaction, Transaction, transaction::SignerRecoverable};
 use alloy_eips::{Encodable2718, Typed2718};
@@ -191,6 +194,7 @@ where
         attempt_metrics: &mut crate::payload_builder_metrics::PayloadBuildAttemptMetrics,
         mut effective_gas_limit: u64,
         mut cumulative_uncompressed_bytes: u64,
+        reverted_pbh: &RevertedPbhTransactions,
     ) -> Result<Option<()>, PayloadBuilderError>
     where
         Pool: TransactionPool,
@@ -292,6 +296,10 @@ where
             }
 
             let pbh = if let Some(payloads) = pooled_tx.pbh_payload().filter(|p| !p.is_empty()) {
+                if reverted_pbh.excludes(pooled_tx.hash()) {
+                    best_txs.mark_invalid(tx.signer(), tx.nonce());
+                    continue;
+                }
                 let mut spend_gas = COLD_SSTORE_GAS * payloads.len() as u64;
                 if spent_nullifier_hashes.is_empty() {
                     spend_gas += FIXED_GAS;
@@ -345,6 +353,7 @@ where
                 Ok(None) => {
                     // Bound discarded PBH execution independently of ordinary block space.
                     verified_gas_limit = verified_gas_limit.saturating_sub(tx.gas_limit());
+                    reverted_pbh.record(*pooled_tx.hash());
                     attempt_metrics.increment_rejection(PayloadBuildRejectionReason::RevertedPbh);
                     best_txs.mark_invalid(tx.signer(), tx.nonce());
                     continue;

@@ -4,8 +4,9 @@ use crate::{
     },
     payload_txns::BestPayloadTxns,
     traits::{
-        context::PayloadBuilderCtx, context_builder::PayloadBuilderCtxBuilder,
-        payload_builder::FlashblockPayloadBuilder,
+        context::PayloadBuilderCtx,
+        context_builder::PayloadBuilderCtxBuilder,
+        payload_builder::{FlashblockPayloadBuilder, RevertedPbhTransactions},
     },
 };
 use alloy_eips::Encodable2718;
@@ -95,6 +96,7 @@ where
         args: BuildArguments<OpPayloadBuilderAttributes, OpBuiltPayload>,
         best: impl Fn(BestTransactionsAttributes) -> T + Send + Sync + 'a,
         committed_payload: Option<&OpBuiltPayload>,
+        reverted_pbh: &RevertedPbhTransactions,
     ) -> Result<(BuildOutcome<OpBuiltPayload>, Option<FlashblockAccessList>), PayloadBuilderError>
     where
         T: PayloadTransactions<Transaction = <Pool as TransactionPool>::Transaction>,
@@ -133,6 +135,7 @@ where
             committed_payload,
             &mut attempt_metrics,
             self.bal_enabled,
+            reverted_pbh,
         );
 
         attempt_metrics.record_stage_duration(PayloadBuildStage::Total, build_started.elapsed());
@@ -179,6 +182,7 @@ where
                 BestPayloadTransactions::new(self.pool.best_transactions_with_attributes(attrs))
             },
             None,
+            &RevertedPbhTransactions::default(),
         )
         .map(|(outcome, _access_list)| outcome)
     }
@@ -209,6 +213,7 @@ where
             converted_args,
             |_| NoopPayloadTransactions::<Pool::Transaction>::default(),
             None,
+            &RevertedPbhTransactions::default(),
         )?
         .0
         .into_payload()
@@ -239,6 +244,7 @@ where
             <Self as PayloadBuilder>::BuiltPayload,
         >,
         committed_payload: Option<&<Self as PayloadBuilder>::BuiltPayload>,
+        reverted_pbh: &RevertedPbhTransactions,
     ) -> Result<
         (
             BuildOutcome<<Self as PayloadBuilder>::BuiltPayload>,
@@ -253,6 +259,7 @@ where
                 BestPayloadTransactions::new(self.pool.best_transactions_with_attributes(attrs))
             },
             committed_payload,
+            reverted_pbh,
         )
     }
 }
@@ -300,6 +307,7 @@ pub fn build<'a, Txs, Ctx, Pool>(
     committed_payload: Option<&OpBuiltPayload>,
     attempt_metrics: &mut PayloadBuildAttemptMetrics,
     bal_enabled: bool,
+    reverted_pbh: &RevertedPbhTransactions,
 ) -> Result<
     (
         BuildOutcomeKind<OpBuiltPayload>,
@@ -393,6 +401,7 @@ where
         &committed_state,
         access_list_rx,
         cumulative_uncompressed_bytes,
+        reverted_pbh,
     )
 }
 
@@ -417,6 +426,7 @@ fn build_inner<'a, Txs, Ctx, Pool>(
     committed_state: &CommittedState,
     access_list_rx: Option<crossbeam_channel::Receiver<FlashblockAccessList>>,
     mut cumulative_uncompressed_bytes: u64,
+    reverted_pbh: &RevertedPbhTransactions,
 ) -> Result<
     (
         BuildOutcomeKind<OpBuiltPayload>,
@@ -503,6 +513,7 @@ where
             attempt_metrics,
             effective_gas_limit,
             cumulative_uncompressed_bytes,
+            reverted_pbh,
         );
         attempt_metrics.record_stage_duration(
             PayloadBuildStage::BestTxExecution,
