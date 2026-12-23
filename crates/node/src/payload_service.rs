@@ -145,6 +145,7 @@ where
                 .interval(conf.interval)
                 .deadline(conf.deadline)
                 .max_payload_tasks(conf.max_payload_tasks);
+            let basic_pbh_jobs = payload_builder.basic_pbh_jobs();
 
             let payload_generator = BasicPayloadJobGenerator::with_builder(
                 ctx.provider().clone(),
@@ -156,6 +157,7 @@ where
                 payload_generator,
                 self.signing_deadlines,
                 conf.deadline,
+                basic_pbh_jobs,
             );
             let (payload_service, payload_service_handle) = PayloadBuilderService::new(
                 payload_generator,

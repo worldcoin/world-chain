@@ -247,19 +247,23 @@ async fn test_pbh_spends_only_nullifiers_from_executed_bundles() -> eyre::Result
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn test_reverted_pbh_bundle_does_not_spend_its_nullifier() -> eyre::Result<()> {
-    use alloy_consensus::TxReceipt;
+async fn test_reverted_pbh_bundles_are_excluded() -> eyre::Result<()> {
+    use alloy_consensus::{Transaction, TxReceipt};
+    use alloy_eips::eip2718::Decodable2718;
     use reth_provider::ReceiptProvider;
     use world_chain_chainspec::WorldChainSpecBuilder;
     use world_chain_test_utils::PBH_DEV_ENTRYPOINT;
 
+    let reverting_contract = Address::repeat_byte(0x71);
+    let revert = alloy_primitives::bytes!("60006000fd");
     let mut genesis = CHAIN_SPEC.genesis().clone();
     let pbh = genesis
         .alloc
         .get_mut(&PBH_DEV_ENTRYPOINT)
         .ok_or_else(|| eyre!("missing dev PBH entrypoint"))?;
-    // Keep the pool's PBH configuration and have the entrypoint revert in the EVM.
-    pbh.code = Some(alloy_primitives::bytes!("60006000fd"));
+    // Keep PBH admission configured so both wrappers reach execution.
+    pbh.code = Some(revert.clone());
+    genesis.alloc.entry(reverting_contract).or_default().code = Some(revert);
     let spec = WorldChainSpecBuilder::default()
         .chain(CHAIN_SPEC.chain)
         .genesis(genesis)
@@ -273,18 +277,118 @@ async fn test_reverted_pbh_bundle_does_not_spend_its_nullifier() -> eyre::Result
         .setup::<WorldChainDefaultContext>()
         .await?;
     let node = &mut nodes[0].node;
-    let bundle = raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, CHAIN_SPEC.chain_id()).await;
-    let hash = node.rpc.inject_tx(bundle).await?;
+    let chain_id = CHAIN_SPEC.chain_id();
+    let bundle = raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, chain_id).await;
+    let envelope = OpTxEnvelope::decode_2718_exact(&bundle)?;
+
+    let first = node.rpc.inject_tx(bundle.clone()).await?;
+    let wallet = EthereumWallet::from(signer(1));
+    let second = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        tx(
+            chain_id,
+            Some(envelope.input().clone()),
+            0,
+            PBH_DEV_ENTRYPOINT,
+            210_000,
+        ),
+        &wallet,
+    )
+    .await?;
+    let second = node.rpc.inject_tx(second.encoded_2718().into()).await?;
+    assert_ne!(first, second);
+
+    // Ordinary transactions can still be included with a failed receipt.
+    let ordinary = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        tx(chain_id, None, 0, reverting_contract, 210_000),
+        &EthereumWallet::from(signer(2)),
+    )
+    .await?;
+    let ordinary = node.rpc.inject_tx(ordinary.encoded_2718().into()).await?;
     let payload = node.advance_block().await?;
-    node.assert_new_block(hash, payload.block().hash(), payload.block().number)
+    node.assert_new_block(ordinary, payload.block().hash(), payload.block().number)
         .await?;
     let receipt = node
         .inner
         .provider
-        .receipt_by_hash(hash)?
-        .expect("included PBH receipt");
+        .receipt_by_hash(ordinary)?
+        .expect("included ordinary receipt");
     assert!(!receipt.status());
+    for hash in [first, second] {
+        assert!(node.inner.provider.receipt_by_hash(hash)?.is_none());
+    }
     assert_eq!(payload.block().body().transactions.len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_discarded_pbh_gas_does_not_reduce_the_inclusion_limit() -> eyre::Result<()> {
+    use alloy_consensus::{Transaction, TxReceipt};
+    use alloy_eips::eip2718::Decodable2718;
+    use reth_provider::ReceiptProvider;
+    use world_chain_chainspec::WorldChainSpecBuilder;
+    use world_chain_test_utils::{
+        PBH_DEV_ENTRYPOINT, e2e_harness::setup::world_chain_payload_attributes,
+    };
+
+    const BLOCK_GAS_LIMIT: u64 = 1_000_000;
+    let mut genesis = CHAIN_SPEC.genesis().clone();
+    genesis.gas_limit = BLOCK_GAS_LIMIT;
+    let pbh = genesis
+        .alloc
+        .get_mut(&PBH_DEV_ENTRYPOINT)
+        .ok_or_else(|| eyre!("missing dev PBH entrypoint"))?;
+    // The highest-tip wrapper reverts, and the control caller succeeds.
+    let mut code = vec![0x33, 0x73]; // CALLER, PUSH20
+    code.extend_from_slice(signer(0).address().as_slice());
+    code.extend_from_slice(&[0x14, 0x60, 0x1b, 0x57, 0x00, 0x5b, 0x60, 0, 0x60, 0, 0xfd]);
+    pbh.code = Some(code.into());
+    let spec = WorldChainSpecBuilder::default()
+        .chain(CHAIN_SPEC.chain)
+        .genesis(genesis)
+        .karst_activated()
+        .build();
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .nodes(1)
+        .flashblocks(false)
+        .chain_spec(Arc::new(spec))
+        .build()
+        .setup_with::<WorldChainDefaultContext, _>(|timestamp| {
+            let mut attrs = world_chain_payload_attributes(timestamp);
+            attrs.0.gas_limit = Some(BLOCK_GAS_LIMIT);
+            attrs
+        })
+        .await?;
+    let node = &mut nodes[0].node;
+    let chain_id = CHAIN_SPEC.chain_id();
+    let mut hashes = Vec::new();
+    for (account, gas_limit, tip) in [(0, 400_000, 2_000_000_000), (1, 350_000, 1_000_000_000)] {
+        let bundle = raw_pbh_bundle_bytes(account, 0, 0, U256::ZERO, chain_id).await;
+        let envelope = OpTxEnvelope::decode_2718_exact(&bundle)?;
+        let mut request = tx(
+            chain_id,
+            Some(envelope.input().clone()),
+            0,
+            PBH_DEV_ENTRYPOINT,
+            gas_limit,
+        );
+        request.max_priority_fee_per_gas = Some(tip);
+        let wallet = EthereumWallet::from(signer(account));
+        let signed =
+            <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(request, &wallet)
+                .await?;
+        hashes.push(node.rpc.inject_tx(signed.encoded_2718().into()).await?);
+    }
+
+    let payload = node.advance_block().await?;
+    assert_eq!(payload.block().gas_limit(), BLOCK_GAS_LIMIT);
+    assert!(node.inner.provider.receipt_by_hash(hashes[0])?.is_none());
+    assert!(
+        node.inner
+            .provider
+            .receipt_by_hash(hashes[1])?
+            .is_some_and(|receipt| receipt.status()),
+        "the valid PBH wrapper should retain its admission to the payload"
+    );
     Ok(())
 }
 
@@ -1484,6 +1588,24 @@ async fn test_selective_propagation_policy() -> eyre::Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_either_network_flag_disables_transaction_gossip() -> eyre::Result<()> {
+    for (generic, rollup) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (_, nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+            .disable_tx_gossip(generic)
+            .disable_gossip(rollup)
+            .build()
+            .setup::<WorldChainDefaultContext>()
+            .await?;
+        assert_eq!(
+            nodes[0].node.inner.network.tx_gossip_disabled(),
+            generic || rollup,
+            "generic={generic} rollup={rollup}"
+        );
+    }
+    Ok(())
+}
+
 /// Test that transactions do NOT propagate when gossip is completely disabled
 ///
 /// Verifies that when --rollup.disable-tx-pool-gossip is set, transactions do NOT
@@ -2643,7 +2765,7 @@ async fn test_get_block_by_number_pending() -> eyre::Result<()> {
 }
 
 #[tokio::test]
-async fn test_peer_reputation() -> eyre::Result<()> {
+async fn test_invalid_flashblock_authorization_closes_peer_session() -> eyre::Result<()> {
     let _tracing = init_tracing("warn,flashblocks=trace");
 
     let (_, nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
@@ -2653,13 +2775,11 @@ async fn test_peer_reputation() -> eyre::Result<()> {
         .setup::<WorldChainDefaultContext>()
         .await?;
 
-    // The setup dials node 1 from node 0. Check reputation on the dialling node so
-    // its peer record survives the disconnect.
-    let sender = nodes[1].ext_context.clone().unwrap().flashblocks_handle;
-    let receiver = &nodes[0].node.inner.network;
+    let p2p_0 = nodes[0].ext_context.clone().unwrap().flashblocks_handle;
+    let network_1 = &nodes[1].node.inner.network;
 
     let invalid_authorizer = SigningKey::from_bytes(&[99; 32]);
-    let provider = provider_from_url(nodes[1].node.rpc_url()).await;
+    let provider = provider_from_url(nodes[0].node.rpc_url()).await;
     let latest_block = provider
         .get_block_by_number(alloy_eips::BlockNumberOrTag::Latest)
         .await?
@@ -2671,42 +2791,23 @@ async fn test_peer_reputation() -> eyre::Result<()> {
         payload_0.payload_id,
         AUTH_TS_BASE,
         &invalid_authorizer,
-        sender.builder_sk()?.verifying_key(),
+        p2p_0.builder_sk()?.verifying_key(),
     );
 
     let authorized_msg = AuthorizedMsg::StartPublish(StartPublish);
-    let authorized_payload = Authorized::new(sender.builder_sk()?, authorization, authorized_msg);
+    let authorized_payload = Authorized::new(p2p_0.builder_sk()?, authorization, authorized_msg);
     let p2p_msg = FlashblocksP2PMsg::Authorized(authorized_payload);
     let bytes = p2p_msg.encode();
 
-    let peers = receiver.get_all_peers().await?;
-    let sender_id = peers[0].remote_id;
-
-    let mut reputation_was_negative = false;
-    let mut peer_banned = false;
-    for _ in 0..100 {
-        sender.send_serialized_to_all_peers(bytes.clone());
-        sleep(Duration::from_millis(10)).await;
-        let reputation = receiver.reputation_by_id(sender_id).await?;
-        if let Some(rep) = reputation
-            && rep < 0
-        {
-            reputation_was_negative = true;
+    assert_eq!(network_1.get_all_peers().await?.len(), 1);
+    p2p_0.send_serialized_to_all_peers(bytes);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !network_1.get_all_peers().await?.is_empty() {
+            sleep(Duration::from_millis(10)).await;
         }
-
-        if receiver.get_all_peers().await?.is_empty() {
-            peer_banned = true;
-            break;
-        }
-    }
-
-    assert!(
-        reputation_was_negative,
-        "Peer reputation should have become negative"
-    );
-    assert!(peer_banned, "Peer should have been banned");
-
-    Ok(())
+        Ok(())
+    })
+    .await?
 }
 
 #[ignore]

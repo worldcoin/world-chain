@@ -30,6 +30,7 @@ pub struct PayloadBuildAttemptMetrics {
     transaction_blob_or_deposit_rejections: u64,
     transaction_verified_gas_limit_rejections: u64,
     transaction_duplicate_nullifier_rejections: u64,
+    transaction_reverted_pbh_rejections: u64,
     transaction_nonce_too_low_rejections: u64,
     transaction_invalid_descendant_rejections: u64,
     spend_nullifiers_attempts: u64,
@@ -107,6 +108,9 @@ impl PayloadBuildAttemptMetrics {
             }
             PayloadBuildRejectionReason::DuplicateNullifier => {
                 self.transaction_duplicate_nullifier_rejections += 1;
+            }
+            PayloadBuildRejectionReason::RevertedPbh => {
+                self.transaction_reverted_pbh_rejections += 1;
             }
             PayloadBuildRejectionReason::NonceTooLow => {
                 self.transaction_nonce_too_low_rejections += 1;
@@ -204,6 +208,9 @@ impl PayloadBuildAttemptMetrics {
             .transaction_duplicate_nullifier_rejections_total
             .increment(self.transaction_duplicate_nullifier_rejections);
         metrics
+            .transaction_reverted_pbh_rejections_total
+            .increment(self.transaction_reverted_pbh_rejections);
+        metrics
             .transaction_nonce_too_low_rejections_total
             .increment(self.transaction_nonce_too_low_rejections);
         metrics
@@ -250,6 +257,7 @@ pub enum PayloadBuildRejectionReason {
     BlobOrDeposit,
     VerifiedGasLimit,
     DuplicateNullifier,
+    RevertedPbh,
     NonceTooLow,
     InvalidDescendant,
 }
@@ -343,6 +351,8 @@ pub struct PayloadBuildMetrics {
     pub transaction_verified_gas_limit_rejections_total: Counter,
     /// Total number of transactions rejected because they reused a nullifier hash.
     pub transaction_duplicate_nullifier_rejections_total: Counter,
+    /// Total number of PBH transactions rejected after reverting during execution.
+    pub transaction_reverted_pbh_rejections_total: Counter,
     /// Total number of transactions skipped because their nonce was too low.
     pub transaction_nonce_too_low_rejections_total: Counter,
     /// Total number of transactions rejected together with their descendants after validation failure.
@@ -498,6 +508,9 @@ impl PayloadBuildMetrics {
             PayloadBuildRejectionReason::DuplicateNullifier => self
                 .transaction_duplicate_nullifier_rejections_total
                 .increment(1),
+            PayloadBuildRejectionReason::RevertedPbh => {
+                self.transaction_reverted_pbh_rejections_total.increment(1)
+            }
             PayloadBuildRejectionReason::NonceTooLow => {
                 self.transaction_nonce_too_low_rejections_total.increment(1)
             }

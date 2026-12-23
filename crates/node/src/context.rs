@@ -248,7 +248,7 @@ where
             );
         }
         let mut network_config = ctx.build_network_config(builder);
-        network_config.tx_gossip_disabled = op_network_builder.disable_txpool_gossip;
+        network_config.tx_gossip_disabled |= op_network_builder.disable_txpool_gossip;
         add_flashblock_sentry_bootnodes(&mut network_config.boot_nodes, &flashblock_sentries);
         let local_peer_id = network_config.hello_message.id;
         network_config

@@ -29,7 +29,9 @@ use tokio::{
     time::{Interval, Sleep},
 };
 use tracing::{debug, error, info, span, trace, warn};
-use world_chain_builder::traits::payload_builder::FlashblockPayloadBuilder;
+use world_chain_builder::traits::payload_builder::{
+    FlashblockPayloadBuilder, RevertedPbhTransactions,
+};
 use world_chain_p2p::protocol::{error::FlashblocksP2PError, handler::FlashblocksHandle};
 use world_chain_primitives::{
     access_list::{FlashblockAccessList, FlashblockAccessListData},
@@ -254,6 +256,7 @@ pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
     pub(crate) pending_block: Option<FlashblocksPendingPayload<Builder::BuiltPayload>>,
     /// Restricts how many generator tasks can be executed at once.
     pub(crate) payload_task_guard: PayloadTaskGuard,
+    pub(crate) reverted_pbh: Arc<RevertedPbhTransactions>,
     /// One independent fallback build slot shared by jobs for this node.
     pub(crate) fallback_build_slot: Arc<Semaphore>,
     /// Caches all disk reads for the state the new payloads builds on
@@ -342,6 +345,8 @@ where
         let state_root_handle = self.state_root_handle.take();
         let leases = self.leases.clone();
         let builder = self.builder.clone();
+        let reverted_pbh = self.reverted_pbh.clone();
+        reverted_pbh.set_prefix(committed_payload.block_hash());
 
         self.executor.spawn_blocking_task(Box::pin(async move {
             let _permit = guard.acquire().await;
@@ -362,8 +367,11 @@ where
             );
             // Send the access list before the outcome so it is observable as soon as the
             // outcome resolves. See [`FlashblocksPendingPayload`].
-            let outcome = match builder.try_build_with_precommit(args, committed_payload.payload())
-            {
+            let outcome = match builder.try_build_with_precommit(
+                args,
+                committed_payload.payload(),
+                &reverted_pbh,
+            ) {
                 Ok((outcome, access_list)) => {
                     if let Some(access_list) = access_list {
                         let _ = access_list_tx.send(access_list);
@@ -413,8 +421,11 @@ where
             self.flashblock_for(payload, access_list, prev),
             authorization,
         )?;
-        self.flashblocks_state
-            .publish_built_payload(authorized, payload.clone())
+        self.flashblocks_state.publish_built_payload(
+            authorized,
+            payload.clone(),
+            prev.as_ref().map(|p| p.block().hash()),
+        )
     }
 
     fn begin_remote_publication(
@@ -595,6 +606,7 @@ where
                         Some(lease) => this.flashblocks_state.publish_built_payload_with_lease(
                             authorized,
                             pending.payload.clone(),
+                            this.committed_payload.block_hash(),
                             lease,
                         ),
                         None => Err(eyre::eyre::eyre!(
@@ -699,6 +711,11 @@ where
                         &this.committed_payload.payload().cloned(),
                         *authorization,
                     ) {
+                        if let Some(error) = err.downcast_ref::<FlashblocksP2PError>() {
+                            this.disable_publication(error.clone());
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
+                        }
                         error!(target: "flashblocks::payload_builder", %err, "failed to publish new payload to p2p network");
                     } else {
                         trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "published new best payload to p2p network");

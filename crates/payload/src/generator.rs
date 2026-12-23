@@ -321,6 +321,7 @@ where
             pending_block: None,
             cached_reads,
             payload_task_guard,
+            reverted_pbh: Default::default(),
             fallback_build_slot: self.fallback_build_slot.clone(),
             builder: self.builder.clone(),
             authorization,

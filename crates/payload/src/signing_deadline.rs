@@ -5,21 +5,30 @@ use reth_payload_primitives::{PayloadAttributes, PayloadBuilderError};
 use reth_primitives_traits::NodePrimitives;
 use reth_provider::CanonStateNotification;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use world_chain_builder::signing_deadline::SigningDeadlines;
+use world_chain_builder::{
+    signing_deadline::SigningDeadlines, traits::payload_builder::RevertedPbhJobs,
+};
 
-/// Basic Reth jobs retain this budget through their existing resource leases.
+/// Basic Reth jobs retain signing budgets and PBH rejections through resource leases.
 pub struct DeadlineGenerator<G> {
     inner: G,
     deadlines: Option<SigningDeadlines>,
     duration: Duration,
+    basic_pbh_jobs: RevertedPbhJobs,
 }
 
 impl<G> DeadlineGenerator<G> {
-    pub fn new(inner: G, deadlines: Option<SigningDeadlines>, duration: Duration) -> Self {
+    pub fn new(
+        inner: G,
+        deadlines: Option<SigningDeadlines>,
+        duration: Duration,
+        basic_pbh_jobs: RevertedPbhJobs,
+    ) -> Self {
         Self {
             inner,
             deadlines,
             duration,
+            basic_pbh_jobs,
         }
     }
 }
@@ -50,6 +59,8 @@ impl<G: PayloadJobGenerator> PayloadJobGenerator for DeadlineGenerator<G> {
                 .map_err(|error| PayloadBuilderError::other(std::io::Error::other(error)))?;
             input.resources = input.resources.with_lease(PayloadBuilderLease::new(lease));
         }
+        let lease = self.basic_pbh_jobs.lease(id);
+        input.resources = input.resources.with_lease(PayloadBuilderLease::new(lease));
         self.inner.new_payload_job(input, id)
     }
     fn on_new_state<N: NodePrimitives>(&mut self, state: CanonStateNotification<N>) {

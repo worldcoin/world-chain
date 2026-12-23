@@ -2,13 +2,12 @@ use alloy_primitives::U256;
 use crossbeam_channel::bounded;
 use evm2::evm::Db;
 use reth_evm::{
-    BlockExecutionError, BlockExecutorFactory, BlockValidationError, BundleState,
+    BlockExecutionError, BlockExecutorFactory, BlockValidationError, BundleState, CommitChanges,
     database::StateProviderDatabase,
     execute::{BlockBuilder, BlockBuilderOutcome},
 };
 use reth_optimism_evm::OpBlockExecutorFactory;
-use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
-use reth_primitives_traits::Recovered;
+use reth_optimism_primitives::OpPrimitives;
 use reth_provider::StateProvider;
 use world_chain_builder::payload_builder_metrics::PayloadBuildAttemptMetrics;
 use world_chain_evm::{
@@ -25,7 +24,7 @@ type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 fn finish_next_flashblock(
     state_provider: &TestStateProvider,
     previous: (BlockBuilderOutcome<OpPrimitives>, BundleState),
-    attempted_transaction: Option<Recovered<OpTransactionSigned>>,
+    attempt: impl FnOnce(&mut FlashblocksBlockBuilder<'_>) -> TestResult<()>,
 ) -> TestResult<(BlockBuilderOutcome<OpPrimitives>, FlashblockAccessListData)> {
     let (previous_outcome, bundle) = previous;
     let committed = committed_state(&previous_outcome, &bundle);
@@ -47,22 +46,7 @@ fn finish_next_flashblock(
         Some(access_list_tx),
     )?;
 
-    if let Some(transaction) = attempted_transaction {
-        let error = builder
-            .execute_transaction_with_result_closure(transaction, |_| {})
-            .expect_err("the duplicate nonce transaction should be rejected");
-
-        assert!(
-            matches!(
-                &error,
-                BlockExecutionError::Validation(BlockValidationError::InvalidTx {
-                    error,
-                    ..
-                }) if error.is_nonce_too_low()
-            ),
-            "expected a nonce-too-low validation error, got {error:?}"
-        );
-    }
+    attempt(&mut builder)?;
 
     let (outcome, _) =
         builder.finish_with_bundle(state_provider, PayloadBuildAttemptMetrics::default())?;
@@ -108,9 +92,38 @@ fn rejected_transaction_does_not_pollute_flashblock_access_list() -> TestResult<
     let previous = (previous_outcome, previous_bundle);
 
     let (clean_outcome, clean_bal) =
-        finish_next_flashblock(state_provider.as_ref(), previous.clone(), None)?;
+        finish_next_flashblock(state_provider.as_ref(), previous.clone(), |_| Ok(()))?;
     let (rejected_outcome, rejected_bal) =
-        finish_next_flashblock(state_provider.as_ref(), previous, Some(transaction))?;
+        finish_next_flashblock(state_provider.as_ref(), previous.clone(), |builder| {
+            let error = builder
+                .execute_transaction_with_result_closure(transaction, |_| {})
+                .expect_err("the duplicate nonce transaction should be rejected");
+            assert!(matches!(
+                &error,
+                BlockExecutionError::Validation(BlockValidationError::InvalidTx {
+                    error,
+                    ..
+                }) if error.is_nonce_too_low()
+            ));
+            Ok(())
+        })?;
+    let (discarded_outcome, discarded_bal) =
+        finish_next_flashblock(state_provider.as_ref(), previous, |builder| {
+            let transaction = TxOp::Transfer {
+                from: ALICE.clone(),
+                to: BOB.address(),
+                value: U256::from(1),
+            }
+            .to_signed_tx(1);
+            assert!(
+                builder
+                    .execute_transaction_with_commit_condition(transaction, |_, _| {
+                        CommitChanges::No
+                    })?
+                    .is_none()
+            );
+            Ok(())
+        })?;
 
     assert_eq!(
         rejected_outcome.block.hash(),
@@ -121,6 +134,8 @@ fn rejected_transaction_does_not_pollute_flashblock_access_list() -> TestResult<
         rejected_bal, clean_bal,
         "rejecting a candidate must not change the emitted access list"
     );
+    assert_eq!(discarded_outcome.block.hash(), clean_outcome.block.hash());
+    assert_eq!(discarded_bal, clean_bal);
 
     Ok(())
 }

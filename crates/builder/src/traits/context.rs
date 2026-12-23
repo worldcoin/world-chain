@@ -141,6 +141,8 @@ pub trait PayloadBuilderCtx: Send + Sync {
         attempt_metrics: &mut PayloadBuildAttemptMetrics,
         effective_gas_limit: u64,
         cumulative_uncompressed_bytes: u64,
+        reverted_pbh: &super::payload_builder::RevertedPbhTransactions,
+        committed_prefix: Option<alloy_primitives::B256>,
         allow_optional_finalization: bool,
     ) -> Result<Option<()>, PayloadBuilderError>
     where
