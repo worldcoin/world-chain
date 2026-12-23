@@ -1695,7 +1695,7 @@ index 15b52211b18b7201883b260574957dbb5dc183fb..3b509fa96ffa0d7d618ce6013d2517ed
          );
          let post_exec_mode =
 diff --git a/rust/op-reth/crates/txpool/src/validator.rs b/rust/op-reth/crates/txpool/src/validator.rs
-index e174aebf00349738cff14f1e63a206376215a1cc..9c07bdde91df1cce511fca2e8ac95b3bc2d3c592 100644
+index e174aebf00349738cff14f1e63a206376215a1cc..5f6c2a518957365dec8ad77dd6425f9661687be2 100644
 --- a/rust/op-reth/crates/txpool/src/validator.rs
 +++ b/rust/op-reth/crates/txpool/src/validator.rs
 @@ -58,6 +58,10 @@ impl OpGasLimitConfig {
@@ -1709,15 +1709,3 @@ index e174aebf00349738cff14f1e63a206376215a1cc..9c07bdde91df1cce511fca2e8ac95b3b
      /// Sets the gas budget. 0 means unset.
      pub fn set_gas_limit(&self, gas_limit: u64) {
          self.gas_limit.store(gas_limit, Ordering::Relaxed);
-@@ -333,8 +337,9 @@ where
-
-         // Apply the operator's limit too, if that is lower, as the payload builder does. This limit
-         // is local to this node, so unlike the check above it isn't reported as a bad transaction.
--        let build_gas_limit = self.build_gas_limit().saturating_sub(L1_INFO_GAS_OVERHEAD);
--        if gas_limit > build_gas_limit {
-+        if let Some(build_gas_limit) = self.gas_limit_config.local_transaction_gas_limit() &&
-+            gas_limit > build_gas_limit
-+        {
-             return TransactionValidationOutcome::Invalid(
-                 transaction,
-                 InvalidPoolTransactionError::MaxTxGasLimitExceeded(gas_limit, build_gas_limit),
