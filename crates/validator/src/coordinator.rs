@@ -346,23 +346,26 @@ impl FlashblocksExecutionCoordinator {
         &self,
         authorized_payload: AuthorizedPayload<FlashblocksPayloadV1>,
         built_payload: OpBuiltPayload,
+        previous: Option<B256>,
     ) -> eyre::Result<()> {
-        self.publish_built_payload_checked(authorized_payload, built_payload, None)
+        self.publish_built_payload_checked(authorized_payload, built_payload, previous, None)
     }
 
     pub fn publish_built_payload_with_lease(
         &self,
         authorized_payload: AuthorizedPayload<FlashblocksPayloadV1>,
         built_payload: OpBuiltPayload,
+        previous: Option<B256>,
         lease: &world_chain_p2p::protocol::PublishingLease,
     ) -> eyre::Result<()> {
-        self.publish_built_payload_checked(authorized_payload, built_payload, Some(lease))
+        self.publish_built_payload_checked(authorized_payload, built_payload, previous, Some(lease))
     }
 
     fn publish_built_payload_checked(
         &self,
         authorized_payload: AuthorizedPayload<FlashblocksPayloadV1>,
         built_payload: OpBuiltPayload,
+        previous: Option<B256>,
         lease: Option<&world_chain_p2p::protocol::PublishingLease>,
     ) -> eyre::Result<()> {
         let flashblock = authorized_payload.msg().clone();
@@ -372,6 +375,28 @@ impl FlashblocksExecutionCoordinator {
 
         let mut lock = self.inner.write();
         let commit = || -> eyre::Result<()> {
+            let prefix_matches = match previous {
+                Some(hash) => {
+                    lock.flashblocks.payload_id() == flashblock.payload_id()
+                        && lock.flashblocks.base().parent_hash
+                            == built_payload.block().parent_hash()
+                        && lock.flashblocks.last().diff().block_hash == hash
+                        && lock.flashblocks.last().flashblock().index.checked_add(1) == Some(index)
+                }
+                None => {
+                    index == 0
+                        && lock
+                            .flashblocks
+                            .is_new_payload(&flashblock)
+                            .is_ok_and(|is_new| is_new)
+                }
+            };
+            if !prefix_matches {
+                return Err(
+                    world_chain_p2p::protocol::error::FlashblocksP2PError::StaleControlMessage
+                        .into(),
+                );
+            }
             lock.flashblocks.push(flashblock.clone())?;
             let checkpoint_matches = lock.validated.canonical_tip.is_some_and(|tip| {
                 built_payload.block().parent_hash() == tip.hash
@@ -830,7 +855,11 @@ mod tests {
             .p2p_handle
             .stop_publishing()
             .expect("fence while signing is in flight");
-        assert!(coordinator.publish_built_payload(signed, payload).is_err());
+        assert!(
+            coordinator
+                .publish_built_payload(signed, payload, None)
+                .is_err()
+        );
         let after = coordinator.snapshot();
         assert_eq!(
             after.flashblocks.flashblocks(),
@@ -921,6 +950,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn publication_requires_the_same_predecessor_after_clearance() {
+        let (coordinator, _) = test_coordinator();
+        let parent = BlockNumHash::new(11, B256::repeat_byte(2));
+        let (payload, _) = cache_executed_payload(&coordinator, parent, 0, Instant::now());
+        let key = SigningKey::from_bytes(&[1; 32]);
+        let grant = Authorization::new(
+            payload.id(),
+            payload.block().timestamp(),
+            &key,
+            key.verifying_key(),
+        );
+        coordinator.p2p_handle.start_publishing(grant).unwrap();
+        let mut frame = FlashblocksPayloadV1 {
+            payload_id: payload.id(),
+            base: Some(ExecutionPayloadBaseV1 {
+                parent_hash: parent.hash,
+                block_number: parent.number + 1,
+                timestamp: payload.block().timestamp(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let predecessor = payload.block().hash();
+        frame.diff.block_hash = predecessor;
+        coordinator
+            .publish_built_payload(
+                AuthorizedPayload::new(&key, grant, frame.clone()),
+                payload.clone(),
+                None,
+            )
+            .unwrap();
+        let duplicate = coordinator
+            .publish_built_payload(
+                AuthorizedPayload::new(&key, grant, frame.clone()),
+                payload.clone(),
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            duplicate.downcast_ref::<world_chain_p2p::protocol::error::FlashblocksP2PError>(),
+            Some(world_chain_p2p::protocol::error::FlashblocksP2PError::StaleControlMessage)
+        ));
+        frame.index = 1;
+        frame.base = None;
+        let signed = AuthorizedPayload::new(&key, grant, frame);
+        assert!(
+            coordinator
+                .publish_built_payload(signed.clone(), payload.clone(), Some(B256::repeat_byte(3)))
+                .is_err()
+        );
+        assert_eq!(coordinator.last().flashblock().index, 0);
+        coordinator
+            .publish_built_payload(signed, payload, Some(predecessor))
+            .unwrap();
+        assert_eq!(coordinator.last().flashblock().index, 1);
+    }
+
+    #[tokio::test]
     async fn local_builder_binds_once_when_its_parent_becomes_canonical() {
         let (coordinator, _) = test_coordinator();
         coordinator.observe_canonical_tip(BlockNumHash::new(10, B256::repeat_byte(1)));
@@ -952,6 +1039,7 @@ mod tests {
             .publish_built_payload(
                 AuthorizedPayload::new(&signing_key, authorization, flashblock),
                 payload.clone(),
+                None,
             )
             .unwrap();
         let validated_at = coordinator.inner.read().latest_payload_at.unwrap();

@@ -405,8 +405,11 @@ where
             self.flashblock_for(payload, access_list, prev),
             authorization,
         )?;
-        self.flashblocks_state
-            .publish_built_payload(authorized, payload.clone())
+        self.flashblocks_state.publish_built_payload(
+            authorized,
+            payload.clone(),
+            prev.as_ref().map(|p| p.block().hash()),
+        )
     }
 
     fn begin_remote_publication(
@@ -587,6 +590,7 @@ where
                         Some(lease) => this.flashblocks_state.publish_built_payload_with_lease(
                             authorized,
                             pending.payload.clone(),
+                            this.committed_payload.block_hash(),
                             lease,
                         ),
                         None => Err(eyre::eyre::eyre!(
@@ -691,6 +695,11 @@ where
                         &this.committed_payload.payload().cloned(),
                         *authorization,
                     ) {
+                        if let Some(error) = err.downcast_ref::<FlashblocksP2PError>() {
+                            this.disable_publication(error.clone());
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
+                        }
                         error!(target: "flashblocks::payload_builder", %err, "failed to publish new payload to p2p network");
                     } else {
                         trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "published new best payload to p2p network");

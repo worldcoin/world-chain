@@ -78,8 +78,10 @@ impl FlashblockPayloadBuilder for Builder {
 
 fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
     let id = PayloadId::new([1; 8]);
+    let parent_header = Arc::new(SealedHeader::seal_slow(Header::default()));
     let block = SealedBlock::seal_slow(Block {
         header: Header {
+            parent_hash: parent_header.hash(),
             number: 1,
             timestamp: 1,
             ..Default::default()
@@ -100,7 +102,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
     let (pending_block, _) = tokio::sync::watch::channel(None);
     let coordinator = FlashblocksExecutionCoordinator::new(handle.clone(), pending_block);
     let config = PayloadConfig::new(
-        Arc::new(SealedHeader::seal_slow(Header::default())),
+        parent_header,
         OpPayloadAttrs::from(alloy_rpc_types_engine::PayloadAttributes {
             timestamp: 1,
             ..Default::default()
@@ -309,7 +311,15 @@ async fn publication_ticks_keep_the_build_for_the_unchanged_prefix() {
         Some(SigningKey::from_bytes(&[8; 32])),
     );
     let mut job = job(handle);
+    job.publish_payload(
+        &job.builder.payload,
+        None,
+        &None,
+        job.authorization.expect("grant"),
+    )
+    .expect("publish the initial prefix");
     job.committed_payload = CommittedPayloadState::from(job.best_payload.clone());
+    job.block_index = 1;
     let committed = job.builder.payload.block().hash();
     let (built_tx, built_rx) = oneshot::channel();
     let (access_tx, access_rx) = oneshot::channel();
@@ -328,11 +338,12 @@ async fn publication_ticks_keep_the_build_for_the_unchanged_prefix() {
             .reset(tokio::time::Instant::now() - Duration::from_secs(1));
         assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
         assert!(!cancel.is_cancelled());
-        assert_eq!(job.block_index, 0);
+        assert_eq!(job.block_index, 1);
     }
 
     let block = SealedBlock::seal_slow(Block {
         header: Header {
+            parent_hash: job.config.parent_header.hash(),
             number: 1,
             timestamp: 1,
             extra_data: vec![1].into(),
@@ -367,7 +378,7 @@ async fn publication_ticks_keep_the_build_for_the_unchanged_prefix() {
         job.committed_payload.payload().unwrap().block().hash(),
         updated
     );
-    assert_eq!(job.block_index, 1);
+    assert_eq!(job.block_index, 2);
 }
 
 #[tokio::test]
