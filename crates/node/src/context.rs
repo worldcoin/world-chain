@@ -37,6 +37,7 @@ use world_chain_p2p::{
         recorder::FlashblocksRecorderConfig,
     },
 };
+use world_chain_payload::derived_retry::DerivedPayloadControls;
 use world_chain_rpc::eth::FlashblocksEthApiBuilder;
 
 use crossbeam_channel::{Receiver, Sender};
@@ -347,9 +348,14 @@ pub struct WorldChainDefaultContext {
     config: WorldChainNodeConfig,
     components_context: Option<FlashblocksComponentsContext>,
     witness: Option<WitnessChannels>,
+    derived_payloads: DerivedPayloadControls,
 }
 
 impl WorldChainDefaultContext {
+    pub(crate) fn derived_payloads(&self) -> DerivedPayloadControls {
+        self.derived_payloads.clone()
+    }
+
     pub(crate) fn flashblocks_handle(&self) -> Option<FlashblocksHandle> {
         self.components_context
             .as_ref()
@@ -407,6 +413,7 @@ where
                 },
             components_context,
             witness,
+            derived_payloads,
         } = self.clone();
 
         let RollupArgs {
@@ -506,7 +513,8 @@ where
                     Duration::from_millis(flashblocks_recommit_interval),
                 )
                 .with_signing_deadlines(signing_deadlines)
-                .with_grant_signer(self.config.grant_signer.clone()),
+                .with_grant_signer(self.config.grant_signer.clone())
+                .with_derived_payloads(derived_payloads),
             )
             .network(wc_network_builder)
             .consensus(OpConsensusBuilder::default())
@@ -622,6 +630,7 @@ impl WorldChainDefaultContext {
             config: value,
             components_context,
             witness,
+            derived_payloads: DerivedPayloadControls::default(),
         }
     }
 }

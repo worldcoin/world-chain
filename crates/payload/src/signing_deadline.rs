@@ -9,6 +9,24 @@ use world_chain_builder::{
     signing_deadline::SigningDeadlines, traits::payload_builder::RevertedPbhJobs,
 };
 
+pub(crate) fn payload_deadline(
+    timestamp: u64,
+    duration: Duration,
+) -> Result<Instant, PayloadBuilderError> {
+    let now = Instant::now();
+    let timestamp = UNIX_EPOCH
+        .checked_add(Duration::from_secs(timestamp))
+        .ok_or_else(|| {
+            PayloadBuilderError::other(std::io::Error::other("payload timestamp overflow"))
+        })?;
+    Ok(now
+        + duration
+        + timestamp
+            .duration_since(SystemTime::now())
+            .unwrap_or_default()
+            .min(duration * 3))
+}
+
 /// Basic Reth jobs retain signing budgets and PBH rejections through resource leases.
 pub struct DeadlineGenerator<G> {
     inner: G,
@@ -42,18 +60,7 @@ impl<G: PayloadJobGenerator> PayloadJobGenerator for DeadlineGenerator<G> {
     ) -> Result<Self::Job, PayloadBuilderError> {
         if let Some(deadlines) = &self.deadlines {
             // Start before parent lookup: this cannot extend Reth's later internal deadline.
-            let now = Instant::now();
-            let timestamp = UNIX_EPOCH
-                .checked_add(Duration::from_secs(input.attributes.timestamp()))
-                .ok_or_else(|| {
-                    PayloadBuilderError::other(std::io::Error::other("payload timestamp overflow"))
-                })?;
-            let until = now
-                + self.duration
-                + timestamp
-                    .duration_since(SystemTime::now())
-                    .unwrap_or_default()
-                    .min(self.duration * 3);
+            let until = payload_deadline(input.attributes.timestamp(), self.duration)?;
             let lease = deadlines
                 .register(id, until)
                 .map_err(|error| PayloadBuilderError::other(std::io::Error::other(error)))?;

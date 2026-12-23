@@ -84,8 +84,12 @@ where
         );
 
         let op_engine_api = OpEngineApi::new(inner);
-        let op_engine_api_ext =
-            OpEngineApiExt::new(op_engine_api, flashblocks_handle, flashblocks_state);
+        let op_engine_api_ext = OpEngineApiExt::new(
+            op_engine_api,
+            ctx.node.provider().clone(),
+            flashblocks_handle,
+            flashblocks_state,
+        );
 
         Ok(op_engine_api_ext)
     }

@@ -1,8 +1,9 @@
 use alloy_eips::eip7685::Requests;
 use alloy_primitives::{B256, BlockHash, U64};
 use alloy_rpc_types_engine::{
-    ClientVersionV1, ExecutionPayloadBodiesV1, ExecutionPayloadInputV2, ExecutionPayloadV3,
-    ForkchoiceState, ForkchoiceUpdated, PayloadId, PayloadStatus,
+    ClientVersionV1, ExecutionPayloadBodiesV1, ExecutionPayloadFieldV2, ExecutionPayloadInputV2,
+    ExecutionPayloadV1, ExecutionPayloadV3, ForkchoiceState, ForkchoiceUpdated, PayloadId,
+    PayloadStatus,
 };
 use jsonrpsee::{proc_macros::rpc, types::ErrorObject};
 use jsonrpsee_core::{RpcResult, async_trait, server::RpcModule};
@@ -13,7 +14,7 @@ use reth_optimism_rpc::{OpEngineApi, OpEngineApiServer};
 use reth_provider::{BalProvider, BlockReader, HeaderProvider, StateProviderFactory};
 use reth_rpc_api::IntoEngineApiRpcModule;
 use reth_transaction_pool::TransactionPool;
-use tracing::trace;
+use tracing::{trace, warn};
 use world_chain_p2p::protocol::handler::FlashblocksHandle;
 use world_chain_primitives::{
     p2p::Authorization,
@@ -25,6 +26,7 @@ use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
 pub struct OpEngineApiExt<Provider, Pool, Validator> {
     /// The inner [`OpEngineApi`] instance that this extension wraps.
     inner: OpEngineApi<Provider, Pool, Validator>,
+    provider: Provider,
     /// Shares in-flight build grants with the payload generator.
     flashblocks: Option<FlashblocksHandle>,
     /// An (optional) handle to the [`FlashblocksExecutionCoordinator`]
@@ -36,13 +38,33 @@ impl<Provider, Pool, Validator> OpEngineApiExt<Provider, Pool, Validator> {
     /// Creates a new instance of [`OpEngineApiExt`], and spawns a task to handle incoming flashblocks.
     pub fn new(
         inner: OpEngineApi<Provider, Pool, Validator>,
+        provider: Provider,
         flashblocks: Option<FlashblocksHandle>,
         pending_state: Option<FlashblocksExecutionCoordinator>,
     ) -> Self {
         Self {
             inner,
+            provider,
             flashblocks,
             pending_state,
+        }
+    }
+}
+
+impl<Provider: HeaderProvider, Pool, Validator> OpEngineApiExt<Provider, Pool, Validator> {
+    fn check_payload_parent(&self, payload: &ExecutionPayloadV1) -> RpcResult<()> {
+        let Some(parent_number) = payload.block_number.checked_sub(1) else {
+            return Err(ErrorObject::owned(-38001, "Unknown payload", None::<()>));
+        };
+        let parent = self.provider.sealed_header(parent_number).map_err(|error| {
+            warn!(%error, parent_number, parent_hash = %payload.parent_hash, "could not verify payload parent");
+            ErrorObject::owned(-32603, "Could not verify payload parent", None::<()>)
+        })?;
+        if parent.is_some_and(|parent| parent.hash() == payload.parent_hash) {
+            Ok(())
+        } else {
+            // Reth can still have the last successful getPayload cached across a reorg.
+            Err(ErrorObject::owned(-38001, "Unknown payload", None::<()>))
         }
     }
 }
@@ -132,37 +154,61 @@ where
         &self,
         payload_id: PayloadId,
     ) -> RpcResult<<OpEngineTypes as EngineTypes>::ExecutionPayloadEnvelopeV2> {
-        Ok(self.inner.get_payload_v2(payload_id).await?)
+        let payload = self.inner.get_payload_v2(payload_id).await?;
+        let block = match &payload.execution_payload {
+            ExecutionPayloadFieldV2::V1(block) => block,
+            ExecutionPayloadFieldV2::V2(block) => &block.payload_inner,
+        };
+        self.check_payload_parent(block)?;
+        Ok(payload)
     }
 
     async fn get_payload_v3(
         &self,
         payload_id: PayloadId,
     ) -> RpcResult<<OpEngineTypes as EngineTypes>::ExecutionPayloadEnvelopeV3> {
-        Ok(self
+        let payload = self
             .inner
             .get_payload_v3(op_reth_payload_id_v4_lookup(payload_id))
-            .await?)
+            .await?;
+        self.check_payload_parent(&payload.execution_payload.payload_inner.payload_inner)?;
+        Ok(payload)
     }
 
     async fn get_payload_v4(
         &self,
         payload_id: PayloadId,
     ) -> RpcResult<<OpEngineTypes as EngineTypes>::ExecutionPayloadEnvelopeV4> {
-        Ok(self
+        let payload = self
             .inner
             .get_payload_v4(op_reth_payload_id_v4_lookup(payload_id))
-            .await?)
+            .await?;
+        self.check_payload_parent(
+            &payload
+                .execution_payload
+                .payload_inner
+                .payload_inner
+                .payload_inner,
+        )?;
+        Ok(payload)
     }
 
     async fn get_payload_v5(
         &self,
         payload_id: PayloadId,
     ) -> RpcResult<<OpEngineTypes as EngineTypes>::ExecutionPayloadEnvelopeV5> {
-        Ok(self
+        let payload = self
             .inner
             .get_payload_v5(op_reth_payload_id_v4_lookup(payload_id))
-            .await?)
+            .await?;
+        self.check_payload_parent(
+            &payload
+                .execution_payload
+                .payload_inner
+                .payload_inner
+                .payload_inner,
+        )?;
+        Ok(payload)
     }
 
     async fn get_payload_bodies_by_hash_v1(

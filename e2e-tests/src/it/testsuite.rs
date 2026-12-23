@@ -131,6 +131,92 @@ async fn test_can_build_pbh_payload() -> eyre::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn derived_payloads_match_and_fence_reorgs_over_both_engine_transports() -> eyre::Result<()> {
+    use jsonrpsee::{core::client::ClientT, rpc_params};
+    use reth_e2e_test_utils::node::Finality;
+    use serde_json::Value;
+    use world_chain_test_utils::e2e_harness::setup::world_chain_payload_attributes;
+
+    reth_tracing::init_test_tracing();
+    for flashblocks in [false, true] {
+        let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+            .nodes(1)
+            .flashblocks(flashblocks)
+            .local_engine(true)
+            .build()
+            .setup::<WorldChainDefaultContext>()
+            .await?;
+        let test_node = &mut nodes[0];
+        let local = test_node.local_engine.as_ref().unwrap();
+        let http = test_node.node.auth_server_handle().http_client();
+        let node = &mut test_node.node;
+        node.set_finality(Finality::Keep);
+        let genesis = node.current_forkchoice_state()?.head_block_hash;
+
+        let old_head = node.advance_block().await?;
+        let alternative = node.build_payload_on(genesis).await?;
+        node.submit_payload(alternative.clone()).await?;
+        node.update_forkchoice(genesis, old_head.block().hash())
+            .await?;
+
+        let timestamp = old_head.block().timestamp() + 1;
+        let mut attributes = world_chain_payload_attributes(timestamp);
+        attributes.0.no_tx_pool = Some(true);
+        attributes.0.transactions = Some(vec![TX_SET_L1_BLOCK.clone()]);
+        let state = node.current_forkchoice_state()?;
+        let id = node
+            .engine
+            .forkchoice_updated_with_attributes(state, attributes)
+            .await?
+            .payload_id
+            .ok_or_else(|| eyre!("derived forkchoice should start a payload"))?;
+        let wire_id = force_op_payload_id_v3(id);
+
+        let through_http: Value = http
+            .request("engine_getPayloadV5", rpc_params![wire_id])
+            .await?;
+        let through_local: Value = local
+            .client()
+            .request("engine_getPayloadV5", (wire_id,))
+            .await?;
+        assert_eq!(through_local, through_http);
+        assert_eq!(
+            through_http["executionPayload"]["parentHash"]
+                .as_str()
+                .unwrap()
+                .parse::<B256>()?,
+            old_head.block().hash(),
+        );
+        let built_hash = through_http["executionPayload"]["blockHash"]
+            .as_str()
+            .unwrap()
+            .parse::<B256>()?;
+
+        let replacement = node
+            .update_forkchoice(genesis, alternative.block().hash())
+            .await?;
+        assert_eq!(replacement.payload_status.status, PayloadStatusEnum::Valid);
+        let cached = node.payload.resolve_payload(id).await?;
+        assert_eq!(cached.block().hash(), built_hash);
+
+        let http_error = http
+            .request::<Value, _>("engine_getPayloadV5", rpc_params![wire_id])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(http_error, jsonrpsee::core::ClientError::Call(error) if error.code() == -38001)
+        );
+        let local_error = local
+            .client()
+            .request::<_, Value>("engine_getPayloadV5", (wire_id,))
+            .await
+            .unwrap_err();
+        assert_eq!(local_error.as_error_resp().unwrap().code, -38001);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_pbh_spends_only_nullifiers_from_executed_bundles() -> eyre::Result<()> {
     use alloy_consensus::Transaction;
     use alloy_eips::eip2718::Decodable2718;

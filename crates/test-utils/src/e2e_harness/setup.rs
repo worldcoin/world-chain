@@ -10,6 +10,7 @@ use alloy_eips::{eip2718::Encodable2718, eip7685::EMPTY_REQUESTS_HASH};
 use alloy_genesis::{Genesis, GenesisAccount};
 use alloy_network::{Ethereum, EthereumWallet, NetworkTransactionBuilder};
 use alloy_primitives::{Address, B64, Sealed, hex};
+use alloy_provider::RootProvider;
 use alloy_rpc_types::TransactionRequest;
 use alloy_rpc_types_engine::{
     CancunPayloadFields, ExecutionPayloadV1, ExecutionPayloadV2, ExecutionPayloadV3,
@@ -55,7 +56,10 @@ use std::{
 };
 use tracing::{info, span};
 use world_chain_chainspec::{WorldChainSpec, WorldChainSpecBuilder};
-use world_chain_node::node::{WorldChainNode, WorldChainNodeContext, WorldChainNodePrimitiveTypes};
+use world_chain_node::{
+    engine_transport::LocalEngine,
+    node::{WorldChainNode, WorldChainNodeContext, WorldChainNodePrimitiveTypes},
+};
 use world_chain_primitives::{
     flashblocks::Flashblock, p2p::Authorization, payload_id::force_op_payload_id_v3,
 };
@@ -150,6 +154,7 @@ where
     pub node: WorldChainNodeTestContext<T>,
     pub ext_context: WorldChainNodeExtContext<T>,
     pub beacon_engine_handle: ConsensusEngineHandle<<WorldChainNode<T> as NodeTypes>::Payload>,
+    pub local_engine: Option<RootProvider>,
 }
 
 type WorldChainNodeExtContext<T> = <T as WorldChainNodeContext<
@@ -176,6 +181,8 @@ pub struct WorldChainTestBuilder {
     nodes: u8,
     #[builder(default)]
     flashblocks: bool,
+    #[builder(default)]
+    local_engine: bool,
     #[builder(default = true)]
     access_list: bool,
     #[builder(default)]
@@ -358,6 +365,7 @@ where
         disable_gossip,
         disable_tx_gossip,
         flashblocks: flashblocks_enabled,
+        local_engine,
         access_list,
         admin_rpc,
         http_api,
@@ -469,6 +477,12 @@ where
             TmpDB,
             BlockchainProvider<NodeTypesWithDBAdapter<WorldChainNode<T>, TmpDB>>,
         >>();
+        let (local_tx, local_rx) = if local_engine {
+            let (send, recv) = tokio::sync::oneshot::channel();
+            (Some(send), Some(recv))
+        } else {
+            (None, None)
+        };
 
         let NodeHandle {
             node,
@@ -487,6 +501,17 @@ where
                     let sequencer_client = config.args.rollup.sequencer.map(SequencerClient::new);
                     let eth_api_ext = WorldChainEthApiExt::new(pool, provider, sequencer_client);
                     ctx.modules.replace_configured(eth_api_ext.into_rpc())?;
+                    Ok(())
+                })
+                .on_rpc_started(move |ctx, _| {
+                    if let Some(tx) = local_tx {
+                        let client = LocalEngine::client(
+                            ctx.auth_module.module_mut().clone().into(),
+                            Duration::from_secs(2),
+                        );
+                        tx.send(RootProvider::new(client))
+                            .map_err(|_| eyre!("local test Engine client receiver closed"))?;
+                    }
                     Ok(())
                 })
                 .launch_with_fn(|builder| {
@@ -523,6 +548,10 @@ where
             node,
             ext_context,
             beacon_engine_handle,
+            local_engine: match local_rx {
+                Some(recv) => Some(recv.await?),
+                None => None,
+            },
         };
 
         node_contexts.push(world_chain_test_node);
