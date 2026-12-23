@@ -183,6 +183,17 @@ impl FlashblocksPeerState {
         }
     }
 
+    pub(crate) fn note_forwarded_base(&mut self, timestamp: u64) {
+        if self.missing_base_epoch == Some(timestamp) {
+            self.missing_base_epoch = None;
+        }
+        if let Some((latest, seen)) = &mut self.receive_epoch
+            && *latest == timestamp
+        {
+            *seen = true;
+        }
+    }
+
     pub(crate) fn try_send_control(&self, bytes: Bytes) -> bool {
         !self.reset.is_cancelled()
             && self
@@ -621,6 +632,9 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
             ReceiveStatus::Receiving { .. } => {}
         }
 
+        let has_base = (msg.index == 0 && msg.base.is_some())
+            || p2p_state.forwarded_base_to_peer(self.peer_id, authorization);
+
         // Check if this peer is spamming us with the same payload index.
         if !p2p_state.note_peer_received_flashblock(authorization, msg, self.peer_id) {
             tracing::warn!(
@@ -655,7 +669,6 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
             super::handler::note_active_publisher(active_publishers, *authorization);
         });
 
-        let has_base = msg.index == 0 && msg.base.is_some();
         if let Some(peer_state) = p2p_state.connection_state_mut(&self.peer_id) {
             peer_state.note_receive_epoch(authorization.timestamp, has_base);
         }

@@ -166,6 +166,7 @@ pub struct ObservedPayload {
     payload_id: PayloadId,
     timestamp: u64,
     flashblock_index: u64,
+    forwarded_base: bool,
     /// Peers from which we've received this flashblock.
     received_peers: HashSet<PeerId>,
     /// Peers who we have sent this flashblock to.
@@ -288,6 +289,7 @@ impl FlashblocksP2PState {
             payload_id: flashblock.payload_id,
             timestamp: authorization.timestamp,
             flashblock_index: flashblock.index,
+            forwarded_base: false,
             received_peers: HashSet::from([peer_id]),
             send_peers: HashSet::new(),
         });
@@ -309,6 +311,20 @@ impl FlashblocksP2PState {
                     && observed_payload.flashblock_index == index
             })
             .is_some_and(|observed_payload| observed_payload.received_peers.contains(&peer_id))
+    }
+
+    pub(crate) fn forwarded_base_to_peer(
+        &self,
+        peer_id: PeerId,
+        authorization: &Authorization,
+    ) -> bool {
+        self.observed_payloads.iter().any(|observed| {
+            observed.payload_id == authorization.payload_id
+                && observed.timestamp == authorization.timestamp
+                && observed.flashblock_index == 0
+                && observed.forwarded_base
+                && observed.send_peers.contains(&peer_id)
+        })
     }
 
     /// Sends an already serialized message to all connected peers.
@@ -345,12 +361,13 @@ impl FlashblocksP2PState {
             if conn.try_send_frame(bytes) {
                 if let Some(observed) = observed.as_mut() {
                     observed.send_peers.insert(*peer_id);
+                    observed.forwarded_base |= base_epoch.is_some();
                 }
                 if let Some(epoch) = base_epoch
                     && matches!(conn.receive_status, ReceiveStatus::Receiving { .. })
                 {
-                    // This peer can suppress the base we just forwarded as an echo.
-                    conn.note_receive_epoch(epoch, true);
+                    // This peer can suppress the echo without advancing its receive epoch.
+                    conn.note_forwarded_base(epoch);
                 }
                 conn.metrics.record_outbound_bandwidth_bytes(bytes.len());
             } else {
@@ -2656,6 +2673,48 @@ mod tests {
             state.note_receive_epoch(12, false);
         }
         assert_eq!(fanout.worst_receive_peer(&ctx), Some(receiving));
+    }
+
+    #[test]
+    fn forwarding_a_newer_base_does_not_finish_the_peers_current_epoch() {
+        let mut fanout = FlashblocksP2PState::default();
+        let peer = PeerId::random();
+        let (mut state, mut outbound) = test_peer_state_with_channel(false);
+        state.send_enabled = true;
+        state.set_receive_control(
+            ReceiveStatus::Receiving {
+                score: Score::new(4),
+            },
+            0,
+        );
+        state.note_receive_epoch(10, false);
+        fanout.peers.insert(peer, state);
+
+        let id = PayloadId::new([1; 8]);
+        let authorization = Authorization::new(
+            id,
+            12,
+            &SigningKey::from_bytes(&[7; 32]),
+            SigningKey::from_bytes(&[8; 32]).verifying_key(),
+        );
+        fanout.observed_payloads.push_back(ObservedPayload {
+            payload_id: id,
+            timestamp: 12,
+            flashblock_index: 0,
+            forwarded_base: false,
+            received_peers: HashSet::new(),
+            send_peers: HashSet::new(),
+        });
+        fanout.send_flashblock_to_send_set(id, 0, Some(12), &Bytes::from_static(&[0x42]));
+        assert!(outbound.try_recv().is_ok());
+        assert!(fanout.forwarded_base_to_peer(peer, &authorization));
+        assert_eq!(peer_state(&fanout, peer).missing_base_epoch, None);
+
+        let state = fanout.peers.get_mut(&peer).unwrap();
+        state.note_receive_epoch(10, true);
+        state.note_receive_epoch(12, true);
+        state.note_receive_epoch(14, false);
+        assert_eq!(state.missing_base_epoch, None);
     }
 
     #[test]
