@@ -133,6 +133,8 @@ pub struct FlashblocksPeerState {
     pub(crate) receive_control_since: Instant,
     pub(crate) trust_lookup_pending: bool,
     pub(crate) send_request_pending: bool,
+    receive_epoch: Option<(u64, bool)>,
+    pub(crate) missing_base_epoch: Option<u64>,
     /// Number of control messages received in the current rate-limit window.
     pub control_msg_count: u32,
     /// Start of the current rate-limit window.
@@ -156,9 +158,28 @@ impl FlashblocksPeerState {
             receive_control_since: Instant::now(),
             trust_lookup_pending: false,
             send_request_pending: false,
+            receive_epoch: None,
+            missing_base_epoch: None,
             control_msg_count: 0,
             control_msg_window_start: Instant::now(),
             stale_flashblocks: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn note_receive_epoch(&mut self, timestamp: u64, has_base: bool) {
+        if has_base && self.missing_base_epoch == Some(timestamp) {
+            self.missing_base_epoch = None;
+        }
+        match &mut self.receive_epoch {
+            Some((latest, seen)) if timestamp == *latest => *seen |= has_base,
+            Some((latest, seen)) if timestamp > *latest => {
+                if *latest >= self.receive_status_timestamp.saturating_add(2) {
+                    self.missing_base_epoch = (!*seen).then_some(*latest);
+                }
+                self.receive_epoch = Some((timestamp, has_base));
+            }
+            None => self.receive_epoch = Some((timestamp, has_base)),
+            _ => {}
         }
     }
 
@@ -212,6 +233,10 @@ impl FlashblocksPeerState {
     }
 
     pub(crate) fn set_receive_control(&mut self, status: ReceiveStatus, timestamp: u64) {
+        if matches!(status, ReceiveStatus::Receiving { .. }) {
+            self.receive_epoch = None;
+            self.missing_base_epoch = None;
+        }
         self.receive_status = status;
         self.receive_status_timestamp = timestamp;
         self.receive_control_since = Instant::now();
@@ -630,6 +655,10 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
             super::handler::note_active_publisher(active_publishers, *authorization);
         });
 
+        let has_base = msg.index == 0 && msg.base.is_some();
+        if let Some(peer_state) = p2p_state.connection_state_mut(&self.peer_id) {
+            peer_state.note_receive_epoch(authorization.timestamp, has_base);
+        }
         if let Some(flashblock_timestamp) = flashblock_timestamp {
             let now = Utc::now()
                 .timestamp_nanos_opt()

@@ -535,17 +535,14 @@ impl FlashblocksP2PState {
                 let ReceiveStatus::Receiving { score } = &peer_state.receive_status else {
                     return None;
                 };
-                Some((*peer_id, score.value()))
+                Some((
+                    *peer_id,
+                    peer_state.missing_base_epoch.is_some(),
+                    score.value(),
+                ))
             })
-            .max_by(
-                |(_, lhs_score), (_, rhs_score)| match (lhs_score, rhs_score) {
-                    (None, None) => std::cmp::Ordering::Equal,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (Some(lhs), Some(rhs)) => lhs.cmp(rhs),
-                },
-            )
-            .map(|(peer_id, _)| peer_id)
+            .max_by_key(|(_, missing_base, score)| (*missing_base, score.is_none(), *score))
+            .map(|(peer_id, _, _)| peer_id)
     }
 
     fn maybe_start_rotation(&mut self, ctx: &FlashblocksP2PCtx) {
@@ -2580,6 +2577,38 @@ mod tests {
             peer_state(&fanout, peer).receive_status,
             ReceiveStatus::Draining
         );
+    }
+
+    #[test]
+    fn rotation_prefers_an_incomplete_feed_over_a_slower_complete_feed() {
+        let ctx = test_ctx(test_fanout_args());
+        let mut fanout = FlashblocksP2PState::default();
+        let incomplete = PeerId::random();
+        let complete = PeerId::random();
+        for (peer, latency) in [(incomplete, 1), (complete, 100)] {
+            let mut state = test_peer_state(false);
+            let mut score = Score::new(4);
+            score.record(latency);
+            state.set_receive_control(ReceiveStatus::Receiving { score }, 0);
+            state.note_receive_epoch(10, false);
+            fanout.peers.insert(peer, state);
+        }
+
+        fanout
+            .peers
+            .get_mut(&complete)
+            .unwrap()
+            .note_receive_epoch(10, true);
+        for state in fanout.peers.values_mut() {
+            state.note_receive_epoch(12, false);
+        }
+        assert_eq!(fanout.worst_receive_peer(&ctx), Some(incomplete));
+        fanout
+            .peers
+            .get_mut(&incomplete)
+            .unwrap()
+            .note_receive_epoch(10, true);
+        assert_eq!(fanout.worst_receive_peer(&ctx), Some(complete));
     }
 
     #[test]
