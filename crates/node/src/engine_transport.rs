@@ -23,6 +23,7 @@ use tokio::{sync::Semaphore, time::timeout};
 use tower::Service;
 use world_chain_p2p::protocol::handler::FlashblocksHandle;
 pub use world_chain_p2p::protocol::handler::{LocalPublicationFence, PublicationAuthority};
+use world_chain_payload::derived_retry::DerivedPayloadControls;
 use world_chain_primitives::{
     ed25519_dalek::{SigningKey, VerifyingKey},
     p2p::Authorization,
@@ -37,10 +38,12 @@ pub(crate) fn register_payload_discard(
     internal: &mut RpcModule<()>,
     payloads: PayloadBuilderHandle<OpEngineTypes>,
     flashblocks: Option<FlashblocksHandle>,
+    derived_payloads: DerivedPayloadControls,
 ) -> eyre::Result<()> {
     internal.register_async_method(DISCARD_PAYLOAD, move |params, _, _| {
         let payloads = payloads.clone();
         let flashblocks = flashblocks.clone();
+        let derived_payloads = derived_payloads.clone();
         async move {
             let (id, timestamp): (Option<PayloadId>, u64) = params.parse()?;
             if let Some(flashblocks) = flashblocks.filter(FlashblocksHandle::can_publish) {
@@ -53,10 +56,11 @@ pub(crate) fn register_payload_discard(
                 })?;
             }
             if let Some(id) = id {
-                // Reth dequeues the resolve command even when its response future is dropped.
-                drop(
-                    payloads.resolve_kind(op_reth_payload_id_v4_lookup(id), PayloadKind::Earliest),
-                );
+                let id = op_reth_payload_id_v4_lookup(id);
+                if !derived_payloads.discard(id) {
+                    // Dropping the resolve future cancels ordinary Reth payload jobs.
+                    drop(payloads.resolve_kind(id, PayloadKind::Earliest));
+                }
                 // Wait for a later command to confirm the service processed the discard.
                 payloads.subscribe().await.map_err(|error| {
                     ErrorObjectOwned::owned(

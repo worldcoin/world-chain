@@ -27,6 +27,7 @@ use tracing::info;
 use world_chain_chainspec::WorldChainSpec;
 use world_chain_cli::WorldChainNodeConfig;
 use world_chain_p2p::protocol::handler::FlashblocksHandle;
+use world_chain_payload::derived_retry::DerivedPayloadControls;
 
 /// Launches a World Chain node, enabling proof history when requested by
 /// `--proofs-history`.
@@ -64,6 +65,7 @@ async fn start_node(
     if !config.args.rollup.proofs_history {
         let context = WorldChainDefaultContext::with_local_publication_fence(config, fence);
         let flashblocks = context.flashblocks_handle();
+        let derived_payloads = context.derived_payloads();
         let handle = builder
             .node(WorldChainNode::from_context(context))
             .on_rpc_started(move |ctx, _| {
@@ -73,6 +75,7 @@ async fn start_node(
                     ctx.auth_module.module_mut(),
                     payloads,
                     flashblocks,
+                    derived_payloads,
                 )
             })
             .launch()
@@ -141,6 +144,7 @@ where
 
     let context = WorldChainDefaultContext::with_local_publication_fence(config, fence);
     let flashblocks = context.flashblocks_handle();
+    let derived_payloads = context.derived_payloads();
     let handle = builder
         .node(WorldChainNode::from_context(context))
         .on_node_started(move |node| {
@@ -189,6 +193,7 @@ where
                 ctx.auth_module.module_mut(),
                 payloads,
                 flashblocks,
+                derived_payloads,
             )
         })
         .launch_with_debug_capabilities()
@@ -202,10 +207,11 @@ fn export_local_engine(
     module: &RpcModule<()>,
     payloads: PayloadBuilderHandle<OpEngineTypes>,
     flashblocks: Option<FlashblocksHandle>,
+    derived_payloads: DerivedPayloadControls,
 ) -> eyre::Result<()> {
     if let Some(sender) = sender {
         let mut internal = module.clone();
-        register_payload_discard(&mut internal, payloads, flashblocks)?;
+        register_payload_discard(&mut internal, payloads, flashblocks, derived_payloads)?;
         sender
             .send(internal)
             .map_err(|_| eyre!("local Engine API receiver closed"))?;

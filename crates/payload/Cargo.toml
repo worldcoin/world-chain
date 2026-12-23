@@ -34,11 +34,13 @@ alloy-primitives.workspace = true
 # misc
 eyre.workspace = true
 futures.workspace = true
+parking_lot.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 reth-optimism-primitives.workspace = true
+reth-provider = { workspace = true, features = ["test-utils"] }
 tokio.workspace = true
 alloy-consensus.workspace = true
 alloy-rpc-types-engine.workspace = true

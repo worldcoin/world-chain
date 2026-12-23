@@ -19,8 +19,9 @@ use world_chain_builder::{
 };
 use world_chain_chainspec::WorldChainSpec;
 use world_chain_p2p::protocol::handler::FlashblocksHandle;
-use world_chain_payload::generator::{
-    FlashblocksJobGeneratorConfig, FlashblocksPayloadJobGenerator,
+use world_chain_payload::{
+    derived_retry::{DerivedPayloadControls, DerivedPayloadGenerator},
+    generator::{FlashblocksJobGeneratorConfig, FlashblocksPayloadJobGenerator},
 };
 use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
 
@@ -36,11 +37,12 @@ pub struct FlashblocksPayloadServiceBuilder<PB> {
     recommitment_interval: Duration,
     signing_deadlines: Option<SigningDeadlines>,
     grant_signer: Option<world_chain_signer::GrantSigner>,
+    derived_payloads: DerivedPayloadControls,
 }
 
 impl<PB> FlashblocksPayloadServiceBuilder<PB> {
     /// Create a new [`FlashblocksPayloadServiceBuilder`].
-    pub const fn new(
+    pub fn new(
         pb: PB,
         p2p_handler: Option<FlashblocksHandle>,
         flashblocks_state: Option<FlashblocksExecutionCoordinator>,
@@ -59,6 +61,7 @@ impl<PB> FlashblocksPayloadServiceBuilder<PB> {
             recommitment_interval,
             signing_deadlines: None,
             grant_signer: None,
+            derived_payloads: DerivedPayloadControls::default(),
         }
     }
 
@@ -69,6 +72,11 @@ impl<PB> FlashblocksPayloadServiceBuilder<PB> {
 
     pub fn with_grant_signer(mut self, signer: Option<world_chain_signer::GrantSigner>) -> Self {
         self.grant_signer = signer;
+        self
+    }
+
+    pub(crate) fn with_derived_payloads(mut self, controls: DerivedPayloadControls) -> Self {
+        self.derived_payloads = controls;
         self
     }
 }
@@ -128,7 +136,11 @@ where
             .with_grant_signer(self.grant_signer);
 
             let (payload_service, payload_service_handle) = PayloadBuilderService::new(
-                payload_generator,
+                DerivedPayloadGenerator::new(
+                    payload_generator,
+                    conf.deadline,
+                    self.derived_payloads,
+                ),
                 ctx.provider().canonical_state_stream(),
             );
 
@@ -160,7 +172,11 @@ where
                 basic_pbh_jobs,
             );
             let (payload_service, payload_service_handle) = PayloadBuilderService::new(
-                payload_generator,
+                DerivedPayloadGenerator::new(
+                    payload_generator,
+                    conf.deadline,
+                    self.derived_payloads,
+                ),
                 ctx.provider().canonical_state_stream(),
             );
 

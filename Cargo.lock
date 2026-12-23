@@ -16694,6 +16694,7 @@ dependencies = [
  "color-eyre",
  "ed25519-dalek 2.2.0",
  "futures",
+ "parking_lot",
  "reth-basic-payload-builder",
  "reth-evm",
  "reth-execution-cache",
