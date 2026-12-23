@@ -5,15 +5,18 @@ use reth_evm::ConfigureEvm;
 use reth_node_api::{BlockTy, FullNodeTypes, NodeTypes, PrimitivesTy, TxTy};
 use reth_node_builder::{
     BuilderContext,
-    components::{PoolBuilder, PoolBuilderConfigOverrides},
+    components::{
+        PoolBuilder, PoolBuilderConfigOverrides, create_blob_store, spawn_maintenance_tasks,
+    },
 };
 use reth_optimism_forks::OpHardforks;
 use reth_optimism_node::txpool::OpTransactionValidator;
-use reth_provider::{BlockReaderIdExt, CanonStateSubscriptions};
+use reth_optimism_payload_builder::config::OpGasLimitConfig;
+use reth_provider::BlockReaderIdExt;
 use reth_transaction_pool::{
     TransactionValidationTaskExecutor, TransactionValidator, blobstore::DiskFileBlobStore,
 };
-use tracing::{debug, info};
+use tracing::info;
 use world_chain_pool::{
     WorldChainTransactionPool,
     ordering::WorldChainOrdering,
@@ -30,6 +33,7 @@ pub struct WorldChainPoolBuilder<T = WorldChainPooledTransaction> {
     pub pbh_entrypoint: Address,
     pub pbh_signature_aggregator: Address,
     pub world_id: Address,
+    gas_limit_config: OpGasLimitConfig,
     /// Enforced overrides that are applied to the pool config.
     pub pool_config_overrides: PoolBuilderConfigOverrides,
     _pd: PhantomData<fn() -> T>,
@@ -45,6 +49,7 @@ impl<T> WorldChainPoolBuilder<T> {
             pbh_entrypoint,
             pbh_signature_aggregator,
             world_id,
+            gas_limit_config: OpGasLimitConfig::default(),
             pool_config_overrides: Default::default(),
             _pd: PhantomData,
         }
@@ -52,6 +57,12 @@ impl<T> WorldChainPoolBuilder<T> {
 }
 
 impl<T> WorldChainPoolBuilder<T> {
+    /// Shares the local payload builder's operator gas budget with admission.
+    pub fn with_gas_limit_config(mut self, gas_limit_config: OpGasLimitConfig) -> Self {
+        self.gas_limit_config = gas_limit_config;
+        self
+    }
+
     /// Sets the [`PoolBuilderConfigOverrides`] on the pool builder.
     pub fn with_pool_config_overrides(
         mut self,
@@ -82,17 +93,21 @@ where
             pbh_entrypoint,
             pbh_signature_aggregator,
             world_id,
+            gas_limit_config,
             pool_config_overrides,
             ..
         } = self;
 
-        let data_dir = ctx.config().datadir();
-        let blob_store = DiskFileBlobStore::open(data_dir.blobstore(), Default::default())?;
+        let blob_store = create_blob_store(ctx)?;
 
         let validator =
             TransactionValidationTaskExecutor::eth_builder(ctx.provider().clone(), evm_config)
                 .no_eip4844()
+                .with_max_tx_input_bytes(ctx.config().txpool.max_tx_input_bytes)
                 .kzg_settings(ctx.kzg_settings()?)
+                .set_tx_fee_cap(ctx.config().rpc.rpc_tx_fee_cap)
+                .with_max_tx_gas_limit(ctx.config().txpool.max_tx_gas_limit)
+                .with_minimum_priority_fee(ctx.config().txpool.minimum_priority_fee)
                 .with_additional_tasks(
                     pool_config_overrides
                         .additional_validation_tasks
@@ -104,7 +119,8 @@ where
                     let op_tx_validator = OpTransactionValidator::new(validator)
                         // In --dev mode we can't require gas fees because we're unable to decode the L1
                         // block info
-                        .require_l1_data_gas_fee(!ctx.config().dev.dev);
+                        .require_l1_data_gas_fee(!ctx.config().dev.dev)
+                        .with_gas_limit_config(gas_limit_config.clone());
                     let root_validator = WorldChainRootValidator::new(client, world_id);
 
                     WorldChainTransactionValidator::new(
@@ -116,56 +132,16 @@ where
                     .expect("failed to create world chain validator")
                 });
 
+        let pool_config = pool_config_overrides.apply(ctx.pool_config());
         let transaction_pool = reth_transaction_pool::Pool::new(
             validator,
             WorldChainOrdering::default(),
             blob_store,
-            pool_config_overrides.apply(ctx.pool_config()),
+            pool_config.clone(),
         );
 
         info!(target: "reth::cli", "Transaction pool initialized");
-        let transactions_path = data_dir.txpool_transactions();
-
-        // spawn txpool maintenance task
-        {
-            let pool = transaction_pool.clone();
-            let chain_events = ctx.provider().canonical_state_stream();
-            let client = ctx.provider().clone();
-            let transactions_backup_config =
-                    reth_transaction_pool::maintain::LocalTransactionBackupConfig::with_local_txs_backup(transactions_path);
-
-            ctx.task_executor()
-                .spawn_critical_with_graceful_shutdown_signal(
-                    "local transactions backup task",
-                    |shutdown| {
-                        reth_transaction_pool::maintain::backup_local_transactions_task(
-                            shutdown,
-                            pool.clone(),
-                            transactions_backup_config,
-                        )
-                    },
-                );
-
-            // spawn the maintenance task
-            ctx.task_executor().spawn_critical_task(
-                "txpool maintenance task",
-                reth_transaction_pool::maintain::maintain_transaction_pool_future(
-                    client,
-                    pool.clone(),
-                    chain_events,
-                    ctx.task_executor().clone(),
-                    reth_transaction_pool::maintain::MaintainPoolConfig {
-                        max_tx_lifetime: pool.config().max_queued_lifetime,
-                        no_local_exemptions: transaction_pool
-                            .config()
-                            .local_transactions_config
-                            .no_exemptions,
-                        ..Default::default()
-                    },
-                ),
-            );
-            debug!(target: "reth::cli", "Spawned txpool maintenance task");
-        }
+        spawn_maintenance_tasks(ctx, transaction_pool.clone(), &pool_config)?;
 
         Ok(transaction_pool)
     }
