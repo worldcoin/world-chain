@@ -26,6 +26,7 @@ struct Builder {
     payload: OpBuiltPayload,
     empty_builds: Arc<AtomicUsize>,
     fallback_succeeds: bool,
+    next_build_succeeds: bool,
 }
 
 impl PayloadBuilder for Builder {
@@ -36,6 +37,9 @@ impl PayloadBuilder for Builder {
         &self,
         _args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> Result<BuildOutcome<Self::BuiltPayload>, PayloadBuilderError> {
+        if self.next_build_succeeds {
+            return Ok(BuildOutcome::Freeze(self.payload.clone()));
+        }
         Ok(BuildOutcome::Aborted {
             fees: U256::ZERO,
             cached_reads: Default::default(),
@@ -143,6 +147,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
             payload,
             empty_builds: Arc::new(AtomicUsize::new(0)),
             fallback_succeeds: false,
+            next_build_succeeds: false,
         },
         authorization: Some(authorization),
         deadline: Box::pin(tokio::time::sleep_until(until)),
@@ -159,6 +164,15 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
 
 #[tokio::test]
 async fn derived_flashblock_build_survives_a_timed_out_get_payload() {
+    check_derived_flashblock_retry(false).await;
+}
+
+#[tokio::test]
+async fn derived_flashblock_retries_a_failed_attempt_after_get_payload_times_out() {
+    check_derived_flashblock_retry(true).await;
+}
+
+async fn check_derived_flashblock_retry(first_fails: bool) {
     use crate::derived_retry::{DerivedPayloadControls, DerivedPayloadGenerator};
     use reth_optimism_node::OpEngineTypes;
     use reth_optimism_primitives::OpPrimitives;
@@ -190,6 +204,7 @@ async fn derived_flashblock_build_survives_a_timed_out_get_payload() {
     let mut job = job(handle);
     job.authorization = None;
     job.best_payload = (PayloadState::Missing, None);
+    job.builder.next_build_succeeds = first_fails;
     let cancel = CancelOnDrop::default();
     let (built, receiver) = oneshot::channel();
     let (_access_list, access_list_receiver) = oneshot::channel();
@@ -206,6 +221,7 @@ async fn derived_flashblock_build_survives_a_timed_out_get_payload() {
     let generator = DerivedPayloadGenerator::new(
         Fixture(Mutex::new(Some(job))),
         Duration::from_secs(2),
+        Duration::from_millis(30),
         DerivedPayloadControls::default(),
     );
     let (service, handle) = PayloadBuilderService::<_, _, OpEngineTypes>::new(
@@ -231,9 +247,14 @@ async fn derived_flashblock_build_survives_a_timed_out_get_payload() {
     assert!(!cancel.is_cancelled());
 
     let retry = handle.resolve_kind(id, PayloadKind::Earliest);
-    built
-        .send(Ok(BuildOutcome::Freeze(payload.clone())))
-        .unwrap();
+    let first_result = if first_fails {
+        Err(PayloadBuilderError::other(std::io::Error::other(
+            "injected build attempt failure",
+        )))
+    } else {
+        Ok(BuildOutcome::Freeze(payload.clone()))
+    };
+    built.send(first_result).unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(1), retry)
             .await

@@ -79,14 +79,21 @@ impl Drop for BuildRegistration {
 pub struct DerivedPayloadGenerator<G> {
     inner: G,
     deadline: Duration,
+    retry_interval: Duration,
     controls: DerivedPayloadControls,
 }
 
 impl<G> DerivedPayloadGenerator<G> {
-    pub fn new(inner: G, deadline: Duration, controls: DerivedPayloadControls) -> Self {
+    pub fn new(
+        inner: G,
+        deadline: Duration,
+        retry_interval: Duration,
+        controls: DerivedPayloadControls,
+    ) -> Self {
         Self {
             inner,
             deadline,
+            retry_interval: retry_interval.max(Duration::from_millis(1)),
             controls,
         }
     }
@@ -120,6 +127,8 @@ where
             let mut cancelled = registration.cancelled.subscribe();
             DerivedResolution {
                 pending: Some(Box::pin(resolve)),
+                retry: None,
+                retry_interval: self.retry_interval,
                 result: watch::Sender::new(None),
                 deadline: Box::pin(sleep_until(until)),
                 registration,
@@ -147,6 +156,8 @@ type SharedResult<P> = Result<P, Arc<PayloadBuilderError>>;
 
 struct DerivedResolution<J: PayloadJob> {
     pending: Option<Pin<Box<J::ResolvePayloadFuture>>>,
+    retry: Option<Pin<Box<Sleep>>>,
+    retry_interval: Duration,
     result: watch::Sender<Option<SharedResult<J::BuiltPayload>>>,
     deadline: Pin<Box<Sleep>>,
     registration: BuildRegistration,
@@ -190,16 +201,39 @@ impl<J: PayloadJob> DerivedResolution<J> {
         .boxed()
     }
 
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), PayloadBuilderError>> {
+    fn poll(
+        &mut self,
+        inner: &mut J,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), PayloadBuilderError>> {
         if self.cancelled.as_mut().poll(cx).is_ready() || self.deadline.as_mut().poll(cx).is_ready()
         {
             return Poll::Ready(Ok(()));
+        }
+
+        if let Some(retry) = &mut self.retry {
+            std::task::ready!(retry.as_mut().poll(cx));
+            self.retry = None;
+            let (resolve, _) = inner.resolve_kind(PayloadKind::WaitForPending);
+            self.pending = Some(Box::pin(resolve));
         }
 
         if let Some(pending) = &mut self.pending
             && let Poll::Ready(result) = pending.as_mut().poll(cx)
         {
             self.pending = None;
+            let retry_at = Instant::now() + self.retry_interval;
+            if matches!(result, Err(PayloadBuilderError::MissingPayload))
+                && retry_at < self.deadline.deadline()
+            {
+                // Reth reports a completed attempt without a payload as MissingPayload.
+                let mut retry = Box::pin(sleep_until(retry_at));
+                if retry.as_mut().poll(cx).is_ready() {
+                    cx.waker().wake_by_ref();
+                }
+                self.retry = Some(retry);
+                return Poll::Pending;
+            }
             let result = result.map_err(Arc::new);
             let error = result.as_ref().err().cloned();
             self.result.send_replace(Some(result));
@@ -223,7 +257,7 @@ impl<J: PayloadJob + Unpin> Future for DerivedPayloadJob<J> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let job = self.get_mut();
         match &mut job.resolution {
-            Some(resolution) => resolution.poll(cx),
+            Some(resolution) => resolution.poll(&mut job.inner, cx),
             None => job.inner.poll_unpin(cx),
         }
     }

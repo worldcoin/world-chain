@@ -139,6 +139,7 @@ where
                 DerivedPayloadGenerator::new(
                     payload_generator,
                     conf.deadline,
+                    self.recommitment_interval,
                     self.derived_payloads,
                 ),
                 ctx.provider().canonical_state_stream(),
@@ -175,6 +176,7 @@ where
                 DerivedPayloadGenerator::new(
                     payload_generator,
                     conf.deadline,
+                    conf.interval,
                     self.derived_payloads,
                 ),
                 ctx.provider().canonical_state_stream(),

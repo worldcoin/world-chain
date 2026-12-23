@@ -21,7 +21,7 @@ use tokio::{
 };
 
 struct Attempt {
-    resume: mpsc::Sender<()>,
+    resume: mpsc::Sender<bool>,
     cancelled: oneshot::Receiver<bool>,
 }
 
@@ -43,7 +43,7 @@ impl PayloadBuilder for ControlledBuilder {
         self.attempts
             .send(Attempt { resume, cancelled })
             .map_err(|_| PayloadBuilderError::ChannelClosed)?;
-        permit
+        let succeed = permit
             .recv_timeout(Duration::from_secs(3))
             .map_err(PayloadBuilderError::other)?;
 
@@ -53,6 +53,11 @@ impl PayloadBuilder for ControlledBuilder {
             .map_err(|_| PayloadBuilderError::ChannelClosed)?;
         if cancelled {
             return Ok(BuildOutcome::Cancelled);
+        }
+        if !succeed {
+            return Err(PayloadBuilderError::other(std::io::Error::other(
+                "injected build attempt failure",
+            )));
         }
         let block = fixture_block(
             args.config.parent_header.hash(),
@@ -122,7 +127,12 @@ impl Fixture {
         );
         let controls = DerivedPayloadControls::default();
         let (service, handle) = PayloadBuilderService::new(
-            DerivedPayloadGenerator::new(generator, deadline, controls.clone()),
+            DerivedPayloadGenerator::new(
+                generator,
+                deadline,
+                Duration::from_millis(30),
+                controls.clone(),
+            ),
             recv,
         );
         let service = tokio::spawn(service);
@@ -190,13 +200,50 @@ async fn basic_retry_joins_the_original_build_after_a_timed_out_get_payload() {
     );
 
     let retry = fixture.handle.resolve_kind(id, PayloadKind::Earliest);
-    attempt.resume.send(()).unwrap();
+    attempt.resume.send(true).unwrap();
     assert!(!attempt.cancelled.await.unwrap());
     let payload = timeout(Duration::from_secs(1), retry)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
+    assert_eq!(
+        payload.block().hash(),
+        fixture_block(parent.hash(), 2, 2).hash()
+    );
+    assert!(fixture.attempts.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn basic_retry_recovers_from_a_failed_attempt_after_get_payload_times_out() {
+    let parent = fixture_block(B256::ZERO, 1, 1);
+    let mut fixture = Fixture::new(std::slice::from_ref(&parent));
+    let (id, first) = fixture.build(&parent).await;
+    assert!(
+        timeout(
+            Duration::from_millis(20),
+            fixture.handle.resolve_kind(id, PayloadKind::Earliest),
+        )
+        .await
+        .is_err()
+    );
+    first.resume.send(false).unwrap();
+    assert!(!first.cancelled.await.unwrap());
+
+    let retry = timeout(Duration::from_secs(1), fixture.attempts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    retry.resume.send(true).unwrap();
+    assert!(!retry.cancelled.await.unwrap());
+    let payload = timeout(
+        Duration::from_secs(1),
+        fixture.handle.resolve_kind(id, PayloadKind::Earliest),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
     assert_eq!(
         payload.block().hash(),
         fixture_block(parent.hash(), 2, 2).hash()
@@ -215,7 +262,7 @@ async fn explicit_discard_stops_a_deterministic_build() {
     let result = timeout(Duration::from_secs(1), result).await.unwrap();
     assert!(result.is_none_or(|result| result.is_err()));
     fixture.wait_until_removed(id).await;
-    attempt.resume.send(()).unwrap();
+    attempt.resume.send(true).unwrap();
     assert!(attempt.cancelled.await.unwrap());
 }
 
@@ -245,12 +292,12 @@ async fn basic_retry_rejects_an_in_flight_build_from_before_a_reorg() {
     let result = timeout(Duration::from_secs(1), old_result).await.unwrap();
     assert!(result.is_none_or(|result| result.is_err()));
     fixture.wait_until_removed(old_id).await;
-    old_attempt.resume.send(()).unwrap();
+    old_attempt.resume.send(true).unwrap();
     assert!(old_attempt.cancelled.await.unwrap());
 
     let (id, attempt) = fixture.build(&new_parent).await;
     assert_ne!(id, old_id);
-    attempt.resume.send(()).unwrap();
+    attempt.resume.send(true).unwrap();
     let payload = fixture
         .handle
         .resolve_kind(id, PayloadKind::Earliest)
