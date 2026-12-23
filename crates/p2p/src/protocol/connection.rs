@@ -133,7 +133,7 @@ pub struct FlashblocksPeerState {
     pub(crate) disconnect: Option<PeerDisconnect>,
     pub(crate) draining_previous_receive: bool,
     pub(crate) receive_control_since: Instant,
-    pub(crate) trust_lookup_pending: bool,
+    pub(crate) trust_lookup: Option<Arc<CancellationToken>>,
     pub(crate) send_request_pending: bool,
     receive_epoch: Option<((u64, PayloadId), bool)>,
     pub(crate) missing_base_epoch: Option<(u64, PayloadId)>,
@@ -159,7 +159,7 @@ impl FlashblocksPeerState {
             disconnect: None,
             draining_previous_receive: false,
             receive_control_since: Instant::now(),
-            trust_lookup_pending: false,
+            trust_lookup: None,
             send_request_pending: false,
             receive_epoch: None,
             missing_base_epoch: None,
@@ -168,6 +168,14 @@ impl FlashblocksPeerState {
             control_msg_window_start: Instant::now(),
             stale_flashblocks: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn restart_trust_lookup(&mut self) -> Arc<CancellationToken> {
+        let lookup = Arc::new(self.reset.child_token());
+        if let Some(previous) = self.trust_lookup.replace(lookup.clone()) {
+            previous.cancel();
+        }
+        lookup
     }
 
     pub(crate) fn note_receive_epoch(

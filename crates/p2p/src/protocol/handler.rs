@@ -625,10 +625,7 @@ impl FlashblocksP2PState {
             return Ok(None);
         };
         peer_state.send_request_pending = true;
-        if std::mem::replace(&mut peer_state.trust_lookup_pending, true) {
-            return Ok(None);
-        }
-        Ok(Some(peer_state.reset.clone()))
+        Ok(Some(peer_state.restart_trust_lookup()))
     }
 
     fn has_send_capacity(&self, ctx: &FlashblocksP2PCtx) -> bool {
@@ -670,17 +667,22 @@ impl FlashblocksP2PState {
         &mut self,
         ctx: &FlashblocksP2PCtx,
         peer_id: PeerId,
-        connection: &Arc<CancellationToken>,
+        lookup: &Arc<CancellationToken>,
         trusted: bool,
     ) {
         let Some(peer_state) = self.connection_state_mut(&peer_id) else {
             return;
         };
-        if peer_state.reset.is_cancelled() || !Arc::ptr_eq(&peer_state.reset, connection) {
+        if lookup.is_cancelled()
+            || peer_state
+                .trust_lookup
+                .as_ref()
+                .is_none_or(|active| !Arc::ptr_eq(active, lookup))
+        {
             return;
         }
         peer_state.set_trusted(peer_id, trusted);
-        peer_state.trust_lookup_pending = false;
+        peer_state.trust_lookup = None;
         if std::mem::take(&mut peer_state.send_request_pending) {
             self.respond_to_send_request(peer_id, trusted || self.has_send_capacity(ctx));
         }
@@ -777,6 +779,9 @@ impl FlashblocksP2PState {
         };
 
         if std::mem::take(&mut peer_state.send_request_pending) {
+            if let Some(lookup) = peer_state.trust_lookup.take() {
+                lookup.cancel();
+            }
             return Ok(());
         }
         if !peer_state.send_enabled {
@@ -987,10 +992,10 @@ impl FlashblocksHandle {
             return reset;
         }
 
+        let lookup = conn_state.restart_trust_lookup();
         {
             let mut state = self.state.lock();
             conn_state.outbound_tx = Some(outbound_tx);
-            conn_state.trust_lookup_pending = true;
             let network = network.clone();
             conn_state.disconnect = Some(PeerDisconnect(Arc::new(move |peer| {
                 network.disconnect_peer(peer);
@@ -1013,7 +1018,7 @@ impl FlashblocksHandle {
             state.maybe_request_receive_peers(&self.ctx);
         }
 
-        self.refresh_peer_trust(network, peer_id, reset.clone());
+        self.refresh_peer_trust(network, peer_id, lookup);
         reset
     }
 
@@ -1021,7 +1026,7 @@ impl FlashblocksHandle {
         &self,
         network: N,
         peer_id: PeerId,
-        connection: Arc<CancellationToken>,
+        lookup_token: Arc<CancellationToken>,
     ) {
         let handle = self.clone();
         tokio::spawn(async move {
@@ -1046,7 +1051,8 @@ impl FlashblocksHandle {
                 false
             };
             let trusted = tokio::select! {
-                () = connection.cancelled() => return,
+                biased;
+                () = lookup_token.cancelled() => return,
                 result = tokio::time::timeout(PEER_TRUST_LOOKUP_TIMEOUT, lookup) => {
                     result.unwrap_or(false)
                 }
@@ -1054,7 +1060,7 @@ impl FlashblocksHandle {
             handle.state.lock().finish_peer_trust_lookup(
                 &handle.ctx,
                 peer_id,
-                &connection,
+                &lookup_token,
                 trusted,
             );
         });
@@ -1109,8 +1115,8 @@ impl FlashblocksHandle {
             }
             state.handle_request(&self.ctx, peer_id)?
         };
-        if let Some(connection) = refresh {
-            self.refresh_peer_trust(network, peer_id, connection);
+        if let Some(lookup) = refresh {
+            self.refresh_peer_trust(network, peer_id, lookup);
         }
         Ok(())
     }
@@ -2052,7 +2058,10 @@ pub(super) mod tests {
         let (tx, mut rx) = mpsc::channel(10);
         let connection = handle.on_peer_connected(network.clone(), peer, tx);
         tokio::time::timeout(Duration::from_secs(1), async {
-            while peer_state(&handle.state.lock(), peer).trust_lookup_pending {
+            while peer_state(&handle.state.lock(), peer)
+                .trust_lookup
+                .is_some()
+            {
                 tokio::task::yield_now().await;
             }
         })
@@ -2118,7 +2127,7 @@ pub(super) mod tests {
         assert_eq!(network.lookup_calls(), 1);
         let state = handle.state.lock();
         let peer = peer_state(&state, peer);
-        assert!(!peer.trust_lookup_pending && !peer.send_request_pending && !peer.send_enabled);
+        assert!(peer.trust_lookup.is_none() && !peer.send_request_pending && !peer.send_enabled);
     }
 
     #[tokio::test]
@@ -2362,21 +2371,46 @@ pub(super) mod tests {
         ] {
             let peer_id = PeerId::random();
             let (mut peer, mut rx) = test_peer_state_with_channel(false);
-            peer.trust_lookup_pending = true;
-            let connection = peer.reset.clone();
+            let startup_lookup = peer.restart_trust_lookup();
             fanout.peers.insert(peer_id, peer);
 
-            assert!(fanout.handle_request(&ctx, peer_id).is_ok());
+            let lookup = fanout.handle_request(&ctx, peer_id).unwrap().unwrap();
+            assert!(startup_lookup.is_cancelled());
             assert!(fanout.handle_request(&ctx, peer_id).is_err());
             assert!(rx.try_recv().is_err());
+            fanout.finish_peer_trust_lookup(&ctx, peer_id, &startup_lookup, true);
             fanout.finish_peer_trust_lookup(&ctx, peer_id, &Arc::default(), true);
             assert!(rx.try_recv().is_err());
-            fanout.finish_peer_trust_lookup(&ctx, peer_id, &connection, trusted);
+            fanout.finish_peer_trust_lookup(&ctx, peer_id, &lookup, trusted);
             assert_eq!(recv_direct(&mut rx), expected);
             let state = peer_state(&fanout, peer_id);
             assert_eq!(state.send_enabled, trusted);
             assert!(!state.send_request_pending);
         }
+    }
+
+    #[test]
+    fn cancelled_trust_lookup_cannot_admit_a_later_request() {
+        let mut args = test_fanout_args();
+        args.max_send_peers = 0;
+        let ctx = test_ctx(args);
+        let mut fanout = FlashblocksP2PState::default();
+        let peer = PeerId::random();
+        let (state, mut rx) = test_peer_state_with_channel(false);
+        fanout.peers.insert(peer, state);
+
+        let cancelled = fanout.handle_request(&ctx, peer).unwrap().unwrap();
+        fanout.handle_cancel(peer).unwrap();
+        assert!(cancelled.is_cancelled());
+
+        let current = fanout.handle_request(&ctx, peer).unwrap().unwrap();
+        fanout.finish_peer_trust_lookup(&ctx, peer, &cancelled, true);
+        assert!(rx.try_recv().is_err());
+        assert!(!peer_state(&fanout, peer).trusted);
+        fanout.finish_peer_trust_lookup(&ctx, peer, &current, false);
+        assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::RejectFlashblocks);
+        assert!(!peer_state(&fanout, peer).send_enabled);
+        assert!(!peer_state(&fanout, peer).reset.is_cancelled());
     }
 
     #[test]
