@@ -90,6 +90,9 @@ pub trait PayloadBuilderCtx: Send + Sync {
     /// transaction count, MEV opportunities, or builder preferences.
     fn is_better_payload(&self, total_fees: U256) -> bool;
 
+    /// Returns whether the active build has been asked to seal.
+    fn is_finalization_requested(&self) -> bool;
+
     /// Returns the local gas limit to use for payload building.
     ///
     /// This may be lower than the protocol gas limit if `--builder.gaslimit` is configured.

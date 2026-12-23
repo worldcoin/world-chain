@@ -156,6 +156,10 @@ where
         self.inner.is_better_payload(total_fees)
     }
 
+    fn is_finalization_requested(&self) -> bool {
+        self.inner.cancel.is_finalization_requested()
+    }
+
     fn block_builder<'a, DB: Database + 'a>(
         &'a self,
         db: DB,

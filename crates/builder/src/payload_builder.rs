@@ -527,7 +527,9 @@ where
         }
 
         // check if the new payload is even more valuable
-        if !ctx.is_better_payload(info.total_fees) {
+        if !(allow_optional_finalization && ctx.is_finalization_requested())
+            && !ctx.is_better_payload(info.total_fees)
+        {
             // can skip building the block
             return Ok((
                 BuildOutcomeKind::Aborted {

@@ -846,7 +846,8 @@ where
                     None
                 }
             })
-            .or_else(|| self.committed_payload.clone_payload());
+            .or_else(|| self.committed_payload.clone_payload())
+            .or_else(|| self.best_payload.0.payload().cloned());
 
         if best_payload.is_none() && self.pending_block.is_none() {
             trace!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "no best payload yet and no active build job, spawning new build job");

@@ -2653,11 +2653,13 @@ async fn test_peer_reputation() -> eyre::Result<()> {
         .setup::<WorldChainDefaultContext>()
         .await?;
 
-    let p2p_0 = nodes[0].ext_context.clone().unwrap().flashblocks_handle;
-    let network_1 = &nodes[1].node.inner.network;
+    // The setup dials node 1 from node 0. Check reputation on the dialling node so
+    // its peer record survives the disconnect.
+    let sender = nodes[1].ext_context.clone().unwrap().flashblocks_handle;
+    let receiver = &nodes[0].node.inner.network;
 
     let invalid_authorizer = SigningKey::from_bytes(&[99; 32]);
-    let provider = provider_from_url(nodes[0].node.rpc_url()).await;
+    let provider = provider_from_url(nodes[1].node.rpc_url()).await;
     let latest_block = provider
         .get_block_by_number(alloy_eips::BlockNumberOrTag::Latest)
         .await?
@@ -2669,30 +2671,30 @@ async fn test_peer_reputation() -> eyre::Result<()> {
         payload_0.payload_id,
         AUTH_TS_BASE,
         &invalid_authorizer,
-        p2p_0.builder_sk()?.verifying_key(),
+        sender.builder_sk()?.verifying_key(),
     );
 
     let authorized_msg = AuthorizedMsg::StartPublish(StartPublish);
-    let authorized_payload = Authorized::new(p2p_0.builder_sk()?, authorization, authorized_msg);
+    let authorized_payload = Authorized::new(sender.builder_sk()?, authorization, authorized_msg);
     let p2p_msg = FlashblocksP2PMsg::Authorized(authorized_payload);
     let bytes = p2p_msg.encode();
 
-    let peers = network_1.get_all_peers().await?;
-    let peer_0 = &peers[0].remote_id;
+    let peers = receiver.get_all_peers().await?;
+    let sender_id = peers[0].remote_id;
 
     let mut reputation_was_negative = false;
     let mut peer_banned = false;
     for _ in 0..100 {
-        p2p_0.send_serialized_to_all_peers(bytes.clone());
+        sender.send_serialized_to_all_peers(bytes.clone());
         sleep(Duration::from_millis(10)).await;
-        let rep_0 = network_1.reputation_by_id(*peer_0).await?;
-        if let Some(rep) = rep_0
+        let reputation = receiver.reputation_by_id(sender_id).await?;
+        if let Some(rep) = reputation
             && rep < 0
         {
             reputation_was_negative = true;
         }
 
-        if network_1.get_all_peers().await?.is_empty() {
+        if receiver.get_all_peers().await?.is_empty() {
             peer_banned = true;
             break;
         }

@@ -148,6 +148,23 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn earliest_resolution_uses_completed_execution_before_first_publication() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    assert!(job.authorization.is_some());
+    assert!(job.committed_payload.is_empty());
+    let (resolved, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert_eq!(
+        resolved.await.unwrap().block().hash(),
+        job.builder.payload.block().hash()
+    );
+    assert_eq!(job.builder.empty_builds.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn earliest_resolution_can_return_fallback_while_selection_is_busy() {
     let handle = FlashblocksHandle::new(
         SigningKey::from_bytes(&[7; 32]).verifying_key(),
