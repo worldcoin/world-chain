@@ -166,7 +166,6 @@ pub struct ObservedPayload {
     payload_id: PayloadId,
     timestamp: u64,
     flashblock_index: u64,
-    forwarded_base: bool,
     /// Peers from which we've received this flashblock.
     received_peers: HashSet<PeerId>,
     /// Peers who we have sent this flashblock to.
@@ -289,7 +288,6 @@ impl FlashblocksP2PState {
             payload_id: flashblock.payload_id,
             timestamp: authorization.timestamp,
             flashblock_index: flashblock.index,
-            forwarded_base: false,
             received_peers: HashSet::from([peer_id]),
             send_peers: HashSet::new(),
         });
@@ -311,20 +309,6 @@ impl FlashblocksP2PState {
                     && observed_payload.flashblock_index == index
             })
             .is_some_and(|observed_payload| observed_payload.received_peers.contains(&peer_id))
-    }
-
-    pub(crate) fn forwarded_base_to_peer(
-        &self,
-        peer_id: PeerId,
-        authorization: &Authorization,
-    ) -> bool {
-        self.observed_payloads.iter().any(|observed| {
-            observed.payload_id == authorization.payload_id
-                && observed.timestamp == authorization.timestamp
-                && observed.flashblock_index == 0
-                && observed.forwarded_base
-                && observed.send_peers.contains(&peer_id)
-        })
     }
 
     /// Sends an already serialized message to all connected peers.
@@ -361,13 +345,10 @@ impl FlashblocksP2PState {
             if conn.try_send_frame(bytes) {
                 if let Some(observed) = observed.as_mut() {
                     observed.send_peers.insert(*peer_id);
-                    observed.forwarded_base |= base_epoch.is_some();
                 }
-                if let Some(epoch) = base_epoch
-                    && matches!(conn.receive_status, ReceiveStatus::Receiving { .. })
-                {
+                if let Some(epoch) = base_epoch {
                     // This peer can suppress the echo without advancing its receive epoch.
-                    conn.note_forwarded_base(epoch);
+                    conn.note_forwarded_base(payload_id, epoch);
                 }
                 conn.metrics.record_outbound_bandwidth_bytes(bytes.len());
             } else {
@@ -2626,24 +2607,24 @@ mod tests {
             let mut score = Score::new(4);
             score.record(latency);
             state.set_receive_control(ReceiveStatus::Receiving { score }, 0);
-            state.note_receive_epoch(10, false);
+            state.note_receive_epoch(PayloadId::new([1; 8]), 10, false);
             fanout.peers.insert(peer, state);
         }
 
-        fanout
-            .peers
-            .get_mut(&complete)
-            .unwrap()
-            .note_receive_epoch(10, true);
+        fanout.peers.get_mut(&complete).unwrap().note_receive_epoch(
+            PayloadId::new([1; 8]),
+            10,
+            true,
+        );
         for state in fanout.peers.values_mut() {
-            state.note_receive_epoch(12, false);
+            state.note_receive_epoch(PayloadId::new([1; 8]), 12, false);
         }
         assert_eq!(fanout.worst_receive_peer(&ctx), Some(incomplete));
         fanout
             .peers
             .get_mut(&incomplete)
             .unwrap()
-            .note_receive_epoch(10, true);
+            .note_receive_epoch(PayloadId::new([1; 8]), 10, true);
         assert_eq!(fanout.worst_receive_peer(&ctx), Some(complete));
     }
 
@@ -2662,7 +2643,7 @@ mod tests {
             let mut score = Score::new(4);
             score.record(latency);
             state.set_receive_control(ReceiveStatus::Receiving { score }, 0);
-            state.note_receive_epoch(10, false);
+            state.note_receive_epoch(PayloadId::new([1; 8]), 10, false);
             fanout.peers.insert(peer, state);
         }
 
@@ -2670,9 +2651,38 @@ mod tests {
         fanout.send_flashblock_to_send_set(PayloadId::new([1; 8]), 0, Some(10), &frame);
         assert_eq!(outbound.try_recv().unwrap().as_ref(), frame.as_ref());
         for state in fanout.peers.values_mut() {
-            state.note_receive_epoch(12, false);
+            state.note_receive_epoch(PayloadId::new([1; 8]), 12, false);
         }
         assert_eq!(fanout.worst_receive_peer(&ctx), Some(receiving));
+    }
+
+    #[test]
+    fn locally_forwarded_base_has_credit_without_an_observation() {
+        let mut fanout = FlashblocksP2PState::default();
+        let peer = PeerId::random();
+        let (mut state, mut outbound) = test_peer_state_with_channel(false);
+        state.send_enabled = true;
+        fanout.peers.insert(peer, state);
+
+        let id = PayloadId::new([1; 8]);
+        fanout.send_flashblock_to_send_set(id, 0, Some(12), &Bytes::from_static(&[0x42]));
+        assert!(outbound.try_recv().is_ok());
+        assert!(fanout.observed_payloads.is_empty());
+
+        let state = fanout.peers.get_mut(&peer).unwrap();
+        let receiving = ReceiveStatus::Receiving {
+            score: Score::new(4),
+        };
+        state.set_receive_control(receiving.clone(), 0);
+        state.note_receive_epoch(id, 12, false);
+        state.note_receive_epoch(id, 14, false);
+        assert_eq!(state.missing_base_epoch, None);
+
+        state.set_receive_control(receiving, 0);
+        let different_payload = PayloadId::new([2; 8]);
+        state.note_receive_epoch(different_payload, 12, false);
+        state.note_receive_epoch(id, 14, false);
+        assert_eq!(state.missing_base_epoch, Some((12, different_payload)));
     }
 
     #[test]
@@ -2687,33 +2697,27 @@ mod tests {
             },
             0,
         );
-        state.note_receive_epoch(10, false);
+        state.note_receive_epoch(PayloadId::new([1; 8]), 10, false);
         fanout.peers.insert(peer, state);
 
         let id = PayloadId::new([1; 8]);
-        let authorization = Authorization::new(
-            id,
-            12,
-            &SigningKey::from_bytes(&[7; 32]),
-            SigningKey::from_bytes(&[8; 32]).verifying_key(),
-        );
         fanout.observed_payloads.push_back(ObservedPayload {
             payload_id: id,
             timestamp: 12,
             flashblock_index: 0,
-            forwarded_base: false,
             received_peers: HashSet::new(),
             send_peers: HashSet::new(),
         });
         fanout.send_flashblock_to_send_set(id, 0, Some(12), &Bytes::from_static(&[0x42]));
         assert!(outbound.try_recv().is_ok());
-        assert!(fanout.forwarded_base_to_peer(peer, &authorization));
+        assert!(fanout.observed_payloads[0].send_peers.contains(&peer));
+        fanout.observed_payloads.pop_front().unwrap();
         assert_eq!(peer_state(&fanout, peer).missing_base_epoch, None);
 
         let state = fanout.peers.get_mut(&peer).unwrap();
-        state.note_receive_epoch(10, true);
-        state.note_receive_epoch(12, true);
-        state.note_receive_epoch(14, false);
+        state.note_receive_epoch(id, 10, true);
+        state.note_receive_epoch(id, 12, false);
+        state.note_receive_epoch(id, 14, false);
         assert_eq!(state.missing_base_epoch, None);
     }
 
@@ -2729,16 +2733,16 @@ mod tests {
             },
             0,
         );
-        state.note_receive_epoch(10, false);
-        state.note_receive_epoch(12, false);
-        assert_eq!(state.missing_base_epoch, Some(10));
+        state.note_receive_epoch(PayloadId::new([1; 8]), 10, false);
+        state.note_receive_epoch(PayloadId::new([1; 8]), 12, false);
+        assert_eq!(state.missing_base_epoch, Some((10, PayloadId::new([1; 8]))));
         state.set_receive_control(ReceiveStatus::Requesting, 15);
         fanout.peers.insert(peer, state);
 
         assert!(fanout.handle_accept(&ctx, peer).is_ok());
         let state = fanout.peers.get_mut(&peer).unwrap();
         assert_eq!(state.missing_base_epoch, None);
-        state.note_receive_epoch(18, true);
+        state.note_receive_epoch(PayloadId::new([1; 8]), 18, true);
         assert_eq!(state.missing_base_epoch, None);
     }
 

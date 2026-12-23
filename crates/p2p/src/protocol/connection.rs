@@ -36,6 +36,8 @@ use tokio_util::sync::CancellationToken;
 
 /// Allow out-of-order relay of pending epochs within this window.
 const AUTHORIZATION_TIMESTAMP_GRACE_SEC: u64 = 10;
+// The relay advances at most one base per timestamp, including both ends of the grace window.
+const FORWARDED_BASE_HISTORY: usize = AUTHORIZATION_TIMESTAMP_GRACE_SEC as usize + 1;
 
 fn is_stale_flashblock(state: &FlashblocksP2PState, timestamp: u64) -> bool {
     state
@@ -133,8 +135,9 @@ pub struct FlashblocksPeerState {
     pub(crate) receive_control_since: Instant,
     pub(crate) trust_lookup_pending: bool,
     pub(crate) send_request_pending: bool,
-    receive_epoch: Option<(u64, bool)>,
-    pub(crate) missing_base_epoch: Option<u64>,
+    receive_epoch: Option<((u64, PayloadId), bool)>,
+    pub(crate) missing_base_epoch: Option<(u64, PayloadId)>,
+    forwarded_bases: VecDeque<(u64, PayloadId)>,
     /// Number of control messages received in the current rate-limit window.
     pub control_msg_count: u32,
     /// Start of the current rate-limit window.
@@ -160,35 +163,50 @@ impl FlashblocksPeerState {
             send_request_pending: false,
             receive_epoch: None,
             missing_base_epoch: None,
+            forwarded_bases: VecDeque::new(),
             control_msg_count: 0,
             control_msg_window_start: Instant::now(),
             stale_flashblocks: VecDeque::new(),
         }
     }
 
-    pub(crate) fn note_receive_epoch(&mut self, timestamp: u64, has_base: bool) {
-        if has_base && self.missing_base_epoch == Some(timestamp) {
+    pub(crate) fn note_receive_epoch(
+        &mut self,
+        payload_id: PayloadId,
+        timestamp: u64,
+        has_base: bool,
+    ) {
+        let epoch = (timestamp, payload_id);
+        let has_base = has_base || self.forwarded_bases.contains(&epoch);
+        if has_base && self.missing_base_epoch == Some(epoch) {
             self.missing_base_epoch = None;
         }
         match &mut self.receive_epoch {
-            Some((latest, seen)) if timestamp == *latest => *seen |= has_base,
-            Some((latest, seen)) if timestamp > *latest => {
-                if *latest >= self.receive_status_timestamp.saturating_add(2) {
+            Some((latest, seen)) if epoch == *latest => *seen |= has_base,
+            Some((latest, seen)) if timestamp > latest.0 => {
+                if latest.0 >= self.receive_status_timestamp.saturating_add(2) {
                     self.missing_base_epoch = (!*seen).then_some(*latest);
                 }
-                self.receive_epoch = Some((timestamp, has_base));
+                self.receive_epoch = Some((epoch, has_base));
             }
-            None => self.receive_epoch = Some((timestamp, has_base)),
+            None => self.receive_epoch = Some((epoch, has_base)),
             _ => {}
         }
     }
 
-    pub(crate) fn note_forwarded_base(&mut self, timestamp: u64) {
-        if self.missing_base_epoch == Some(timestamp) {
+    pub(crate) fn note_forwarded_base(&mut self, payload_id: PayloadId, timestamp: u64) {
+        let epoch = (timestamp, payload_id);
+        if !self.forwarded_bases.contains(&epoch) {
+            if self.forwarded_bases.len() == FORWARDED_BASE_HISTORY {
+                self.forwarded_bases.pop_front();
+            }
+            self.forwarded_bases.push_back(epoch);
+        }
+        if self.missing_base_epoch == Some(epoch) {
             self.missing_base_epoch = None;
         }
         if let Some((latest, seen)) = &mut self.receive_epoch
-            && *latest == timestamp
+            && *latest == epoch
         {
             *seen = true;
         }
@@ -632,9 +650,6 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
             ReceiveStatus::Receiving { .. } => {}
         }
 
-        let has_base = (msg.index == 0 && msg.base.is_some())
-            || p2p_state.forwarded_base_to_peer(self.peer_id, authorization);
-
         // Check if this peer is spamming us with the same payload index.
         if !p2p_state.note_peer_received_flashblock(authorization, msg, self.peer_id) {
             tracing::warn!(
@@ -670,7 +685,11 @@ impl<N: FlashblocksP2PNetworkHandle> FlashblocksConnection<N> {
         });
 
         if let Some(peer_state) = p2p_state.connection_state_mut(&self.peer_id) {
-            peer_state.note_receive_epoch(authorization.timestamp, has_base);
+            peer_state.note_receive_epoch(
+                msg.payload_id,
+                authorization.timestamp,
+                msg.index == 0 && msg.base.is_some(),
+            );
         }
         if let Some(flashblock_timestamp) = flashblock_timestamp {
             let now = Utc::now()
