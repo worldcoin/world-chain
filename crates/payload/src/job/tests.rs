@@ -7,7 +7,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use world_chain_builder::payload_builder_metrics::PayloadBuildMetrics;
+use world_chain_builder::{
+    payload_builder_metrics::PayloadBuildMetrics, traits::payload_builder::RevertedPbhJobs,
+};
 use world_chain_p2p::protocol::handler::{Publisher, PublishingStatus};
 use world_chain_primitives::ed25519_dalek::SigningKey;
 
@@ -59,6 +61,10 @@ impl PayloadBuilder for Builder {
 impl FlashblockPayloadBuilder for Builder {
     fn payload_build_metrics(&self) -> Arc<PayloadBuildMetrics> {
         Arc::new(PayloadBuildMetrics::default())
+    }
+
+    fn basic_pbh_jobs(&self) -> RevertedPbhJobs {
+        RevertedPbhJobs::default()
     }
 
     fn try_build_with_precommit(

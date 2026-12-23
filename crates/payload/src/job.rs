@@ -339,6 +339,7 @@ where
         let leases = self.leases.clone();
         let builder = self.builder.clone();
         let reverted_pbh = self.reverted_pbh.clone();
+        reverted_pbh.set_prefix(committed_payload.block_hash());
 
         self.executor.spawn_blocking_task(Box::pin(async move {
             let _permit = guard.acquire().await;

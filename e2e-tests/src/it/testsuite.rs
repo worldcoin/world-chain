@@ -321,6 +321,78 @@ async fn test_reverted_pbh_bundles_are_excluded() -> eyre::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_discarded_pbh_gas_does_not_reduce_the_inclusion_limit() -> eyre::Result<()> {
+    use alloy_consensus::{Transaction, TxReceipt};
+    use alloy_eips::eip2718::Decodable2718;
+    use reth_provider::ReceiptProvider;
+    use world_chain_chainspec::WorldChainSpecBuilder;
+    use world_chain_test_utils::{
+        PBH_DEV_ENTRYPOINT, e2e_harness::setup::world_chain_payload_attributes,
+    };
+
+    const BLOCK_GAS_LIMIT: u64 = 1_000_000;
+    let mut genesis = CHAIN_SPEC.genesis().clone();
+    genesis.gas_limit = BLOCK_GAS_LIMIT;
+    let pbh = genesis
+        .alloc
+        .get_mut(&PBH_DEV_ENTRYPOINT)
+        .ok_or_else(|| eyre!("missing dev PBH entrypoint"))?;
+    // The highest-tip wrapper reverts, and the control caller succeeds.
+    let mut code = vec![0x33, 0x73]; // CALLER, PUSH20
+    code.extend_from_slice(signer(0).address().as_slice());
+    code.extend_from_slice(&[0x14, 0x60, 0x1b, 0x57, 0x00, 0x5b, 0x60, 0, 0x60, 0, 0xfd]);
+    pbh.code = Some(code.into());
+    let spec = WorldChainSpecBuilder::default()
+        .chain(CHAIN_SPEC.chain)
+        .genesis(genesis)
+        .karst_activated()
+        .build();
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .nodes(1)
+        .flashblocks(false)
+        .chain_spec(Arc::new(spec))
+        .build()
+        .setup_with::<WorldChainDefaultContext, _>(|timestamp| {
+            let mut attrs = world_chain_payload_attributes(timestamp);
+            attrs.0.gas_limit = Some(BLOCK_GAS_LIMIT);
+            attrs
+        })
+        .await?;
+    let node = &mut nodes[0].node;
+    let chain_id = CHAIN_SPEC.chain_id();
+    let mut hashes = Vec::new();
+    for (account, gas_limit, tip) in [(0, 400_000, 2_000_000_000), (1, 350_000, 1_000_000_000)] {
+        let bundle = raw_pbh_bundle_bytes(account, 0, 0, U256::ZERO, chain_id).await;
+        let envelope = OpTxEnvelope::decode_2718_exact(&bundle)?;
+        let mut request = tx(
+            chain_id,
+            Some(envelope.input().clone()),
+            0,
+            PBH_DEV_ENTRYPOINT,
+            gas_limit,
+        );
+        request.max_priority_fee_per_gas = Some(tip);
+        let wallet = EthereumWallet::from(signer(account));
+        let signed =
+            <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(request, &wallet)
+                .await?;
+        hashes.push(node.rpc.inject_tx(signed.encoded_2718().into()).await?);
+    }
+
+    let payload = node.advance_block().await?;
+    assert_eq!(payload.block().gas_limit(), BLOCK_GAS_LIMIT);
+    assert!(node.inner.provider.receipt_by_hash(hashes[0])?.is_none());
+    assert!(
+        node.inner
+            .provider
+            .receipt_by_hash(hashes[1])?
+            .is_some_and(|receipt| receipt.status()),
+        "the valid PBH wrapper should retain its admission to the payload"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_transaction_pool_ordering() -> eyre::Result<()> {
     reth_tracing::init_test_tracing();
 

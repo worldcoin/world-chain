@@ -76,6 +76,7 @@
 //! let (outcome, access_list) = builder.try_build_with_precommit(args, None, &reverted_pbh)?;
 //!
 //! // Build next flashblock, reusing committed state
+//! reverted_pbh.set_prefix(Some(outcome.payload().unwrap().block().hash()));
 //! let (outcome2, access_list2) = builder.try_build_with_precommit(
 //!     args2,
 //!     Some(&outcome.payload()),

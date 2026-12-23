@@ -228,7 +228,7 @@ where
         let mut transactions_considered = 0;
         let mut transactions_executed = 0;
         let mut invalid_txs = vec![];
-        let mut verified_gas_limit =
+        let verified_gas_limit =
             (self.verified_blockspace_capacity as u64 * effective_gas_limit) / 100;
 
         let mut spent_nullifier_hashes = HashSet::new();
@@ -297,7 +297,7 @@ where
             }
 
             let pbh = if let Some(payloads) = pooled_tx.pbh_payload().filter(|p| !p.is_empty()) {
-                if reverted_pbh.excludes(pooled_tx.hash(), committed_prefix) {
+                if reverted_pbh.excludes(pooled_tx.hash(), committed_prefix, verified_gas_limit) {
                     best_txs.mark_invalid(tx.signer(), tx.nonce());
                     continue;
                 }
@@ -332,12 +332,17 @@ where
             };
 
             let tx_execution_started = Instant::now();
+            let mut discarded_gas = 0;
 
             let execution_result =
                 builder.execute_transaction_with_commit_condition(tx.clone(), |result, _| {
                     if pbh.is_none() || result.is_success() {
                         CommitChanges::Yes
                     } else {
+                        discarded_gas = result
+                            .total_gas_spent
+                            .max(result.floor_gas)
+                            .saturating_add(result.ext.post_exec_refund);
                         CommitChanges::No
                     }
                 });
@@ -352,9 +357,7 @@ where
                     res
                 }
                 Ok(None) => {
-                    // Bound discarded PBH execution independently of ordinary block space.
-                    verified_gas_limit = verified_gas_limit.saturating_sub(tx.gas_limit());
-                    reverted_pbh.record(*pooled_tx.hash(), committed_prefix);
+                    reverted_pbh.record(*pooled_tx.hash(), committed_prefix, discarded_gas);
                     attempt_metrics.increment_rejection(PayloadBuildRejectionReason::RevertedPbh);
                     best_txs.mark_invalid(tx.signer(), tx.nonce());
                     continue;

@@ -93,6 +93,7 @@ where
     Client: Clone,
 {
     FlashblocksPayloadBuilder {
+        basic_pbh_jobs: Default::default(),
         evm_config,
         pool,
         client,

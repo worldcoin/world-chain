@@ -6,7 +6,7 @@ use crate::{
     traits::{
         context::PayloadBuilderCtx,
         context_builder::PayloadBuilderCtxBuilder,
-        payload_builder::{FlashblockPayloadBuilder, RevertedPbhTransactions},
+        payload_builder::{FlashblockPayloadBuilder, RevertedPbhJobs, RevertedPbhTransactions},
     },
 };
 use alloy_eips::Encodable2718;
@@ -70,6 +70,8 @@ pub struct FlashblocksPayloadBuilder<Pool, Client, CtxBuilder> {
     pub ctx_builder: CtxBuilder,
     /// Metrics recorder for the payload build pipeline.
     pub metrics: Arc<PayloadBuildMetrics>,
+    /// Rejection state registered by the basic payload generator.
+    pub basic_pbh_jobs: RevertedPbhJobs,
 }
 
 impl<Pool, Client, CtxBuilder> FlashblocksPayloadBuilder<Pool, Client, CtxBuilder>
@@ -175,6 +177,10 @@ where
         &self,
         args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> Result<BuildOutcome<Self::BuiltPayload>, PayloadBuilderError> {
+        let reverted_pbh = self
+            .basic_pbh_jobs
+            .get(args.config.payload_id())
+            .unwrap_or_default();
         let converted_args = convert_build_args(args)?;
         self.build_payload(
             converted_args,
@@ -182,7 +188,7 @@ where
                 BestPayloadTransactions::new(self.pool.best_transactions_with_attributes(attrs))
             },
             None,
-            &RevertedPbhTransactions::default(),
+            &reverted_pbh,
         )
         .map(|(outcome, _access_list)| outcome)
     }
@@ -235,6 +241,10 @@ where
 {
     fn payload_build_metrics(&self) -> Arc<PayloadBuildMetrics> {
         self.metrics.clone()
+    }
+
+    fn basic_pbh_jobs(&self) -> RevertedPbhJobs {
+        self.basic_pbh_jobs.clone()
     }
 
     fn try_build_with_precommit(
