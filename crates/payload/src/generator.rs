@@ -5,7 +5,6 @@ use std::{
 
 use ::eyre::eyre::eyre;
 use alloy_primitives::B256;
-use futures::FutureExt;
 use reth_basic_payload_builder::{
     HeaderForPayload, PayloadBuilder, PayloadConfig, PayloadState, PayloadTaskGuard, PrecachedState,
 };
@@ -285,28 +284,6 @@ where
             None
         };
 
-        let pending_prefix = (!config.attributes.no_tx_pool.unwrap_or(false)
-            && (authorization.is_some() || pending_grant.is_some())
-            && self
-                .p2p_handler
-                .received_prefix_head(id, timestamp)
-                .is_some_and(|(index, hash)| {
-                    maybe_pre_state.as_ref().is_none_or(|(payload, next, _)| {
-                        payload.block().hash() != hash || index.checked_add(1) != Some(*next)
-                    })
-                }))
-        .then(|| {
-            await_executed_prefix(
-                self.flashblocks_state.clone(),
-                self.p2p_handler.clone(),
-                id,
-                timestamp,
-                parent_header.hash(),
-                until.min(Instant::now() + self.config.interval),
-            )
-            .boxed()
-        });
-
         // Use the last executed prefix as a starting point for local execution.
         let (pre_state, index, access_list) = maybe_pre_state
             .map(|(pre_state, index, access_list)| (Some(pre_state), index, access_list))
@@ -332,7 +309,8 @@ where
 
         let mut job = FlashblocksPayloadJob {
             config,
-            pending_prefix,
+            pending_prefix: None,
+            prefix_wait_until: None,
             pending_grant,
             _publishing_lease: publishing_lease,
             pending_publication: None,
@@ -443,7 +421,7 @@ fn executed_prefix(
     )))
 }
 
-async fn await_executed_prefix(
+pub(crate) async fn await_executed_prefix(
     coordinator: FlashblocksExecutionCoordinator,
     p2p: FlashblocksHandle,
     id: PayloadId,
@@ -457,7 +435,9 @@ async fn await_executed_prefix(
             let Some((index, hash)) = p2p.received_prefix_head(id, timestamp) else {
                 return Ok(None);
             };
-            if let Some(prefix) = executed_prefix(&coordinator, id, parent, Some((index, hash)))? {
+            if let Some(prefix) = executed_prefix(&coordinator, id, parent, Some((index, hash)))?
+                && p2p.received_prefix_head(id, timestamp) == Some((index, hash))
+            {
                 return Ok(Some(prefix));
             }
             if progress.changed().await.is_err() {
@@ -563,22 +543,22 @@ mod tests {
         let id = frames[0].payload_id;
         let grant = Authorization::new(id, timestamp, &key, key.verifying_key());
         p2p.start_publishing(grant).unwrap();
-        for frame in &frames {
-            p2p.publish_new(AuthorizedPayload::new(&key, grant, frame.clone()))
-                .unwrap();
-        }
+        p2p.publish_new(AuthorizedPayload::new(&key, grant, frames[0].clone()))
+            .unwrap();
         let expected = frames[1].diff.block_hash;
-        assert_eq!(p2p.received_prefix_head(id, timestamp), Some((1, expected)));
 
         let mut catchup = std::pin::pin!(await_executed_prefix(
             coordinator.clone(),
-            p2p,
+            p2p.clone(),
             id,
             timestamp,
             parent,
             Instant::now() + Duration::from_secs(2),
         ));
         assert!(futures::poll!(&mut catchup).is_pending());
+        p2p.publish_new(AuthorizedPayload::new(&key, grant, frames[1].clone()))
+            .unwrap();
+        assert_eq!(p2p.received_prefix_head(id, timestamp), Some((1, expected)));
 
         let provider = BenchProvider::new();
         let metrics = Arc::new(FlashblockValidationMetrics::default());

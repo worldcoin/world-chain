@@ -34,6 +34,7 @@ pub struct WorldChainPoolBuilder<T = WorldChainPooledTransaction> {
     pub pbh_signature_aggregator: Address,
     pub world_id: Address,
     gas_limit_config: OpGasLimitConfig,
+    pbh_admission_enabled: bool,
     /// Enforced overrides that are applied to the pool config.
     pub pool_config_overrides: PoolBuilderConfigOverrides,
     _pd: PhantomData<fn() -> T>,
@@ -50,6 +51,7 @@ impl<T> WorldChainPoolBuilder<T> {
             pbh_signature_aggregator,
             world_id,
             gas_limit_config: OpGasLimitConfig::default(),
+            pbh_admission_enabled: true,
             pool_config_overrides: Default::default(),
             _pd: PhantomData,
         }
@@ -60,6 +62,11 @@ impl<T> WorldChainPoolBuilder<T> {
     /// Shares the local payload builder's operator gas budget with admission.
     pub fn with_gas_limit_config(mut self, gas_limit_config: OpGasLimitConfig) -> Self {
         self.gas_limit_config = gas_limit_config;
+        self
+    }
+
+    pub fn with_pbh_admission(mut self, enabled: bool) -> Self {
+        self.pbh_admission_enabled = enabled;
         self
     }
 
@@ -95,6 +102,7 @@ where
             world_id,
             gas_limit_config,
             pool_config_overrides,
+            pbh_admission_enabled,
             ..
         } = self;
 
@@ -130,6 +138,7 @@ where
                         pbh_signature_aggregator,
                     )
                     .expect("failed to create world chain validator")
+                    .with_pbh_admission(pbh_admission_enabled)
                 });
 
         let pool_config = pool_config_overrides.apply(ctx.pool_config());

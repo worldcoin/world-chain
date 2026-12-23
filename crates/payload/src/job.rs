@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use crate::generator::await_executed_prefix;
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{B256, ruint::aliases::U256};
 use futures::{
@@ -20,13 +21,13 @@ use reth_evm::cached::CachedReads;
 use reth_execution_cache::SavedCache;
 use reth_optimism_payload_builder::{OpBuiltPayload, OpPayloadAttrs};
 use reth_payload_builder::{KeepPayloadJobAlive, PayloadBuilderLease, PayloadJob};
-use reth_payload_primitives::{BuiltPayload, PayloadBuilderError, PayloadKind};
+use reth_payload_primitives::{BuiltPayload, PayloadAttributes, PayloadBuilderError, PayloadKind};
 use reth_primitives_traits::BlockBody;
 use reth_tasks::{CancelOnDrop, Runtime};
 use reth_trie_parallel::state_root_task::PayloadStateRootHandle;
 use tokio::{
     sync::{Semaphore, oneshot},
-    time::{Interval, Sleep},
+    time::{Instant, Interval, Sleep, timeout_at},
 };
 use tracing::{debug, error, info, span, trace, warn};
 use world_chain_builder::traits::payload_builder::{
@@ -239,6 +240,7 @@ pub(crate) struct PendingPublication {
 /// terminated if the deadline is reached.
 pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
     pub(crate) pending_prefix: Option<PendingPrefix>,
+    pub(crate) prefix_wait_until: Option<Instant>,
     pub(crate) pending_grant: Option<world_chain_p2p::protocol::PendingGrant>,
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) publishing_clearance:
@@ -327,6 +329,55 @@ where
         self.publishing_clearance.take();
         self.pending_publication.take();
         self._publishing_lease.take();
+    }
+
+    fn refresh_prefix_catchup(&mut self) -> bool {
+        if self.pending_prefix.is_some() {
+            return true;
+        }
+        if self.config.attributes.no_tx_pool.unwrap_or(false)
+            || (self.authorization.is_none() && self.pending_grant.is_none())
+        {
+            return false;
+        }
+        let id = self.config.payload_id();
+        let timestamp = self.config.attributes.timestamp();
+        let Some((index, hash)) = self.p2p_handler.received_prefix_head(id, timestamp) else {
+            return false;
+        };
+        if self.committed_payload.block_hash() == Some(hash)
+            && index.checked_add(1) == Some(self.block_index)
+        {
+            return false;
+        }
+
+        let now = Instant::now();
+        let until = *self
+            .prefix_wait_until
+            .get_or_insert((now + self.flashblock_interval).min(self.deadline.deadline()));
+        if now >= until {
+            return false;
+        }
+
+        self.pending_publication.take();
+        self.pending_prefix = Some(
+            await_executed_prefix(
+                self.flashblocks_state.clone(),
+                self.p2p_handler.clone(),
+                id,
+                timestamp,
+                self.config.parent_header.hash(),
+                until,
+            )
+            .boxed(),
+        );
+        true
+    }
+
+    fn handle_publication_failure(&mut self, error: FlashblocksP2PError) {
+        if error != FlashblocksP2PError::StaleControlMessage || !self.refresh_prefix_catchup() {
+            self.disable_publication(error);
+        }
     }
 
     /// Spawns a new payload build task that builds on top of the current `best_payload`.
@@ -573,6 +624,7 @@ where
             return Poll::Ready(Ok(()));
         }
 
+        this.refresh_prefix_catchup();
         if let Some(mut pending) = this.pending_prefix.take() {
             match pending.poll_unpin(cx) {
                 Poll::Pending => this.pending_prefix = Some(pending),
@@ -642,7 +694,8 @@ where
                     };
                     if let Err(error) = result {
                         if let Some(error) = error.downcast_ref::<FlashblocksP2PError>() {
-                            this.disable_publication(error.clone());
+                            this.handle_publication_failure(error.clone());
+                            cx.waker().wake_by_ref();
                         } else {
                             this._publishing_lease.take();
                             this.pending_block.take();
@@ -740,7 +793,7 @@ where
                         *authorization,
                     ) {
                         if let Some(error) = err.downcast_ref::<FlashblocksP2PError>() {
-                            this.disable_publication(error.clone());
+                            this.handle_publication_failure(error.clone());
                             cx.waker().wake_by_ref();
                             return Poll::Pending;
                         }
@@ -870,8 +923,11 @@ where
     ) -> (Self::ResolvePayloadFuture, KeepPayloadJobAlive) {
         info!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), ?kind, "resolving payload job");
 
+        self.refresh_prefix_catchup();
         self.pending_grant.take();
-        self.pending_prefix.take();
+        let pending_prefix = self.pending_prefix.take();
+        let prefix_grace_end = (Instant::now() + self.flashblock_interval.min(MAX_SEALING_GRACE))
+            .min(self.deadline.deadline());
 
         let remote_execution = if self.p2p_handler.is_remote_publisher() {
             // Sealing needs the executed block, not an optional Flashblock signature.
@@ -928,6 +984,14 @@ where
         let builder = self.builder.clone();
         let leases = self.leases.clone();
         let fut = async move {
+            if let Some(pending_prefix) = pending_prefix {
+                match timeout_at(prefix_grace_end, pending_prefix).await {
+                    Ok(Ok(Some((prefix, _, _)))) => return Ok(prefix),
+                    Ok(Err(error)) => debug!(target: "flashblocks::payload_builder", %error, "prefix catch-up failed during payload resolution"),
+                    Ok(Ok(None)) | Err(_) => {}
+                }
+            }
+
             let Some((grace_end, cancel, fallback_slot)) = fallback else {
                 return primary.await;
             };

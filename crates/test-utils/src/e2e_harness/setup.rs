@@ -210,6 +210,7 @@ pub struct WorldChainTestBuilder {
     flashblock_evidence: bool,
     #[builder(default)]
     flashblock_receipt_proofs: bool,
+    verified_blockspace_capacity: Option<u8>,
     unsafe_block_evidence_url: Option<String>,
     block_uncompressed_size_limit: Option<u64>,
     builder_gas_limit: Option<u64>,
@@ -380,6 +381,7 @@ where
         preconfirmed_logs,
         flashblock_evidence,
         flashblock_receipt_proofs,
+        verified_blockspace_capacity,
         unsafe_block_evidence_url,
         block_uncompressed_size_limit,
         builder_gas_limit,
@@ -479,6 +481,9 @@ where
         config.args.preconfirmed_logs = preconfirmed_logs;
         config.args.flashblock_evidence = flashblock_evidence;
         config.args.flashblock_receipt_proofs = flashblock_receipt_proofs;
+        if let Some(capacity) = verified_blockspace_capacity {
+            config.args.pbh.verified_blockspace_capacity = capacity;
+        }
         config.args.unsafe_block_evidence_url = unsafe_block_evidence_url.clone();
         config.args.builder.block_uncompressed_size_limit = block_uncompressed_size_limit;
         if ws_rpc && !shared_rpc_port {

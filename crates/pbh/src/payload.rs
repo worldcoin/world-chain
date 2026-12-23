@@ -66,12 +66,16 @@ pub enum PBHValidationError {
     InvalidCalldata,
     #[error("Missing PBH Payload")]
     MissingPbhPayload,
+    #[error("PBH bundle exceeds the operation limit of {0}")]
+    BundleOperationLimitExceeded(usize),
     #[error("InvalidSignatureAggregator")]
     InvalidSignatureAggregator,
     #[error("PBH call tracer error")]
     PBHCallTracerError,
     #[error("PBH gas limit exceeded")]
     PbhGasLimitExceeded,
+    #[error("local builder has no verified blockspace")]
+    NoVerifiedBlockspace,
     #[error("Duplicate nullifier hash")]
     DuplicateNullifierHash,
 }

@@ -128,6 +128,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
     );
     FlashblocksPayloadJob {
         pending_prefix: None,
+        prefix_wait_until: None,
         pending_grant: None,
         pending_publication: None,
         publishing_clearance: None,
@@ -161,6 +162,104 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         flashblocks_state: coordinator,
         block_index: 0,
     }
+}
+
+#[tokio::test]
+async fn a_frame_received_after_job_creation_starts_bounded_catch_up() {
+    use world_chain_primitives::primitives::ExecutionPayloadBaseV1;
+
+    let builder_key = SigningKey::from_bytes(&[8; 32]);
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(builder_key.clone()),
+    );
+    let mut job = job(handle.clone());
+    job.flashblock_deadline
+        .as_mut()
+        .reset(Instant::now() + Duration::from_secs(1));
+    assert!(futures::poll!(&mut job).is_pending());
+    assert!(job.pending_prefix.is_none());
+    let authorization = job.authorization.unwrap();
+    let mut flashblock = FlashblocksPayloadV1 {
+        payload_id: job.config.payload_id(),
+        base: Some(ExecutionPayloadBaseV1 {
+            parent_hash: job.config.parent_header.hash(),
+            timestamp: authorization.timestamp,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    flashblock.diff.block_hash = B256::repeat_byte(3);
+    handle
+        .publish_new(AuthorizedPayload::new(
+            &builder_key,
+            authorization,
+            flashblock,
+        ))
+        .unwrap();
+
+    assert!(futures::poll!(&mut job).is_pending());
+    assert!(job.pending_prefix.is_some());
+    let until = job.prefix_wait_until.unwrap();
+    assert!(until <= job.deadline.deadline());
+    assert!(job.refresh_prefix_catchup());
+    assert_eq!(job.prefix_wait_until, Some(until));
+}
+
+#[tokio::test]
+async fn resolving_a_handover_prefers_the_caught_up_prefix() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    let fallback_hash = job.builder.payload.block().hash();
+    let prefix = OpBuiltPayload::new(
+        job.config.payload_id(),
+        Arc::new(SealedBlock::seal_slow(Block {
+            header: Header {
+                parent_hash: job.config.parent_header.hash(),
+                number: 1,
+                timestamp: 1,
+                extra_data: vec![1].into(),
+                ..Default::default()
+            },
+            body: BlockBody::<OpTransactionSigned>::default(),
+        })),
+        U256::ZERO,
+        None,
+    );
+    let expected_hash = prefix.block().hash();
+    assert_ne!(expected_hash, fallback_hash);
+    let (built, waiting) = oneshot::channel();
+    job.pending_prefix = Some(async move { Ok(waiting.await.ok()) }.boxed());
+
+    let (mut resolve, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(futures::poll!(&mut resolve).is_pending());
+    built.send((prefix, 2, None)).unwrap();
+    assert_eq!(resolve.await.unwrap().block().hash(), expected_hash);
+}
+
+#[tokio::test]
+async fn resolution_falls_back_to_execution_after_the_prefix_grace() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.flashblock_interval = Duration::from_millis(20);
+    job.pending_prefix = Some(futures::future::pending().boxed());
+    let expected_hash = job.builder.payload.block().hash();
+    let before = Instant::now();
+
+    let (mut resolve, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(futures::poll!(&mut resolve).is_pending());
+    let result = timeout_at(before + Duration::from_secs(1), resolve)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.block().hash(), expected_hash);
+    assert!(before.elapsed() >= job.flashblock_interval);
 }
 
 #[tokio::test]

@@ -97,6 +97,35 @@ async fn create_priority_transaction(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_pbh_bundle_is_rejected_if_local_verified_blockspace_is_zero() -> eyre::Result<()> {
+    use alloy_eips::eip2718::Decodable2718;
+
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .flashblocks(false)
+        .verified_blockspace_capacity(0)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    let bundle = raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, CHAIN_SPEC.chain_id()).await;
+    let bundle_hash = OpTxEnvelope::decode_2718_exact(&bundle)?.tx_hash();
+    let error = node.rpc.inject_tx(bundle).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("local builder has no verified blockspace")
+    );
+    assert!(!node.inner.pool().contains(&bundle_hash));
+
+    let (ordinary, ordinary_hash) = create_priority_transaction(0, 0, 0, 30_000, 10).await?;
+    assert_eq!(node.rpc.inject_tx(ordinary).await?, ordinary_hash);
+    let block = node.advance_block().await?;
+    node.assert_new_block(ordinary_hash, block.block().hash(), block.block().number)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_can_build_pbh_payload() -> eyre::Result<()> {
     reth_tracing::init_test_tracing();
     let (signers, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
