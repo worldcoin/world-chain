@@ -247,19 +247,23 @@ async fn test_pbh_spends_only_nullifiers_from_executed_bundles() -> eyre::Result
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn test_reverted_pbh_bundle_does_not_spend_its_nullifier() -> eyre::Result<()> {
-    use alloy_consensus::TxReceipt;
+async fn test_reverted_pbh_bundles_are_excluded() -> eyre::Result<()> {
+    use alloy_consensus::{Transaction, TxReceipt};
+    use alloy_eips::eip2718::Decodable2718;
     use reth_provider::ReceiptProvider;
     use world_chain_chainspec::WorldChainSpecBuilder;
     use world_chain_test_utils::PBH_DEV_ENTRYPOINT;
 
+    let reverting_contract = Address::repeat_byte(0x71);
+    let revert = alloy_primitives::bytes!("60006000fd");
     let mut genesis = CHAIN_SPEC.genesis().clone();
     let pbh = genesis
         .alloc
         .get_mut(&PBH_DEV_ENTRYPOINT)
         .ok_or_else(|| eyre!("missing dev PBH entrypoint"))?;
-    // Keep the pool's PBH configuration and have the entrypoint revert in the EVM.
-    pbh.code = Some(alloy_primitives::bytes!("60006000fd"));
+    // Keep PBH admission configured so both wrappers reach execution.
+    pbh.code = Some(revert.clone());
+    genesis.alloc.entry(reverting_contract).or_default().code = Some(revert);
     let spec = WorldChainSpecBuilder::default()
         .chain(CHAIN_SPEC.chain)
         .genesis(genesis)
@@ -273,17 +277,45 @@ async fn test_reverted_pbh_bundle_does_not_spend_its_nullifier() -> eyre::Result
         .setup::<WorldChainDefaultContext>()
         .await?;
     let node = &mut nodes[0].node;
-    let bundle = raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, CHAIN_SPEC.chain_id()).await;
-    let hash = node.rpc.inject_tx(bundle).await?;
+    let chain_id = CHAIN_SPEC.chain_id();
+    let bundle = raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, chain_id).await;
+    let envelope = OpTxEnvelope::decode_2718_exact(&bundle)?;
+
+    let first = node.rpc.inject_tx(bundle.clone()).await?;
+    let wallet = EthereumWallet::from(signer(1));
+    let second = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        tx(
+            chain_id,
+            Some(envelope.input().clone()),
+            0,
+            PBH_DEV_ENTRYPOINT,
+            210_000,
+        ),
+        &wallet,
+    )
+    .await?;
+    let second = node.rpc.inject_tx(second.encoded_2718().into()).await?;
+    assert_ne!(first, second);
+
+    // Ordinary transactions can still be included with a failed receipt.
+    let ordinary = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        tx(chain_id, None, 0, reverting_contract, 210_000),
+        &EthereumWallet::from(signer(2)),
+    )
+    .await?;
+    let ordinary = node.rpc.inject_tx(ordinary.encoded_2718().into()).await?;
     let payload = node.advance_block().await?;
-    node.assert_new_block(hash, payload.block().hash(), payload.block().number)
+    node.assert_new_block(ordinary, payload.block().hash(), payload.block().number)
         .await?;
     let receipt = node
         .inner
         .provider
-        .receipt_by_hash(hash)?
-        .expect("included PBH receipt");
+        .receipt_by_hash(ordinary)?
+        .expect("included ordinary receipt");
     assert!(!receipt.status());
+    for hash in [first, second] {
+        assert!(node.inner.provider.receipt_by_hash(hash)?.is_none());
+    }
     assert_eq!(payload.block().body().transactions.len(), 1);
     Ok(())
 }
