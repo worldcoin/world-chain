@@ -25,6 +25,7 @@ mod runtime;
 struct Builder {
     payload: OpBuiltPayload,
     empty_builds: Arc<AtomicUsize>,
+    build_attempts: Arc<AtomicUsize>,
     fallback_succeeds: bool,
     next_build_succeeds: bool,
 }
@@ -37,6 +38,7 @@ impl PayloadBuilder for Builder {
         &self,
         _args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> Result<BuildOutcome<Self::BuiltPayload>, PayloadBuilderError> {
+        self.build_attempts.fetch_add(1, Ordering::SeqCst);
         if self.next_build_succeeds {
             return Ok(BuildOutcome::Freeze(self.payload.clone()));
         }
@@ -148,6 +150,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         builder: Builder {
             payload,
             empty_builds: Arc::new(AtomicUsize::new(0)),
+            build_attempts: Arc::new(AtomicUsize::new(0)),
             fallback_succeeds: false,
             next_build_succeeds: false,
         },
@@ -280,6 +283,49 @@ async fn publication_resumes_from_the_executed_prefix_after_catch_up() {
     assert_eq!(job.block_index, 2);
     assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
     assert!(job.pending_prefix.is_none());
+}
+
+#[tokio::test]
+async fn an_aborted_continuation_can_rebuild_from_the_caught_up_prefix() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    let prefix = job.builder.payload.clone();
+    let expected_hash = prefix.block().hash();
+    job.flashblock_deadline
+        .as_mut()
+        .reset(Instant::now() + Duration::from_secs(5));
+    job.pending_prefix = Some(async move { Ok(Some((prefix, 2, None))) }.boxed());
+
+    timeout_at(Instant::now() + Duration::from_secs(1), async {
+        loop {
+            assert!(futures::poll!(&mut job).is_pending());
+            if job.pending_block.is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first continuation must finish");
+
+    assert_eq!(job.builder.build_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert_eq!(job.block_index, 2);
+    job.recommit_interval.reset_immediately();
+    timeout_at(Instant::now() + Duration::from_secs(1), async {
+        while job.builder.build_attempts.load(Ordering::SeqCst) < 2 {
+            assert!(futures::poll!(&mut job).is_pending());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("recommit must retry the aborted continuation");
+
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert_eq!(job.block_index, 2);
 }
 
 #[tokio::test]

@@ -295,13 +295,12 @@ where
             CommittedPayloadState::Empty
         };
 
-        let best_payload = if committed_payload.is_frozen() {
+        let best_payload = if let Some(payload) = committed_payload.clone_payload() {
             (
-                PayloadState::Frozen(committed_payload.clone_payload().unwrap()),
+                PayloadState::Best(payload),
                 committed_payload
                     .access_list()
-                    .cloned()
-                    .map(|a| a.access_list),
+                    .map(|data| data.access_list.clone()),
             )
         } else {
             (PayloadState::Missing, None)

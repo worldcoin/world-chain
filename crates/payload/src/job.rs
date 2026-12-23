@@ -635,7 +635,7 @@ where
                         PayloadState::Frozen(prefix.clone()),
                         access_list.clone(),
                     ));
-                    this.best_payload = (PayloadState::Frozen(prefix), access_list);
+                    this.best_payload = (PayloadState::Best(prefix), access_list);
                     this.block_index = index;
                     this.spawn_build_job();
                     this.recommit_interval.reset();
