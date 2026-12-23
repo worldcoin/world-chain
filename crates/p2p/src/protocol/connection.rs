@@ -133,7 +133,7 @@ pub struct FlashblocksPeerState {
     pub(crate) disconnect: Option<PeerDisconnect>,
     pub(crate) draining_previous_receive: bool,
     pub(crate) receive_control_since: Instant,
-    pub(crate) trust_lookup_pending: bool,
+    pub(crate) trust_lookup: Option<Arc<CancellationToken>>,
     pub(crate) send_request_pending: bool,
     receive_epoch: Option<((u64, PayloadId), bool)>,
     pub(crate) missing_base_epoch: Option<(u64, PayloadId)>,
@@ -159,7 +159,7 @@ impl FlashblocksPeerState {
             disconnect: None,
             draining_previous_receive: false,
             receive_control_since: Instant::now(),
-            trust_lookup_pending: false,
+            trust_lookup: None,
             send_request_pending: false,
             receive_epoch: None,
             missing_base_epoch: None,
@@ -168,6 +168,14 @@ impl FlashblocksPeerState {
             control_msg_window_start: Instant::now(),
             stale_flashblocks: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn restart_trust_lookup(&mut self) -> Arc<CancellationToken> {
+        let lookup = Arc::new(self.reset.child_token());
+        if let Some(previous) = self.trust_lookup.replace(lookup.clone()) {
+            previous.cancel();
+        }
+        lookup
     }
 
     pub(crate) fn note_receive_epoch(
@@ -461,7 +469,11 @@ impl<N: FlashblocksP2PNetworkHandle> Stream for FlashblocksConnection<N> {
                     if this
                         .protocol
                         .handle
-                        .handle_request_message(this.peer_id)
+                        .handle_request_message(
+                            this.protocol.network.clone(),
+                            this.peer_id,
+                            &this.reset,
+                        )
                         .is_err()
                     {
                         this.protocol
@@ -937,6 +949,100 @@ mod tests {
                 [(id, ReputationChangeKind::BadMessage)] if *id == peer
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn rotation_drain_ignores_authentic_inflight_frames_but_rejects_bad_signatures() {
+        use world_chain_primitives::primitives::{
+            ExecutionPayloadBaseV1, ExecutionPayloadFlashblockDeltaV1,
+        };
+
+        let authorizer = SigningKey::from_bytes(&[1; 32]);
+        let builder = SigningKey::from_bytes(&[2; 32]);
+        let handle = FlashblocksHandle::new(authorizer.verifying_key(), None);
+        let network = MockNetwork::default();
+        let peer = PeerId::random();
+        let eth = Capability::eth(EthVersion::Eth68);
+        let flashblocks = FlashblocksP2PProtocol::<MockNetwork>::capability();
+        let shared = SharedCapabilities::try_new(
+            vec![
+                Protocol::eth(EthVersion::Eth68),
+                Protocol::new(flashblocks.clone(), 5),
+            ],
+            vec![eth.clone(), flashblocks.clone()],
+        )
+        .unwrap();
+        let offset = shared
+            .find(&flashblocks)
+            .unwrap()
+            .relative_message_id_offset();
+        let (incoming, outgoing) = tokio::io::duplex(16 * 1024);
+        let mut receiver = RlpxProtocolMultiplexer::new(P2PStream::new(
+            Framed::new(incoming, LengthDelimitedCodec::new()),
+            shared.clone(),
+        ));
+        receiver
+            .install_protocol(&flashblocks, |conn| {
+                FlashblocksConnection::new(
+                    FlashblocksP2PProtocol::new(network.clone(), handle.clone()),
+                    conn,
+                    peer,
+                )
+            })
+            .unwrap();
+        let mut receiver = receiver
+            .into_satellite_stream(&eth, |proxy| {
+                stream::once(async move {
+                    let _proxy = proxy;
+                    futures::future::pending::<Result<(), P2PStreamError>>().await
+                })
+                .boxed()
+            })
+            .unwrap();
+        let mut sender = P2PStream::new(Framed::new(outgoing, LengthDelimitedCodec::new()), shared);
+        let payload_id = PayloadId::new([1; 8]);
+        let grant = Authorization::new(payload_id, 10, &authorizer, builder.verifying_key());
+        let encode = |signer: &SigningKey| {
+            let payload = FlashblocksPayloadV1 {
+                payload_id,
+                index: 0,
+                base: Some(ExecutionPayloadBaseV1::default()),
+                diff: ExecutionPayloadFlashblockDeltaV1::default(),
+                metadata: Default::default(),
+            };
+            let mut wire =
+                FlashblocksP2PMsg::Authorized(Authorized::new(signer, grant, payload.into()))
+                    .encode();
+            wire[0] += offset;
+            wire.freeze()
+        };
+
+        for status in [ReceiveStatus::Cancelling, ReceiveStatus::Draining] {
+            {
+                let mut state = handle.state.lock();
+                let peer_state = state.connection_state_mut(&peer).unwrap();
+                peer_state.set_receive_control(status, 1);
+                peer_state.draining_previous_receive = true;
+            }
+            sender.send(encode(&builder)).await.unwrap();
+            assert!(futures::poll!(receiver.next()).is_pending());
+            assert!(network.reputation_changes.lock().is_empty());
+        }
+
+        sender
+            .send(encode(&SigningKey::from_bytes(&[3; 32])))
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), receiver.next())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            network.reputation_changes.lock().as_slice(),
+            [(id, ReputationChangeKind::BadMessage)] if *id == peer
+        ));
     }
 
     #[test]
