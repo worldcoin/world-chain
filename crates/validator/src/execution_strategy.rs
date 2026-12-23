@@ -2,11 +2,12 @@ use std::{io::Error, sync::Arc, time::Instant};
 
 use alloy_consensus::{Header, Transaction};
 use alloy_eip7928::BlockAccessIndex;
-use alloy_primitives::{B256, U256};
+use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_engine::PayloadId;
 use evm2::{
     block::BundleState,
-    evm::{Bal, Db},
+    bytecode::Bytecode,
+    evm::{AccountInfo, Bal, Cache, CacheDB, Db, DbResult, DynDatabase, EmptyDB},
 };
 use op_evm2::OpBlockExecutionError;
 use rayon::prelude::*;
@@ -50,6 +51,52 @@ struct BalWorkerOutput {
     index: u64,
     transaction: Recovered<OpTransactionSigned>,
     result: OpTransactionResultWithState<OpTxEnv>,
+}
+
+/// Reads the committed Flashblock prefix without copying it into each worker's cache.
+struct BalPrefix<'a, DB> {
+    cache: &'a Cache,
+    parent: DB,
+}
+
+impl<DB: DynDatabase> DynDatabase for BalPrefix<'_, DB> {
+    fn get_account(&mut self, address: &Address) -> DbResult<Option<AccountInfo>> {
+        match self.cache.accounts.get(address) {
+            Some(account) => Ok(account.clone()),
+            None => self.parent.get_account(address),
+        }
+    }
+
+    fn get_code_by_hash(&mut self, code_hash: &B256) -> DbResult<Bytecode> {
+        match self.cache.contracts.get(code_hash) {
+            Some(code) => Ok(code.clone()),
+            None => self.parent.get_code_by_hash(code_hash),
+        }
+    }
+
+    fn get_storage(&mut self, address: &Address, key: &U256) -> DbResult<U256> {
+        if let Some(storage) = self.cache.storage.get(address) {
+            if let Some(value) = storage.slots.get(key) {
+                return Ok(*value);
+            }
+            if storage.wiped {
+                return Ok(U256::ZERO);
+            }
+        }
+        if self
+            .cache
+            .accounts
+            .get(address)
+            .is_some_and(Option::is_none)
+        {
+            return Ok(U256::ZERO);
+        }
+        self.parent.get_storage(address, key)
+    }
+
+    fn get_block_hash(&mut self, number: &U256) -> DbResult<B256> {
+        self.parent.get_block_hash(number)
+    }
 }
 
 /// Result of computing the state root from a bundle state.
@@ -180,7 +227,7 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
         let spec = self.ctx.chain_spec.clone();
         let execution_context = self.ctx.execution_context.clone();
         let evm_env = self.ctx.evm_env;
-        let fallback_bundle_state = Arc::new(committed_bundle.clone());
+        let prefix = cache_prestate_from_bundle(EmptyDB::default(), committed_bundle).cache;
 
         let txs_execution_started = Instant::now();
         let mut worker_outputs = transactions
@@ -198,7 +245,10 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
                     let db = Db::new(StateProviderDatabase::new(
                         state_provider.as_ref().into_evm_state_provider(),
                     ));
-                    let worker_state = cache_prestate_from_bundle(db, &fallback_bundle_state);
+                    let worker_state = CacheDB::new(BalPrefix {
+                        cache: &prefix,
+                        parent: db,
+                    });
                     let factory = OpBlockExecutorFactory::new(spec.clone());
                     let evm = factory.evm_with_env(worker_state, evm_env);
                     let mut worker_executor =
@@ -637,5 +687,61 @@ impl<S: StateRootStrategy> ExecutionStrategy<WorldChainEvmConfig, S>
             committed_state.fees + fees,
             Some(executed_block),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_prefix_matches_a_seeded_worker_cache() {
+        let updated = Address::with_last_byte(1);
+        let wiped = Address::with_last_byte(2);
+        let removed = Address::with_last_byte(3);
+        let key = U256::from(1);
+        let other_key = U256::from(2);
+        let mut parent = CacheDB::new(EmptyDB::default());
+        for address in [updated, wiped, removed] {
+            parent
+                .cache
+                .accounts
+                .insert(address, Some(AccountInfo::default().with_nonce(1)));
+            let slots = &mut parent.cache.storage.entry(address).or_default().slots;
+            slots.insert(key, U256::from(7));
+            slots.insert(other_key, U256::from(8));
+        }
+
+        let mut prefix = Cache::default();
+        let updated_info = AccountInfo::default().with_nonce(2);
+        prefix.accounts.insert(updated, Some(updated_info.clone()));
+        prefix.accounts.insert(removed, None);
+        prefix
+            .storage
+            .entry(updated)
+            .or_default()
+            .slots
+            .insert(key, U256::from(9));
+        let recreated = prefix.storage.entry(wiped).or_default();
+        recreated.wipe();
+        recreated.slots.insert(key, U256::from(10));
+
+        let mut prefix_db = CacheDB::new(BalPrefix {
+            cache: &prefix,
+            parent: parent.clone(),
+        });
+        let mut seeded_db = CacheDB::new(parent);
+        seeded_db.cache = prefix.clone();
+        for (address, expected) in [(updated, [9, 8]), (wiped, [10, 0]), (removed, [0, 0])] {
+            assert_eq!(
+                prefix_db.get_account(&address).unwrap(),
+                seeded_db.get_account(&address).unwrap()
+            );
+            for (slot, expected) in [(key, expected[0]), (other_key, expected[1])] {
+                let actual = prefix_db.get_storage(&address, &slot).unwrap();
+                assert_eq!(actual, U256::from(expected));
+                assert_eq!(actual, seeded_db.get_storage(&address, &slot).unwrap());
+            }
+        }
     }
 }
