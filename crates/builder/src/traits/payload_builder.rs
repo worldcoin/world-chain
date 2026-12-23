@@ -2,27 +2,46 @@ use alloy_primitives::B256;
 use parking_lot::Mutex;
 use reth_basic_payload_builder::{BuildArguments, BuildOutcome, PayloadBuilder};
 use reth_node_api::PayloadBuilderError;
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use crate::payload_builder_metrics::PayloadBuildMetrics;
 use world_chain_primitives::access_list::FlashblockAccessList;
 
 const MAX_REVERTED_PBH_TRANSACTIONS: usize = 4096;
 
+#[derive(Debug)]
+struct PbhFailure {
+    prefix: Option<B256>,
+    retried: bool,
+}
+
 /// Exact transactions rejected during construction of one payload.
 #[derive(Debug, Default)]
-pub struct RevertedPbhTransactions(Mutex<HashSet<B256>>);
+pub struct RevertedPbhTransactions(Mutex<HashMap<B256, PbhFailure>>);
 
 impl RevertedPbhTransactions {
-    pub(crate) fn excludes(&self, hash: &B256) -> bool {
+    pub(crate) fn excludes(&self, hash: &B256, prefix: Option<B256>) -> bool {
         let reverted = self.0.lock();
-        reverted.len() >= MAX_REVERTED_PBH_TRANSACTIONS || reverted.contains(hash)
+        reverted.len() >= MAX_REVERTED_PBH_TRANSACTIONS
+            || reverted
+                .get(hash)
+                .is_some_and(|failure| failure.retried || failure.prefix == prefix)
     }
 
-    pub(crate) fn record(&self, hash: B256) {
+    pub(crate) fn record(&self, hash: B256, prefix: Option<B256>) {
         let mut reverted = self.0.lock();
+        if let Some(failure) = reverted.get_mut(&hash) {
+            failure.retried |= failure.prefix != prefix;
+            return;
+        }
         if reverted.len() < MAX_REVERTED_PBH_TRANSACTIONS {
-            reverted.insert(hash);
+            reverted.insert(
+                hash,
+                PbhFailure {
+                    prefix,
+                    retried: false,
+                },
+            );
             if reverted.len() == MAX_REVERTED_PBH_TRANSACTIONS {
                 tracing::warn!(target: "flashblocks::payload_builder", "PBH rejection limit reached for this payload");
             }
@@ -69,19 +88,24 @@ mod tests {
         let next_payload = RevertedPbhTransactions::default();
         let rejected = B256::ZERO;
         let alternative = B256::repeat_byte(1);
-        current_payload.record(rejected);
-        current_payload.record(rejected);
-        assert!(current_payload.excludes(&rejected));
-        assert!(!current_payload.excludes(&alternative));
-        assert!(!next_payload.excludes(&rejected));
+        current_payload.record(rejected, None);
+        current_payload.record(rejected, None);
+        assert!(current_payload.excludes(&rejected, None));
+        assert!(!current_payload.excludes(&alternative, None));
+        assert!(!next_payload.excludes(&rejected, None));
+
+        let next_prefix = Some(B256::repeat_byte(2));
+        assert!(!current_payload.excludes(&rejected, next_prefix));
+        current_payload.record(rejected, next_prefix);
+        assert!(current_payload.excludes(&rejected, Some(B256::repeat_byte(3))));
 
         for index in 1..=MAX_REVERTED_PBH_TRANSACTIONS {
-            current_payload.record(B256::left_padding_from(&(index as u64).to_be_bytes()));
+            current_payload.record(B256::left_padding_from(&(index as u64).to_be_bytes()), None);
         }
         assert_eq!(
             current_payload.0.lock().len(),
             MAX_REVERTED_PBH_TRANSACTIONS
         );
-        assert!(current_payload.excludes(&alternative));
+        assert!(current_payload.excludes(&alternative, None));
     }
 }

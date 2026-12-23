@@ -8,7 +8,7 @@ use crate::{
 use alloy_consensus::{Block, SignableTransaction, Transaction, transaction::SignerRecoverable};
 use alloy_eips::{Encodable2718, Typed2718};
 use alloy_network::TransactionBuilder;
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, B256, U256};
 use eyre::eyre::eyre;
 use op_alloy_consensus::EIP1559ParamError;
 use op_alloy_rpc_types::OpTransactionRequest;
@@ -195,6 +195,7 @@ where
         mut effective_gas_limit: u64,
         mut cumulative_uncompressed_bytes: u64,
         reverted_pbh: &RevertedPbhTransactions,
+        committed_prefix: Option<B256>,
     ) -> Result<Option<()>, PayloadBuilderError>
     where
         Pool: TransactionPool,
@@ -296,7 +297,7 @@ where
             }
 
             let pbh = if let Some(payloads) = pooled_tx.pbh_payload().filter(|p| !p.is_empty()) {
-                if reverted_pbh.excludes(pooled_tx.hash()) {
+                if reverted_pbh.excludes(pooled_tx.hash(), committed_prefix) {
                     best_txs.mark_invalid(tx.signer(), tx.nonce());
                     continue;
                 }
@@ -353,7 +354,7 @@ where
                 Ok(None) => {
                     // Bound discarded PBH execution independently of ordinary block space.
                     verified_gas_limit = verified_gas_limit.saturating_sub(tx.gas_limit());
-                    reverted_pbh.record(*pooled_tx.hash());
+                    reverted_pbh.record(*pooled_tx.hash(), committed_prefix);
                     attempt_metrics.increment_rejection(PayloadBuildRejectionReason::RevertedPbh);
                     best_txs.mark_invalid(tx.signer(), tx.nonce());
                     continue;

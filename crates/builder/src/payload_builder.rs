@@ -514,6 +514,7 @@ where
             effective_gas_limit,
             cumulative_uncompressed_bytes,
             reverted_pbh,
+            committed_payload.map(|payload| payload.block().hash()),
         );
         attempt_metrics.record_stage_duration(
             PayloadBuildStage::BestTxExecution,
