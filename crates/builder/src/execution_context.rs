@@ -243,19 +243,9 @@ where
             // nonce-too-low) would permanently inflate the running total and cause otherwise-fitting
             // transactions to be spuriously rejected against the limit.
             let is_uncompressed_block_full =
-                if let Some(block_uncompressed_size_limit) = self.block_uncompressed_size_limit {
-                    let result = cumulative_uncompressed_bytes + tx_uncompressed_size
-                        > block_uncompressed_size_limit;
-                    if result {
-                        tracing::warn!(
-                            "we've reached block uncompressed size limit - rejecting tx: {:?}",
-                            tx
-                        );
-                    }
-                    result
-                } else {
-                    false
-                };
+                self.block_uncompressed_size_limit.is_some_and(|limit| {
+                    cumulative_uncompressed_bytes.saturating_add(tx_uncompressed_size) > limit
+                });
 
             if is_uncompressed_block_full {
                 attempt_metrics.increment_rejection(PayloadBuildRejectionReason::UncompressedSize);

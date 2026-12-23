@@ -182,6 +182,8 @@ pub struct WorldChainTestBuilder {
     tx_peers: bool,
     #[builder(default)]
     disable_gossip: bool,
+    #[builder(default)]
+    disable_tx_gossip: bool,
     /// Enables the `admin` RPC namespace on the HTTP server (off by default).
     #[builder(default)]
     admin_rpc: bool,
@@ -354,6 +356,7 @@ where
         nodes: num_nodes,
         tx_peers: enable_tx_peers,
         disable_gossip,
+        disable_tx_gossip,
         flashblocks: flashblocks_enabled,
         access_list,
         admin_rpc,
@@ -458,6 +461,7 @@ where
             node_config.rpc.ws_port = listener.local_addr()?.port();
         }
 
+        node_config.network.disable_tx_gossip = disable_tx_gossip;
         let node = WorldChainNode::<T>::new(config.args.clone().into_config(&mut node_config)?);
 
         let ext_context = node.ext_context::<FullNodeTypesAdapter<

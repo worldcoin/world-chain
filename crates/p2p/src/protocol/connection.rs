@@ -347,15 +347,6 @@ impl<N: FlashblocksP2PNetworkHandle> Stream for FlashblocksConnection<N> {
 
             match msg {
                 FlashblocksP2PMsgParts::Authorized(parts) => {
-                    if Ok(parts.authorization.builder_vk) == this.protocol.handle.publisher_key() {
-                        tracing::trace!(
-                            target: "flashblocks::p2p",
-                            peer_id = %this.peer_id,
-                            "received our own message from peer",
-                        );
-                        continue;
-                    }
-
                     if let Err(error) = parts.verify(this.protocol.handle.ctx.authorizer_vk) {
                         tracing::warn!(
                             target: "flashblocks::p2p",
@@ -366,6 +357,15 @@ impl<N: FlashblocksP2PNetworkHandle> Stream for FlashblocksConnection<N> {
                         this.protocol
                             .network
                             .reputation_change(this.peer_id, ReputationChangeKind::BadMessage);
+                        return Poll::Ready(None);
+                    }
+
+                    if Ok(parts.authorization.builder_vk) == this.protocol.handle.publisher_key() {
+                        tracing::trace!(
+                            target: "flashblocks::p2p",
+                            peer_id = %this.peer_id,
+                            "received our own message from peer",
+                        );
                         continue;
                     }
 
@@ -768,7 +768,115 @@ impl Score {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::handler::{FlashblocksHandle, tests::MockNetwork};
     use ed25519_dalek::SigningKey;
+    use futures::{SinkExt, stream};
+    use reth_eth_wire::{
+        Capability, EthVersion, P2PStream, capability::SharedCapabilities, errors::P2PStreamError,
+        multiplex::RlpxProtocolMultiplexer, protocol::Protocol,
+    };
+    use std::time::Duration;
+    use tokio_util::codec::{Framed, LengthDelimitedCodec};
+    use world_chain_primitives::p2p::Authorized;
+
+    #[tokio::test]
+    async fn invalid_authentication_closes_the_flashblock_session() {
+        let authorizer = SigningKey::from_bytes(&[1; 32]);
+        let builder = SigningKey::from_bytes(&[2; 32]);
+        let other = SigningKey::from_bytes(&[3; 32]);
+        let eth = Capability::eth(EthVersion::Eth68);
+        let flashblocks = FlashblocksP2PProtocol::<MockNetwork>::capability();
+        let shared = SharedCapabilities::try_new(
+            vec![
+                Protocol::eth(EthVersion::Eth68),
+                Protocol::new(flashblocks.clone(), 5),
+            ],
+            vec![eth.clone(), flashblocks.clone()],
+        )
+        .unwrap();
+        let offset = shared
+            .find(&flashblocks)
+            .unwrap()
+            .relative_message_id_offset();
+
+        for invalid_authorization in [false, true] {
+            let handle = FlashblocksHandle::new(authorizer.verifying_key(), Some(builder.clone()));
+            let network = MockNetwork::default();
+            let peer = PeerId::random();
+            let (incoming, outgoing) = tokio::io::duplex(16 * 1024);
+            let mut receiver = RlpxProtocolMultiplexer::new(P2PStream::new(
+                Framed::new(incoming, LengthDelimitedCodec::new()),
+                shared.clone(),
+            ));
+            receiver
+                .install_protocol(&flashblocks, |conn| {
+                    FlashblocksConnection::new(
+                        FlashblocksP2PProtocol::new(network.clone(), handle.clone()),
+                        conn,
+                        peer,
+                    )
+                })
+                .unwrap();
+            let mut receiver = receiver
+                .into_satellite_stream(&eth, |proxy| {
+                    stream::once(async move {
+                        let _proxy = proxy;
+                        futures::future::pending::<Result<(), P2PStreamError>>().await
+                    })
+                    .boxed()
+                })
+                .unwrap();
+            let mut sender = P2PStream::new(
+                Framed::new(outgoing, LengthDelimitedCodec::new()),
+                shared.clone(),
+            );
+            let encode = |signer: &SigningKey, grant: Authorization| {
+                let mut wire = FlashblocksP2PMsg::Authorized(Authorized::new(
+                    signer,
+                    grant,
+                    StartPublish.into(),
+                ))
+                .encode();
+                wire[0] += offset;
+                wire.freeze()
+            };
+            let make_grant = |authorizer, builder| {
+                Authorization::new(PayloadId::new([1; 8]), 10, authorizer, builder)
+            };
+            sender
+                .send(encode(
+                    &other,
+                    make_grant(&authorizer, other.verifying_key()),
+                ))
+                .await
+                .unwrap();
+            let healthy = futures::poll!(receiver.next());
+            assert!(healthy.is_pending(), "{healthy:?}");
+            assert!(matches!(
+                handle.publishing_status(),
+                PublishingStatus::NotPublishing { active_publishers }
+                    if active_publishers.len() == 1
+            ));
+
+            let authorizer = if invalid_authorization {
+                &other
+            } else {
+                &authorizer
+            };
+            let grant = make_grant(authorizer, builder.verifying_key());
+            sender.send(encode(&other, grant)).await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), receiver.next())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(matches!(
+                network.reputation_changes.lock().as_slice(),
+                [(id, ReputationChangeKind::BadMessage)] if *id == peer
+            ));
+        }
+    }
 
     #[test]
     fn rejects_canonical_epochs_and_preserves_pending_relay_grace() {
