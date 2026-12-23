@@ -272,6 +272,8 @@ async fn publication_resumes_from_the_executed_prefix_after_catch_up() {
         Some(SigningKey::from_bytes(&[8; 32])),
     );
     let mut job = job(handle);
+    let ready_interval = job.flashblock_deadline.deadline();
+    assert!(ready_interval < Instant::now());
     let prefix = job.builder.payload.clone();
     let expected_hash = prefix.block().hash();
     let (built, waiting) = oneshot::channel();
@@ -283,6 +285,7 @@ async fn publication_resumes_from_the_executed_prefix_after_catch_up() {
     assert_eq!(job.block_index, 2);
     assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
     assert!(job.pending_prefix.is_none());
+    assert_eq!(job.flashblock_deadline.deadline(), ready_interval);
 }
 
 #[tokio::test]

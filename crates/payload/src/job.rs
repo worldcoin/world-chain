@@ -765,60 +765,50 @@ where
                 this.best_payload.0.payload().cloned(),
                 this.best_payload.1.clone(),
             )
+            && this.committed_payload.block_hash() != Some(payload.block().hash())
         {
-            trace!(target: "flashblocks::payload_builder", current_value = %payload.fees(), "committing to best payload");
+            trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "publishing new best payload");
 
-            let new_commit = this
-                .committed_payload
-                .payload()
-                .is_none_or(|p| p.block().hash() != payload.block().hash());
-            if new_commit {
-                trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "publishing new best payload");
-
-                if let Some(authorization) = &this.authorization {
-                    if this.p2p_handler.is_remote_publisher() {
-                        this.begin_remote_publication(
-                            payload.clone(),
-                            access_list.clone(),
-                            *authorization,
-                        );
+            if let Some(authorization) = &this.authorization {
+                if this.p2p_handler.is_remote_publisher() {
+                    this.begin_remote_publication(
+                        payload.clone(),
+                        access_list.clone(),
+                        *authorization,
+                    );
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                // publish the new payload to the p2p network
+                if let Err(err) = this.publish_payload(
+                    &payload,
+                    access_list.clone(),
+                    &this.committed_payload.payload().cloned(),
+                    *authorization,
+                ) {
+                    if let Some(error) = err.downcast_ref::<FlashblocksP2PError>() {
+                        this.handle_publication_failure(error.clone());
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
                     }
-                    // publish the new payload to the p2p network
-                    if let Err(err) = this.publish_payload(
-                        &payload,
-                        access_list.clone(),
-                        &this.committed_payload.payload().cloned(),
-                        *authorization,
-                    ) {
-                        if let Some(error) = err.downcast_ref::<FlashblocksP2PError>() {
-                            this.handle_publication_failure(error.clone());
-                            cx.waker().wake_by_ref();
-                            return Poll::Pending;
-                        }
-                        error!(target: "flashblocks::payload_builder", %err, "failed to publish new payload to p2p network");
-                    } else {
-                        trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "published new best payload to p2p network");
-                    }
+                    error!(target: "flashblocks::payload_builder", %err, "failed to publish new payload to p2p network");
+                } else {
+                    trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "published new best payload to p2p network");
                 }
-
-                let prev_totals = this.committed_payload.payload().map(payload_totals);
-
-                // commit to the best payload
-                this.committed_payload =
-                    CommittedPayloadState::from((this.best_payload.0.clone(), access_list));
-                this.record_payload_metrics(&payload, prev_totals, this.block_index);
-
-                // increment the pre-confirmation index
-                this.block_index += 1;
             }
 
-            if new_commit || this.pending_block.is_none() {
-                this.spawn_build_job();
-                this.recommit_interval.reset();
-            }
+            let prev_totals = this.committed_payload.payload().map(payload_totals);
 
+            // commit to the best payload
+            this.committed_payload =
+                CommittedPayloadState::from((this.best_payload.0.clone(), access_list));
+            this.record_payload_metrics(&payload, prev_totals, this.block_index);
+
+            // increment the pre-confirmation index
+            this.block_index += 1;
+
+            this.spawn_build_job();
+            this.recommit_interval.reset();
             this.flashblock_deadline
                 .as_mut()
                 .reset(tokio::time::Instant::now() + this.flashblock_interval);
