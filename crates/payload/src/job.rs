@@ -1,16 +1,20 @@
 use std::{
     future::Future,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll, ready},
     time::Duration,
 };
 
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{B256, ruint::aliases::U256};
-use futures::FutureExt;
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Either, select},
+};
 use reth_basic_payload_builder::{
-    BuildArguments, BuildOutcome, HeaderForPayload, MissingPayloadBehaviour, PayloadBuilder,
-    PayloadConfig, PayloadState, PayloadTaskGuard, PendingPayload, ResolveBestPayload,
+    BuildArguments, BuildOutcome, HeaderForPayload, PayloadBuilder, PayloadConfig, PayloadState,
+    PayloadTaskGuard, PendingPayload, ResolveBestPayload,
 };
 use reth_evm::cached::CachedReads;
 use reth_execution_cache::SavedCache;
@@ -21,7 +25,7 @@ use reth_primitives_traits::BlockBody;
 use reth_tasks::{CancelOnDrop, Runtime};
 use reth_trie_parallel::state_root_task::PayloadStateRootHandle;
 use tokio::{
-    sync::oneshot,
+    sync::{Semaphore, oneshot},
     time::{Interval, Sleep},
 };
 use tracing::{debug, error, info, span, trace, warn};
@@ -34,6 +38,8 @@ use world_chain_primitives::{
     primitives::FlashblocksPayloadV1,
 };
 use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
+
+const MAX_SEALING_GRACE: Duration = Duration::from_millis(200);
 
 #[cfg(test)]
 mod tests;
@@ -248,6 +254,8 @@ pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
     pub(crate) pending_block: Option<FlashblocksPendingPayload<Builder::BuiltPayload>>,
     /// Restricts how many generator tasks can be executed at once.
     pub(crate) payload_task_guard: PayloadTaskGuard,
+    /// One independent fallback build slot shared by jobs for this node.
+    pub(crate) fallback_build_slot: Arc<Semaphore>,
     /// Caches all disk reads for the state the new payloads builds on
     ///
     /// This is used to avoid reading the same state over and over again when new attempts are
@@ -788,7 +796,7 @@ where
     Builder::BuiltPayload: Unpin + Clone,
 {
     type PayloadAttributes = Builder::Attributes;
-    type ResolvePayloadFuture = ResolveBestPayload<Self::BuiltPayload>;
+    type ResolvePayloadFuture = BoxFuture<'static, Result<Self::BuiltPayload, PayloadBuilderError>>;
     type BuiltPayload = Builder::BuiltPayload;
 
     fn best_payload(&self) -> Result<Self::BuiltPayload, PayloadBuilderError> {
@@ -846,74 +854,74 @@ where
             self.spawn_build_job();
         }
 
-        // If `no_tx_pool` is true, it means we're in the syncing phase, therefore it's fine to
-        // take the `pending_block` and inserts it into the `maybe_better` field.
-        // During syncing, it could happen that the CL sends the `getPayload` engine API request
-        // before the EL has completed the execution of the block, therefore it's important to take
-        // the `pending_block` so that EL can complete the execution and return the payload to the CL.
-        let mut maybe_better = if self.config.attributes.no_tx_pool.unwrap_or(false) {
-            self.pending_block.take().map(Into::into)
+        let deterministic = self.config.attributes.no_tx_pool.unwrap_or(false);
+        let pending = if deterministic || best_payload.is_none() {
+            self.pending_block.take()
         } else {
             None
         };
-
-        let mut empty_payload = None;
-
-        if best_payload.is_none() {
-            debug!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "no best payload yet to resolve, building empty payload");
-
-            let args = BuildArguments {
-                cached_reads: self.cached_reads.take().unwrap_or_default(),
-                config: self.config.clone(),
-                cancel: CancelOnDrop::default(),
-                best_payload: None,
-                execution_cache: self.execution_cache.clone(),
-                state_root_handle: None,
-            };
-
-            match self.builder.on_missing_payload(args) {
-                MissingPayloadBehaviour::AwaitInProgress => {
-                    debug!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "awaiting in progress payload build job");
-                    if maybe_better.is_none() {
-                        maybe_better = self.pending_block.take().map(Into::into);
-                    }
-                }
-                MissingPayloadBehaviour::RaceEmptyPayload => {
-                    debug!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "racing empty payload");
-
-                    // no payload built yet, so we need to return an empty payload
-                    let (tx, rx) = oneshot::channel();
-                    let config = self.config.clone();
-                    let builder = self.builder.clone();
-                    let leases = self.leases.clone();
-                    self.executor.spawn_blocking_task(Box::pin(async move {
-                        let res = builder.build_empty_payload(config);
-                        drop(leases);
-                        let _ = tx.send(res);
-                    }));
-
-                    empty_payload = Some(rx);
-                }
-                MissingPayloadBehaviour::RacePayload(job) => {
-                    debug!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "racing fallback payload");
-                    // race the in progress job with this job
-                    let (tx, rx) = oneshot::channel();
-                    let leases = self.leases.clone();
-                    self.executor.spawn_blocking_task(Box::pin(async move {
-                        let result = job();
-                        drop(leases);
-                        let _ = tx.send(result);
-                    }));
-                    empty_payload = Some(rx);
-                }
-            };
-        }
-
-        let fut = ResolveBestPayload {
+        let fallback = (best_payload.is_none() && !deterministic && kind == PayloadKind::Earliest)
+            .then(|| {
+                let grace_end = (tokio::time::Instant::now()
+                    + self.flashblock_interval.min(MAX_SEALING_GRACE))
+                .min(self.deadline.deadline());
+                (
+                    grace_end,
+                    pending.as_ref().map(|pending| pending._cancel.clone()),
+                    self.fallback_build_slot.clone(),
+                )
+            });
+        let mut primary = ResolveBestPayload {
             best_payload,
-            maybe_better,
-            empty_payload: empty_payload.filter(|_| kind != PayloadKind::WaitForPending),
+            maybe_better: pending.map(Into::into),
+            empty_payload: None,
         };
+        let config = self.config.clone();
+        let executor = self.executor.clone();
+        let builder = self.builder.clone();
+        let leases = self.leases.clone();
+        let fut = async move {
+            let Some((grace_end, cancel, fallback_slot)) = fallback else {
+                return primary.await;
+            };
+            // Give fast builds time to include optional transactions before requesting a seal.
+            let primary_error = match tokio::time::timeout_at(grace_end, &mut primary).await {
+                Ok(Ok(payload)) => return Ok(payload),
+                Ok(Err(error)) => Some(error),
+                Err(_) => None,
+            };
+            if let Some(cancel) = &cancel {
+                cancel.request_finalization();
+            }
+            let Ok(permit) = fallback_slot.try_acquire_owned() else {
+                return match primary_error {
+                    Some(error) => Err(error),
+                    None => primary.await,
+                };
+            };
+            let (tx, fallback) = oneshot::channel();
+            executor.spawn_blocking_task(Box::pin(async move {
+                let _permit = permit;
+                let result = builder.build_empty_payload(config);
+                drop(leases);
+                let _ = tx.send(result);
+            }));
+            if let Some(error) = primary_error {
+                debug!(target: "flashblocks::payload_builder", %error, "waiting for fallback after primary payload failure");
+                return fallback.await?;
+            }
+            match select(primary, fallback).await {
+                Either::Left((Ok(payload), _)) | Either::Right((Ok(Ok(payload)), _)) => Ok(payload),
+                Either::Left((Err(error), fallback)) => {
+                    debug!(target: "flashblocks::payload_builder", %error, "waiting for fallback after primary payload failure");
+                    fallback.await?
+                }
+                Either::Right((result, primary)) => {
+                    warn!(target: "flashblocks::payload_builder", ?result, "fallback payload failed");
+                    primary.await
+                }
+            }
+        }.boxed();
 
         (fut, KeepPayloadJobAlive::No)
     }

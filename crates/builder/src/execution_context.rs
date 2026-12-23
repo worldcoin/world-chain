@@ -193,6 +193,7 @@ where
         attempt_metrics: &mut crate::payload_builder_metrics::PayloadBuildAttemptMetrics,
         mut effective_gas_limit: u64,
         mut cumulative_uncompressed_bytes: u64,
+        allow_optional_finalization: bool,
     ) -> Result<Option<()>, PayloadBuilderError>
     where
         Pool: TransactionPool,
@@ -229,7 +230,9 @@ where
             (self.verified_blockspace_capacity as u64 * effective_gas_limit) / 100;
 
         let mut spent_nullifier_hashes = HashSet::new();
-        while let Some(pooled_tx) = best_txs.next(()) {
+        while !(allow_optional_finalization && self.inner.cancel.is_finalization_requested())
+            && let Some(pooled_tx) = best_txs.next(())
+        {
             transactions_considered += 1;
             let tx_da_size = pooled_tx.estimated_da_size();
             let tx = pooled_tx.clone().into_consensus();

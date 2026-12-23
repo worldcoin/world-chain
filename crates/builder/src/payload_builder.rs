@@ -95,6 +95,7 @@ where
         args: BuildArguments<OpPayloadBuilderAttributes, OpBuiltPayload>,
         best: impl Fn(BestTransactionsAttributes) -> T + Send + Sync + 'a,
         committed_payload: Option<&OpBuiltPayload>,
+        allow_optional_finalization: bool,
     ) -> Result<(BuildOutcome<OpBuiltPayload>, Option<FlashblockAccessList>), PayloadBuilderError>
     where
         T: PayloadTransactions<Transaction = <Pool as TransactionPool>::Transaction>,
@@ -133,6 +134,7 @@ where
             committed_payload,
             &mut attempt_metrics,
             self.bal_enabled,
+            allow_optional_finalization,
         );
 
         attempt_metrics.record_stage_duration(PayloadBuildStage::Total, build_started.elapsed());
@@ -179,6 +181,7 @@ where
                 BestPayloadTransactions::new(self.pool.best_transactions_with_attributes(attrs))
             },
             None,
+            false,
         )
         .map(|(outcome, _access_list)| outcome)
     }
@@ -187,8 +190,6 @@ where
         &self,
         _args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> MissingPayloadBehaviour<Self::BuiltPayload> {
-        // we want to await the job that's already in progress because that should be returned as
-        // is, there's no benefit in racing another job
         MissingPayloadBehaviour::AwaitInProgress
     }
 
@@ -209,6 +210,7 @@ where
             converted_args,
             |_| NoopPayloadTransactions::<Pool::Transaction>::default(),
             None,
+            false,
         )?
         .0
         .into_payload()
@@ -253,6 +255,7 @@ where
                 BestPayloadTransactions::new(self.pool.best_transactions_with_attributes(attrs))
             },
             committed_payload,
+            true,
         )
     }
 }
@@ -300,6 +303,7 @@ pub fn build<'a, Txs, Ctx, Pool>(
     committed_payload: Option<&OpBuiltPayload>,
     attempt_metrics: &mut PayloadBuildAttemptMetrics,
     bal_enabled: bool,
+    allow_optional_finalization: bool,
 ) -> Result<
     (
         BuildOutcomeKind<OpBuiltPayload>,
@@ -393,6 +397,7 @@ where
         &committed_state,
         access_list_rx,
         cumulative_uncompressed_bytes,
+        allow_optional_finalization,
     )
 }
 
@@ -417,6 +422,7 @@ fn build_inner<'a, Txs, Ctx, Pool>(
     committed_state: &CommittedState,
     access_list_rx: Option<crossbeam_channel::Receiver<FlashblockAccessList>>,
     mut cumulative_uncompressed_bytes: u64,
+    allow_optional_finalization: bool,
 ) -> Result<
     (
         BuildOutcomeKind<OpBuiltPayload>,
@@ -503,6 +509,7 @@ where
             attempt_metrics,
             effective_gas_limit,
             cumulative_uncompressed_bytes,
+            allow_optional_finalization,
         );
         attempt_metrics.record_stage_duration(
             PayloadBuildStage::BestTxExecution,

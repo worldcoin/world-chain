@@ -1,6 +1,7 @@
 use super::*;
 use alloy_consensus::{Block, BlockBody, Header};
 use alloy_rpc_types_engine::PayloadId;
+use reth_basic_payload_builder::MissingPayloadBehaviour;
 use reth_optimism_primitives::OpTransactionSigned;
 use reth_primitives_traits::{SealedBlock, SealedHeader};
 use std::sync::{
@@ -22,6 +23,7 @@ mod runtime;
 struct Builder {
     payload: OpBuiltPayload,
     empty_builds: Arc<AtomicUsize>,
+    fallback_succeeds: bool,
 }
 
 impl PayloadBuilder for Builder {
@@ -43,16 +45,20 @@ impl PayloadBuilder for Builder {
         _config: PayloadConfig<Self::Attributes, HeaderForPayload<Self::BuiltPayload>>,
     ) -> Result<Self::BuiltPayload, PayloadBuilderError> {
         self.empty_builds.fetch_add(1, Ordering::SeqCst);
-        Err(PayloadBuilderError::other(std::io::Error::other(
-            "completed execution must not fall back to an empty build",
-        )))
+        if self.fallback_succeeds {
+            Ok(self.payload.clone())
+        } else {
+            Err(PayloadBuilderError::other(std::io::Error::other(
+                "fallback unavailable",
+            )))
+        }
     }
 
     fn on_missing_payload(
         &self,
         _args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> MissingPayloadBehaviour<Self::BuiltPayload> {
-        MissingPayloadBehaviour::AwaitInProgress
+        MissingPayloadBehaviour::RaceEmptyPayload
     }
 }
 
@@ -118,6 +124,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         committed_payload: CommittedPayloadState::Empty,
         pending_block: None,
         payload_task_guard: PayloadTaskGuard::new(1),
+        fallback_build_slot: Arc::new(Semaphore::new(1)),
         cached_reads: None,
         execution_cache: None,
         state_root_handle: None,
@@ -125,6 +132,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         builder: Builder {
             payload,
             empty_builds: Arc::new(AtomicUsize::new(0)),
+            fallback_succeeds: false,
         },
         authorization: Some(authorization),
         deadline: Box::pin(tokio::time::sleep_until(until)),
@@ -137,6 +145,107 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         flashblocks_state: coordinator,
         block_index: 0,
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn earliest_resolution_can_return_fallback_while_selection_is_busy() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.best_payload = (PayloadState::Missing, None);
+    job.builder.fallback_succeeds = true;
+    let cancel = CancelOnDrop::default();
+    let (_outcome_tx, outcome_rx) = oneshot::channel();
+    let (_access_tx, access_rx) = oneshot::channel();
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        cancel.clone(),
+        outcome_rx,
+        access_rx,
+    ));
+
+    let (resolved, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(!cancel.is_interrupted());
+    let payload = tokio::time::timeout(Duration::from_secs(2), resolved)
+        .await
+        .expect("fallback must not wait on the running selection")
+        .unwrap();
+    assert_eq!(payload.block().hash(), job.builder.payload.block().hash());
+    assert_eq!(job.builder.empty_builds.load(Ordering::SeqCst), 1);
+    assert!(cancel.is_cancelled());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fallback_error_leaves_primary_resolution_available() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.best_payload = (PayloadState::Missing, None);
+    let (outcome_tx, outcome_rx) = oneshot::channel();
+    let (_access_tx, access_rx) = oneshot::channel();
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        CancelOnDrop::default(),
+        outcome_rx,
+        access_rx,
+    ));
+
+    let (mut resolved, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(
+        tokio::time::timeout(
+            MAX_SEALING_GRACE + Duration::from_millis(100),
+            &mut resolved
+        )
+        .await
+        .is_err()
+    );
+    let permit = tokio::time::timeout(Duration::from_secs(2), job.fallback_build_slot.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.builder.empty_builds.load(Ordering::SeqCst), 1);
+    assert!(futures::poll!(&mut resolved).is_pending());
+    outcome_tx
+        .send(Ok(BuildOutcome::Freeze(job.builder.payload.clone())))
+        .unwrap();
+    assert_eq!(
+        resolved.await.unwrap().block().hash(),
+        job.builder.payload.block().hash()
+    );
+    drop(permit);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deterministic_resolution_waits_for_the_original_build() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.config.attributes.0.no_tx_pool = Some(true);
+    job.best_payload = (PayloadState::Missing, None);
+    let cancel = CancelOnDrop::default();
+    let (outcome_tx, outcome_rx) = oneshot::channel();
+    let (_access_tx, access_rx) = oneshot::channel();
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        cancel.clone(),
+        outcome_rx,
+        access_rx,
+    ));
+
+    let (mut resolved, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(futures::poll!(&mut resolved).is_pending());
+    assert!(!cancel.is_interrupted());
+    outcome_tx
+        .send(Ok(BuildOutcome::Freeze(job.builder.payload.clone())))
+        .unwrap();
+    assert_eq!(
+        resolved.await.unwrap().block().hash(),
+        job.builder.payload.block().hash()
+    );
+    assert_eq!(job.builder.empty_builds.load(Ordering::SeqCst), 0);
 }
 
 fn remote_handle(harness: &runtime::Harness, denied: bool) -> FlashblocksHandle {

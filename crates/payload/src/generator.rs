@@ -18,6 +18,7 @@ use reth_provider::{
     BlockReaderIdExt, CanonStateNotification, ChainSpecProvider, StateProviderFactory,
 };
 use reth_tasks::Runtime;
+use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 use world_chain_chainspec::WorldChainSpec;
 use world_chain_p2p::protocol::handler::FlashblocksHandle;
@@ -57,6 +58,7 @@ pub struct FlashblocksPayloadJobGenerator<Client, Builder> {
     flashblocks_state: FlashblocksExecutionCoordinator,
     signing_deadlines: Option<SigningDeadlines>,
     grant_signer: Option<world_chain_signer::GrantSigner>,
+    fallback_build_slot: Arc<Semaphore>,
 }
 
 impl<Client, Builder> FlashblocksPayloadJobGenerator<Client, Builder> {
@@ -83,6 +85,7 @@ impl<Client, Builder> FlashblocksPayloadJobGenerator<Client, Builder> {
             p2p_handler,
             signing_deadlines: None,
             grant_signer: None,
+            fallback_build_slot: Arc::new(Semaphore::new(1)),
             override_authorizer_sk,
             force_publish,
         }
@@ -318,6 +321,7 @@ where
             pending_block: None,
             cached_reads,
             payload_task_guard,
+            fallback_build_slot: self.fallback_build_slot.clone(),
             builder: self.builder.clone(),
             authorization,
             p2p_handler: self.p2p_handler.clone(),
