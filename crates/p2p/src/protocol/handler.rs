@@ -1688,7 +1688,7 @@ impl<N: FlashblocksP2PNetworkHandle> ConnectionHandler for FlashblocksP2PProtoco
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
     use enr::{Enr, secp256k1::SecretKey};
@@ -1710,11 +1710,12 @@ mod tests {
     use world_chain_primitives::p2p::Authorized;
 
     #[derive(Clone, Debug, Default)]
-    struct MockNetwork {
+    pub(in crate::protocol) struct MockNetwork {
         noop: NoopNetwork,
         peer_lookup_responses: Arc<Mutex<VecDeque<Option<PeerInfo>>>>,
         lookup_calls: Arc<AtomicUsize>,
         disconnected_peers: Arc<Mutex<Vec<PeerId>>>,
+        pub(in crate::protocol) reputation_changes: Arc<Mutex<Vec<(PeerId, ReputationChangeKind)>>>,
     }
 
     impl MockNetwork {
@@ -1807,7 +1808,9 @@ mod tests {
         ) {
         }
 
-        fn reputation_change(&self, _peer_id: PeerId, _kind: ReputationChangeKind) {}
+        fn reputation_change(&self, peer_id: PeerId, kind: ReputationChangeKind) {
+            self.reputation_changes.lock().push((peer_id, kind));
+        }
 
         async fn reputation_by_id(
             &self,

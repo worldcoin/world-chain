@@ -1484,6 +1484,24 @@ async fn test_selective_propagation_policy() -> eyre::Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_either_network_flag_disables_transaction_gossip() -> eyre::Result<()> {
+    for (generic, rollup) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (_, nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+            .disable_tx_gossip(generic)
+            .disable_gossip(rollup)
+            .build()
+            .setup::<WorldChainDefaultContext>()
+            .await?;
+        assert_eq!(
+            nodes[0].node.inner.network.tx_gossip_disabled(),
+            generic || rollup,
+            "generic={generic} rollup={rollup}"
+        );
+    }
+    Ok(())
+}
+
 /// Test that transactions do NOT propagate when gossip is completely disabled
 ///
 /// Verifies that when --rollup.disable-tx-pool-gossip is set, transactions do NOT
@@ -2643,7 +2661,7 @@ async fn test_get_block_by_number_pending() -> eyre::Result<()> {
 }
 
 #[tokio::test]
-async fn test_peer_reputation() -> eyre::Result<()> {
+async fn test_invalid_flashblock_authorization_closes_peer_session() -> eyre::Result<()> {
     let _tracing = init_tracing("warn,flashblocks=trace");
 
     let (_, nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
@@ -2677,34 +2695,15 @@ async fn test_peer_reputation() -> eyre::Result<()> {
     let p2p_msg = FlashblocksP2PMsg::Authorized(authorized_payload);
     let bytes = p2p_msg.encode();
 
-    let peers = network_1.get_all_peers().await?;
-    let peer_0 = &peers[0].remote_id;
-
-    let mut reputation_was_negative = false;
-    let mut peer_banned = false;
-    for _ in 0..100 {
-        p2p_0.send_serialized_to_all_peers(bytes.clone());
-        sleep(Duration::from_millis(10)).await;
-        let rep_0 = network_1.reputation_by_id(*peer_0).await?;
-        if let Some(rep) = rep_0
-            && rep < 0
-        {
-            reputation_was_negative = true;
+    assert_eq!(network_1.get_all_peers().await?.len(), 1);
+    p2p_0.send_serialized_to_all_peers(bytes);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !network_1.get_all_peers().await?.is_empty() {
+            sleep(Duration::from_millis(10)).await;
         }
-
-        if network_1.get_all_peers().await?.is_empty() {
-            peer_banned = true;
-            break;
-        }
-    }
-
-    assert!(
-        reputation_was_negative,
-        "Peer reputation should have become negative"
-    );
-    assert!(peer_banned, "Peer should have been banned");
-
-    Ok(())
+        Ok(())
+    })
+    .await?
 }
 
 #[ignore]

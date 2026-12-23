@@ -95,7 +95,7 @@ In addition to Engine API requests, `rollup-boost` will proxy all RPC calls from
 
 World Chain leverages `rollup-boost` to enable external block production and integrates the World Chain Builder as a block builder in the network. The World Chain Builder implements a custom block ordering policy (ie. PBH) to provide priority inclusion for transactions with a valid World ID proof. Note that the custom ordering policy adheres to the OP Stack spec. 
 
-Each block has a "PBH blockspace capacity", which determines how many PBH transactions will be included in the block. Blocks on World Chain will always reserve a percentage of blockspace for non-PBH transactions to ensure inclusion for automated systems and non-verified users. If there are not enough pending PBH transactions to fill the entirety of PBH blockspace, standard transactions will be used to fill the remainder of the block. 
+The builder's PBH blockspace capacity sets a percentage of the block gas limit for priority inclusion. PBH and ordinary transactions share the block's data and uncompressed-size limits. A PBH transaction can consume part of that shared budget even when gas remains for ordinary transactions. Ordinary transactions can use the remaining capacity if they fit within all block limits.
 
 <br>
 <div style="display: flex; justify-content: center; gap: 40px;">
@@ -140,7 +140,7 @@ Each block has a "PBH blockspace capacity", which determines how many PBH transa
 </div>
 <br>
 
-If the amount of pending PBH transactions exceed the PBH blockspace capacity, the remaining PBH transactions will carry over to the next block. PBH transactions aim to provide verified users with faster, cheaper transaction inclusion, especially during network congestion. Note that transactions within PBH blockspace are ordered by priority fee.
+The builder orders eligible PBH transactions by priority fee. Transactions skipped for lack of space can remain pending and compete in later blocks, subject to normal pool eviction.
 
 
 In the event that the block builder is offline, `rollup-boost` will fallback to the block built by the default execution client with standard OP Stack ordering rules.
