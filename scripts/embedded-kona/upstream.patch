@@ -1842,6 +1842,28 @@ index 27d2bab2bbcbc85d89d575f3566221c24758c400..755bfe7ac6f4a1ff61cce831fad2b6e5
 +        assert_eq!(decompressed, vec![b'a'; GROWING_TREE_GROUPS as usize]);
 +    }
  }
+diff --git a/rust/op-alloy/crates/consensus/src/alloy_compat.rs b/rust/op-alloy/crates/consensus/src/alloy_compat.rs
+index 6ed656ac80e2aaa6dbd38aa52a362042087d9c59..a369a0e5b0ed513472ccda8d7325e562729ec583 100644
+--- a/rust/op-alloy/crates/consensus/src/alloy_compat.rs
++++ b/rust/op-alloy/crates/consensus/src/alloy_compat.rs
+@@ -24,7 +24,7 @@ impl TryFrom<UnknownTypedTransaction> for TxDeposit {
+             return Err(ConversionError::Custom("invalid transaction type".to_string()));
+         }
+         value
+-            .fields
++            .into_fields()
+             .deserialize_into()
+             .map_err(|_| ConversionError::Custom("invalid transaction data".to_string()))
+     }
+@@ -53,7 +53,7 @@ impl TryFrom<AnyRpcTransaction> for OpTxEnvelope {
+                 // Re-insert `from` field which was consumed by outer `Transaction`.
+                 // Ref hack in op-alloy <https://github.com/alloy-rs/op-alloy/blob/7d50b698631dd73f8d20f9f60ee78cd0597dc278/crates/rpc-types/src/transaction.rs#L236-L237>
+                 tx.inner
+-                    .fields
++                    .fields_mut()
+                     .insert_value("from".to_string(), from)
+                     .map_err(|err| ConversionError::Custom(err.to_string()))?;
+                 Ok(Self::Deposit(Sealed::new(tx.try_into()?)))
 diff --git a/rust/op-evm2/src/block/mod.rs b/rust/op-evm2/src/block/mod.rs
 index f0b83b51cdf3ebc29e9491ef3d418bcab244eedc..7bc995d5e1565cd930fe56a9df31b473a183a274 100644
 --- a/rust/op-evm2/src/block/mod.rs

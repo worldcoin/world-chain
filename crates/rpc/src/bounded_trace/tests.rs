@@ -100,6 +100,22 @@ fn call_projection_matches_native_options_reverts_logs_and_gas() {
                         })
                         .unwrap();
                     assert_eq!(actual, expected);
+                    let wire = serde_json::to_value(&actual).unwrap();
+                    assert_eq!(wire["gasUsed"], serde_json::json!(actual.gas_used));
+                    assert!(wire.get("executionGasUsed").is_none());
+                    if spec == SpecId::AMSTERDAM {
+                        assert_eq!(
+                            wire["regularGasUsed"],
+                            serde_json::json!(actual.execution_gas_used.unwrap())
+                        );
+                        assert_eq!(
+                            wire["stateGasUsed"],
+                            serde_json::json!(actual.state_gas_used.unwrap())
+                        );
+                    } else {
+                        assert!(wire.get("regularGasUsed").is_none());
+                        assert!(wire.get("stateGasUsed").is_none());
+                    }
                 }
             }
         }
@@ -656,6 +672,7 @@ fn prestate_projection_matches_native_diff_code_storage_and_lifecycle() {
                     diff_mode: Some(diff),
                     disable_code: Some(!code),
                     disable_storage: Some(!storage),
+                    ..Default::default()
                 };
                 let expected = GethTraceBuilder::new(vec![])
                     .geth_prestate_traces(&native_state(state.clone()), &config, &provider)
