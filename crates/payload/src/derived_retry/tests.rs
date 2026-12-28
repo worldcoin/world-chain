@@ -267,6 +267,33 @@ async fn explicit_discard_stops_a_deterministic_build() {
 }
 
 #[tokio::test]
+async fn explicit_discard_clears_the_service_cache() {
+    let parent = fixture_block(B256::ZERO, 1, 1);
+    let mut fixture = Fixture::new(std::slice::from_ref(&parent));
+    let (id, attempt) = fixture.build(&parent).await;
+    attempt.resume.send(true).unwrap();
+    let payload = timeout(
+        Duration::from_secs(1),
+        fixture.handle.resolve_kind(id, PayloadKind::Earliest),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert!(!attempt.cancelled.await.unwrap());
+
+    assert!(fixture.controls.discard(id));
+    fixture.handle.subscribe().await.unwrap();
+    let result = fixture.handle.resolve_kind(id, PayloadKind::Earliest).await;
+    assert!(
+        result.as_ref().is_none_or(Result::is_err),
+        "discarded payload {id:?} returned again: {:?} (original hash {:?})",
+        result.and_then(Result::ok).map(|p| p.block().hash()),
+        payload.block().hash()
+    );
+}
+
+#[tokio::test]
 async fn basic_retry_rejects_an_in_flight_build_from_before_a_reorg() {
     let old_parent = fixture_block(B256::ZERO, 1, 1);
     let new_parent = fixture_block(B256::ZERO, 1, 2);

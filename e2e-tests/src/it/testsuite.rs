@@ -221,12 +221,15 @@ async fn derived_payloads_match_and_fence_reorgs_over_both_engine_transports() -
             .unwrap()
             .parse::<B256>()?;
 
+        assert_eq!(
+            node.payload.resolve_payload(id).await?.block().hash(),
+            built_hash
+        );
+
         let replacement = node
             .update_forkchoice(genesis, alternative.block().hash())
             .await?;
         assert_eq!(replacement.payload_status.status, PayloadStatusEnum::Valid);
-        let cached = node.payload.resolve_payload(id).await?;
-        assert_eq!(cached.block().hash(), built_hash);
 
         let http_error = http
             .request::<Value, _>("engine_getPayloadV5", rpc_params![wire_id])
@@ -241,6 +244,7 @@ async fn derived_payloads_match_and_fence_reorgs_over_both_engine_transports() -
             .await
             .unwrap_err();
         assert_eq!(local_error.as_error_resp().unwrap().code, -38001);
+        assert!(node.payload.resolve_payload(id).await.is_err());
     }
     Ok(())
 }
