@@ -8,8 +8,8 @@
   ],
   "ci": [
     {
-      "id": "rust", "workflow": "rust-ci.yml", "jobs": ["cargo-tests", "clippy", "docs"],
-      "patterns": ["**/*.rs", "**/Cargo.toml", "**/Cargo.lock", "rust-toolchain.toml", ".cargo/**", ".config/nextest.toml", "clippy.toml", "rustfmt.toml", "Justfile", "justfiles/rust.just", "justfiles/contracts.just", "pkg/contracts/src/**", "crates/**/res/**", ".github/workflows/rust-ci.yml"]
+      "id": "rust", "workflow": "rust-ci.yml", "jobs": ["cargo-tests", "clippy", "docs", "quint-models"],
+      "patterns": ["**/*.rs", "**/Cargo.toml", "**/Cargo.lock", "rust-toolchain.toml", ".cargo/**", "scripts/fuzz-flashblock-ingress.sh", "fuzz/seeds/**", "scripts/test-quint-models.sh", "specs/models/**", "crates/payload/src/derived_retry/tests/replays.json", ".config/nextest.toml", "clippy.toml", "rustfmt.toml", "Justfile", "justfiles/rust.just", "justfiles/contracts.just", "pkg/contracts/src/**", "crates/**/res/**", ".github/workflows/rust-ci.yml"]
     },
     {
       "id": "contracts", "workflow": "foundry.yml", "jobs": ["Foundry project"],

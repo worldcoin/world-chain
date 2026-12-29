@@ -25,6 +25,16 @@ docs:
 test *args='':
     RUST_LOG="info" cargo nextest run --workspace $@
 
+# Check publication and derivation schedules using Quint's Rust evaluator.
+[group('test')]
+test-quint-models:
+    bash scripts/test-quint-models.sh
+
+# Run the ingress fuzzer against a disposable corpus.
+[group('test')]
+fuzz-flashblock-ingress output seconds='60':
+    bash scripts/fuzz-flashblock-ingress.sh {{quote(output)}} {{quote(seconds)}}
+
 # Test with flashblocks debug tracing
 [group('test')]
 test-dev *args='':

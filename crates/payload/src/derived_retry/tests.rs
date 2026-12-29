@@ -20,6 +20,8 @@ use tokio::{
     time::timeout,
 };
 
+mod model_replay;
+
 struct Attempt {
     resume: mpsc::Sender<bool>,
     cancelled: oneshot::Receiver<bool>,
@@ -264,6 +266,36 @@ async fn explicit_discard_stops_a_deterministic_build() {
     fixture.wait_until_removed(id).await;
     attempt.resume.send(true).unwrap();
     assert!(attempt.cancelled.await.unwrap());
+}
+
+#[tokio::test]
+async fn explicit_discard_rejects_a_held_reply_from_a_completed_build() {
+    let parent = fixture_block(B256::ZERO, 1, 1);
+    let mut fixture = Fixture::new(std::slice::from_ref(&parent));
+    let (id, attempt) = fixture.build(&parent).await;
+    let first = fixture.handle.resolve_kind(id, PayloadKind::Earliest);
+    let held = fixture.handle.resolve_kind(id, PayloadKind::Earliest);
+    fixture.handle.subscribe().await.unwrap();
+
+    attempt.resume.send(true).unwrap();
+    assert!(!attempt.cancelled.await.unwrap());
+    let payload = timeout(Duration::from_secs(1), first)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        payload.block().hash(),
+        fixture_block(parent.hash(), 2, 2).hash()
+    );
+
+    assert!(fixture.controls.discard(id));
+    fixture.handle.subscribe().await.unwrap();
+    let result = timeout(Duration::from_secs(1), held).await.unwrap();
+    assert!(matches!(
+        result,
+        Some(Err(PayloadBuilderError::MissingPayload))
+    ));
 }
 
 #[tokio::test]

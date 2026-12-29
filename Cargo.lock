@@ -6862,6 +6862,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
+name = "libfuzzer-sys"
+version = "0.4.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2"
+dependencies = [
+ "arbitrary",
+ "cc",
+]
+
+[[package]]
 name = "libgit2-sys"
 version = "0.18.7+1.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16509,6 +16519,18 @@ dependencies = [
  "tokio",
  "tracing",
  "world-chain-chainspec",
+ "world-chain-primitives",
+]
+
+[[package]]
+name = "world-chain-fuzz"
+version = "2.12.0"
+dependencies = [
+ "alloy-eip7928",
+ "alloy-primitives",
+ "alloy-rlp",
+ "blake3",
+ "libfuzzer-sys",
  "world-chain-primitives",
 ]
 

@@ -29,6 +29,7 @@ members = [
     "crates/test-utils",
     "e2e-tests",
     "e2e-tests/e2e-withdrawal",
+    "fuzz",
     "xtask",
 ]
 

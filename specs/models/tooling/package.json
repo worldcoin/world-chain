@@ -1,0 +1,12 @@
+{
+  "name": "world-chain-model-checks",
+  "private": true,
+  "dependencies": {
+    "@informalsystems/quint": "0.33.1"
+  },
+  "overrides": {
+    "@informalsystems/quint": {
+      "tar": "8.0.2"
+    }
+  }
+}

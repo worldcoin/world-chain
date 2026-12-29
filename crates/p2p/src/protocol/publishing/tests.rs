@@ -112,6 +112,74 @@ async fn local_outdated_publication_retains_its_noop_result() {
 }
 
 #[tokio::test]
+async fn delayed_publication_checks_the_wire_predecessor_at_completion() {
+    use alloy_primitives::B256;
+    use world_chain_primitives::primitives::ExecutionPayloadBaseV1;
+
+    let handle = handle();
+    let mut outbound = peer(&handle);
+    for peer in handle.state.lock().peers.values_mut() {
+        peer.send_enabled = true;
+    }
+    let grant = authorization(11);
+    let lease = handle
+        .start_publishing_until(grant, runtime::deadline())
+        .expect("publishing lease");
+    outbound.try_recv().expect("start frame");
+
+    let sign = |index, hash| {
+        let mut frame = FlashblocksPayloadV1 {
+            payload_id: grant.payload_id,
+            index,
+            base: (index == 0).then(|| ExecutionPayloadBaseV1 {
+                timestamp: grant.timestamp,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        frame.diff.block_hash = hash;
+        AuthorizedPayload::new(handle.builder_sk().expect("builder"), grant, frame)
+    };
+    let stale_base = sign(0, B256::repeat_byte(1));
+    let received_hash = B256::repeat_byte(2);
+    // Feed the wire head through the same acceptance path used after peer verification.
+    handle
+        .ctx
+        .publish_frame(&mut handle.state.lock(), sign(0, received_hash), None);
+    outbound.try_recv().expect("accepted base frame");
+
+    assert_eq!(
+        handle.publish_after_received_prefix(stale_base, Some(&lease), None),
+        Err(FlashblocksP2PError::StaleControlMessage)
+    );
+    assert_eq!(
+        handle.received_prefix_head(grant.payload_id, grant.timestamp),
+        Some((0, received_hash))
+    );
+    assert!(outbound.try_recv().is_err());
+
+    let next_hash = B256::repeat_byte(3);
+    let successor = sign(1, next_hash);
+    assert_eq!(
+        handle.publish_after_received_prefix(
+            successor.clone(),
+            Some(&lease),
+            Some(B256::repeat_byte(1)),
+        ),
+        Err(FlashblocksP2PError::StaleControlMessage)
+    );
+    assert!(outbound.try_recv().is_err());
+    handle
+        .publish_after_received_prefix(successor, Some(&lease), Some(received_hash))
+        .expect("current predecessor permits publication");
+    assert_eq!(
+        handle.received_prefix_head(grant.payload_id, grant.timestamp),
+        Some((1, next_hash))
+    );
+    outbound.try_recv().expect("successor frame");
+}
+
+#[tokio::test]
 async fn discarded_local_slot_rejects_late_publication_and_restart() {
     let handle = handle();
     let abandoned = authorization(10);

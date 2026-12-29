@@ -17,6 +17,23 @@ Run `cargo nextest run --locked -p world-chain -E 'test(embedded_)'` for the emb
 
 See [run modes and configuration](support/embedded-kona-devnet.md) for follower and sequencer setup, and [the fleet runbook](support/embedded-kona-ha.md) for live admission and recovery.
 
+### Protocol and execution tests
+
+| Check | Local command |
+| --- | --- |
+| Flashblock publication, derived payload retry, and fleet admission models | `just test-quint-models` |
+| Serial execution versus parallel BAL validation with fixed and generated Flashblock partitions | `cargo nextest run --locked -p world-chain-tests -E 'test(fuzz::bal)'` |
+| Synthetic Flashblock ingress corpus and truncation replay | `cargo nextest run --locked -p world-chain-fuzz` |
+| Coverage-guided Flashblock ingress with AddressSanitizer | `just fuzz-flashblock-ingress /tmp/world-chain-fuzz-new 60` |
+
+Use the [pinned Quint toolchain](../specs/models/README.md) for model runs. The BAL property uses 32 generated cases and a fixed seed by default. Set `PROPTEST_CASES` and `PROPTEST_RNG_SEED` to explore more cases or replay a failure.
+
+The ingress runner requires `cargo-fuzz` 0.13.2 on the pinned Rust nightly and a new output directory. It uses synthetic signed frames to exercise lazy parsing and decoding after authentication. The input cap is 64 KiB for this target. The workspace P2P suite separately exercises its network frame bounds. To replay a saved crashing input, pass the file in place of the corpus directory to `cargo fuzz run --features libfuzzer flashblock_ingress`.
+
+After an intentional wire-format change, regenerate the synthetic seed files with `cargo run --locked -p world-chain-fuzz --bin write_flashblock_corpus -- fuzz/seeds/flashblock_ingress`. The workspace tests compare those files with the fixture generator.
+
+The Rust CI workflow checks the fixed models and workspace regressions on PRs. Its scheduled jobs run longer model simulations with a run-specific seed and fuzz ingress for five minutes on the default branch. The fuzz job retains its log and failing input when available. Convert a confirmed finding into a regression at the affected implementation boundary, with a working control for recovery or normal progress.
+
 ## Project Structure
 
 ```
