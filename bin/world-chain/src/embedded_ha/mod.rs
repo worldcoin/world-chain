@@ -25,7 +25,7 @@ mod kona;
 mod network;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(super) use network::Config;
 

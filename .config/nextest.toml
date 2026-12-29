@@ -41,5 +41,5 @@ fail-fast = false
 failure-output = "immediate-final"
 
 [[profile.ci.overrides]]
-filter = 'package(world-chain-tests) - test(/acceptance_tests::/) - test(/^fuzz::/)'
+filter = 'package(world-chain-tests) - test(/acceptance_tests::/) - test(/^fuzz::/) - test(=it::testsuite::test_reverted_pbh_bundles_are_excluded)'
 retries = { backoff = "exponential", count = 2, delay = "2s", jitter = true }

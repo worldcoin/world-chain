@@ -207,6 +207,12 @@ async fn actual_role_clients_pair_with_the_pinned_runtime() {
             Err(Error::Remote { code: -32001, .. })
         ));
     }
+    let (fresh, wire) = transactions().remove(0);
+    let signature = pbh
+        .sign(&fresh, deadline())
+        .await
+        .expect("enrolled transaction after policy denials");
+    assert_eq!(fresh.into_signed(signature).encoded_2718(), wire.as_ref());
     assert_eq!(
         publication
             .sign(&[0xc1, 1], &authorization, tokio::time::Instant::now())

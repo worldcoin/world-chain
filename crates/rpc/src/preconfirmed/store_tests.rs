@@ -313,6 +313,98 @@ fn snapshot_pages_are_immutable_then_replay_live_updates_without_gaps() {
 }
 
 #[test]
+fn slow_reader_replays_handover_promotion_and_reorg_at_every_page_boundary() {
+    use LogEventKind::{Canonical, Preconfirmed, Removed, Snapshot};
+
+    for limit in 1..=7 {
+        let store = store(FeedLimits::default());
+        store
+            .apply_validated(block(1, 0, &[1, 2, 3]), Instant::now())
+            .unwrap();
+        let mut page = store
+            .query(
+                Filter::new(),
+                QueryOptions {
+                    cursor: None,
+                    limit: Some(limit),
+                },
+            )
+            .unwrap();
+
+        store
+            .apply_validated(block(1, 1, &[1, 2, 3, 4]), Instant::now())
+            .unwrap();
+        store
+            .apply_validated(block(2, 0, &[5, 6]), Instant::now())
+            .unwrap();
+        let sealed = canonical(block(2, 1, &[5, 6, 7]));
+        let old_head = CanonicalCheckpoint {
+            number: 11,
+            hash: sealed.view.block_hash,
+        };
+        store
+            .apply_canonical(vec![], vec![sealed.clone()], old_head)
+            .unwrap();
+        let alternative = canonical(block(3, 0, &[8]));
+        let replacement = CanonicalCheckpoint {
+            number: 11,
+            hash: alternative.view.block_hash,
+        };
+        store
+            .apply_canonical(vec![sealed], vec![alternative], replacement)
+            .unwrap();
+
+        let mut follow = block(4, 0, &[9]);
+        follow.view.parent_hash = replacement.hash;
+        follow.view.block_number = 12;
+        follow.logs[0].log.block_number = Some(12);
+        store.apply_validated(follow, Instant::now()).unwrap();
+
+        let mut observed = Vec::new();
+        for _ in 0..24 {
+            for event in &page.events {
+                for log in &event.logs {
+                    assert_eq!(log.log.removed, event.kind == Removed);
+                    observed.push((event.kind, log.event_id.0[31], event.reason));
+                }
+            }
+            let next = poll(&store, &page.cursor, Some(limit));
+            if next.events.is_empty() {
+                assert!(!next.has_more);
+                assert_eq!(next.canonical, replacement);
+                break;
+            }
+            assert_ne!(page.cursor, next.cursor, "limit {limit}");
+            page = next;
+        }
+        assert_eq!(
+            observed,
+            [
+                (Snapshot, 1, None),
+                (Snapshot, 2, None),
+                (Snapshot, 3, None),
+                (Preconfirmed, 4, None),
+                (Removed, 1, Some(ResetReason::PayloadReplaced)),
+                (Removed, 2, Some(ResetReason::PayloadReplaced)),
+                (Removed, 3, Some(ResetReason::PayloadReplaced)),
+                (Removed, 4, Some(ResetReason::PayloadReplaced)),
+                (Preconfirmed, 5, None),
+                (Preconfirmed, 6, None),
+                (Canonical, 5, None),
+                (Canonical, 6, None),
+                (Canonical, 7, None),
+                (Removed, 5, Some(ResetReason::CanonicalReorg)),
+                (Removed, 6, Some(ResetReason::CanonicalReorg)),
+                (Removed, 7, Some(ResetReason::CanonicalReorg)),
+                (Canonical, 8, None),
+                (Preconfirmed, 9, None),
+            ],
+            "limit {limit}"
+        );
+    }
+}
+
+#[test]
 fn snapshot_captured_before_an_update_can_be_retained_without_evicting_newer_views() {
     for max_snapshot_pages in [1, 2] {
         let store = store(FeedLimits {

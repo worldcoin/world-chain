@@ -436,6 +436,61 @@ async fn test_reverted_pbh_bundles_are_excluded() -> eyre::Result<()> {
         assert!(node.inner.provider.receipt_by_hash(hash)?.is_none());
     }
     assert_eq!(payload.block().body().transactions.len(), 1);
+
+    let (successor, successor_hash) = create_priority_transaction(0, 1, 0, 30_000, 1).await?;
+    assert_eq!(node.rpc.inject_tx(successor).await?, successor_hash);
+    let wallet = EthereumWallet::from(signer(0));
+    let mut replacement_request = tx(chain_id, None, 0, Address::ZERO, 30_000);
+    replacement_request.max_fee_per_gas = Some(envelope.max_fee_per_gas());
+    replacement_request.max_priority_fee_per_gas = envelope.max_priority_fee_per_gas();
+    let underpriced = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        replacement_request.clone(),
+        &wallet,
+    )
+    .await?;
+    let error = node
+        .rpc
+        .inject_tx(underpriced.encoded_2718().into())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("replacement transaction underpriced")
+    );
+    replacement_request.max_fee_per_gas = Some(envelope.max_fee_per_gas() * 2 + 1);
+    replacement_request.max_priority_fee_per_gas =
+        envelope.max_priority_fee_per_gas().map(|fee| fee * 2 + 1);
+    let replacement = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        replacement_request,
+        &wallet,
+    )
+    .await?;
+    let replacement_hash = *replacement.tx_hash();
+    assert_eq!(
+        node.rpc
+            .inject_tx(replacement.encoded_2718().into())
+            .await?,
+        replacement_hash
+    );
+    let recovered = node.advance_block().await?;
+    let transactions = &recovered.block().body().transactions;
+    assert_eq!(
+        transactions
+            .iter()
+            .map(|tx| *tx.tx_hash())
+            .collect::<Vec<_>>(),
+        [replacement_hash, successor_hash]
+    );
+    for hash in [replacement_hash, successor_hash] {
+        assert!(
+            node.inner
+                .provider
+                .receipt_by_hash(hash)?
+                .expect("included transaction")
+                .status()
+        );
+    }
     Ok(())
 }
 

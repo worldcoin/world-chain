@@ -1,5 +1,7 @@
 mod channel;
 mod journal;
+#[cfg(test)]
+mod tests;
 mod transaction;
 
 use std::{
@@ -78,6 +80,30 @@ pub(super) struct Batcher {
     state: Option<State>,
     observed_l1: Option<BlockNumHash>,
     last_broadcast: Option<(B256, Instant)>,
+}
+
+#[derive(Clone, Copy)]
+enum ChannelSlot {
+    Active,
+    Recovering(usize),
+}
+
+impl ChannelSlot {
+    fn get(self, state: &State) -> Result<&ActiveChannel> {
+        match self {
+            Self::Active => state.active.as_ref(),
+            Self::Recovering(index) => state.recovering.get(index),
+        }
+        .ok_or_else(|| unsafe_state("batch channel unavailable"))
+    }
+
+    fn get_mut(self, state: &mut State) -> Result<&mut ActiveChannel> {
+        match self {
+            Self::Active => state.active.as_mut(),
+            Self::Recovering(index) => state.recovering.get_mut(index),
+        }
+        .ok_or_else(|| unsafe_state("batch channel unavailable"))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -337,8 +363,8 @@ impl Batcher {
             .map_err(|error| unsafe_state(format!("persist batcher journal: {error:#}")))
     }
 
-    fn update_backpressure(&self, published: BlockNumHash, latest: BlockNumHash) {
-        let backlog = latest.number.saturating_sub(published.number);
+    fn update_backpressure(&self, covered: u64, latest: BlockNumHash) {
+        let backlog = latest.number.saturating_sub(covered);
         metrics::gauge!("worldchain.batcher.unpublished_blocks").set(backlog as f64);
         let paused = *self.pause.borrow();
         let limit = if paused {
@@ -359,13 +385,16 @@ impl Batcher {
         latest: BlockNumHash,
         safe: BlockNumHash,
     ) -> Result<()> {
-        self.update_backpressure(state.published(), latest);
+        self.update_backpressure(state.published().number.max(safe.number), latest);
         let (l1_tip, l1_time) = self.l1_block(BlockNumberOrTag::Latest).await?;
         let (l1_finalized, _) = self.l1_block(BlockNumberOrTag::Finalized).await?;
-        if !self.reconcile(state, l1_tip, l1_finalized, safe).await? {
+        if !self
+            .reconcile(state, l1_tip, l1_finalized, safe, latest)
+            .await?
+        {
             return Ok(());
         }
-        self.update_backpressure(state.published(), latest);
+        self.update_backpressure(state.published().number.max(safe.number), latest);
 
         if state.active.is_none() {
             if let Some(recovered) = state.recovering.pop_front() {
@@ -377,7 +406,7 @@ impl Batcher {
                     ));
                 }
                 let parent = state.published();
-                if parent.number >= latest.number {
+                if parent.number >= latest.number || parent.number < safe.number {
                     return Ok(());
                 }
                 let channel = self.build_channel(parent, latest, l1_tip).await?;
@@ -423,7 +452,9 @@ impl Batcher {
             .blocks
             .last()
             .ok_or_else(|| unsafe_state("active batch has no blocks"))?;
-        let canonical = self.l2_canonical(active.parent).await? && self.l2_canonical(last).await?;
+        let canonical = last.number <= latest.number
+            && self.l2_canonical(active.parent).await?
+            && self.l2_canonical(last).await?;
         let expired = l1_tip.number.saturating_add(CONSENSUS_MARGIN)
             >= active
                 .first_epoch
@@ -439,48 +470,60 @@ impl Batcher {
             self.discard_obsolete(state).await?;
             return Ok(());
         }
-        self.submit_frame(state, false).await?;
+        self.submit_frame(state, ChannelSlot::Active, false).await?;
         Ok(())
     }
 
     async fn discard_obsolete(&mut self, state: &mut State) -> Result<bool> {
-        let Some(active) = &mut state.active else {
-            return Ok(true);
-        };
-        if !active.abandoned {
-            active.abandoned = true;
+        let mut discarded = 0;
+        for channel in state.active.iter_mut().chain(state.recovering.iter_mut()) {
+            if !channel.abandoned {
+                channel.abandoned = true;
+                discarded += 1;
+            }
+        }
+        if discarded > 0 {
             self.save(state).await?;
-            metrics::counter!("worldchain.batcher.discarded_channels").increment(1);
-            warn!(target: "world_chain::batcher", "Discarding obsolete L2 batch channel");
+            metrics::counter!("worldchain.batcher.discarded_channels").increment(discarded);
+            warn!(target: "world_chain::batcher", discarded, "Discarding obsolete L2 batch channels");
         }
-        let active = state
+        // Keep all channel parents until the entire obsolete suffix has settled its nonces.
+        let slots = state
             .active
-            .as_mut()
-            .ok_or_else(|| unsafe_state("obsolete batch unavailable"))?;
-        if active.pending.is_none()
-            && let Some(replay) = active.replay.pop_front()
-        {
-            active.pending = Some(replay);
+            .iter()
+            .map(|_| ChannelSlot::Active)
+            .chain((0..state.recovering.len()).map(ChannelSlot::Recovering))
+            .collect::<Vec<_>>();
+        for slot in slots {
+            let channel = slot.get_mut(state)?;
+            if channel.pending.is_none()
+                && let Some(replay) = channel.replay.pop_front()
+            {
+                channel.pending = Some(replay);
+                self.save(state).await?;
+            }
+            if slot.get(state)?.pending.is_some() {
+                let status = self.submit_frame(state, slot, true).await?;
+                if status == PendingStatus::Waiting || !slot.get(state)?.replay.is_empty() {
+                    return Ok(false);
+                }
+            }
+        }
+        if state.active.is_some() || !state.recovering.is_empty() {
+            state.active = None;
+            state.recovering.clear();
             self.save(state).await?;
         }
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|active| active.pending.is_some())
-            && self.submit_frame(state, true).await? == PendingStatus::Waiting
-        {
-            return Ok(false);
-        }
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|active| !active.replay.is_empty())
-        {
-            return Ok(false);
-        }
-        state.active = None;
-        self.save(state).await?;
         Ok(true)
+    }
+
+    async fn rebase_idle(&mut self, state: &mut State, safe: BlockNumHash) -> Result<()> {
+        ensure!(
+            safe.hash != B256::ZERO && self.l2_canonical(safe).await?,
+            "waiting for the current L2 safe head"
+        );
+        state.anchor = safe;
+        self.save(state).await
     }
 
     async fn reconcile(
@@ -489,7 +532,14 @@ impl Batcher {
         l1_tip: BlockNumHash,
         finalized: BlockNumHash,
         safe: BlockNumHash,
+        latest: BlockNumHash,
     ) -> Result<bool> {
+        if state.is_idle() {
+            if safe != state.anchor {
+                self.rebase_idle(state, safe).await?;
+            }
+            return Ok(true);
+        }
         let l1_changed = match self.observed_l1 {
             Some(previous) if previous == l1_tip => false,
             Some(previous) if previous.number < l1_tip.number => {
@@ -497,28 +547,9 @@ impl Batcher {
             }
             _ => true,
         };
-        if !self.l2_canonical(state.anchor).await? {
-            return Err(unsafe_state(
-                "batcher checkpoint no longer belongs to canonical L2",
-            ));
-        }
-        let mut keep_l2 = state.completed.len();
-        for channel in state.completed.iter().rev() {
-            if self.l2_canonical(channel.last()?).await? {
-                break;
-            }
-            keep_l2 -= 1;
-        }
-        if keep_l2 != state.completed.len() {
-            if !self.discard_obsolete(state).await? {
-                return Ok(false);
-            }
-            state.recovering.clear();
-            state.completed.truncate(keep_l2);
-            self.save(state).await?;
-            warn!(target: "world_chain::batcher", height = state.published().number, "Discarded superseded L2 batch journal");
-        }
-        if l1_changed {
+        let anchor_replaced =
+            state.anchor.number > latest.number || !self.l2_canonical(state.anchor).await?;
+        if l1_changed || anchor_replaced {
             let mut keep_l1 = state.completed.len();
             for channel in state.completed.iter().rev() {
                 let last = channel
@@ -549,16 +580,57 @@ impl Batcher {
                 self.last_broadcast = None;
                 self.save(state).await?;
                 info!(target: "world_chain::batcher", height = state.published().number, "Requeued channels after L1 reorg");
-            } else if let Some(active) = &mut state.active {
-                let keep = self.canonical_inclusion_prefix(active).await?;
-                if keep != active.included.len() {
-                    active.rewind_l1(keep);
+            } else {
+                let mut rewound = false;
+                for channel in state.active.iter_mut().chain(state.recovering.iter_mut()) {
+                    let keep = self.canonical_inclusion_prefix(channel).await?;
+                    if keep != channel.included.len() {
+                        channel.rewind_l1(keep);
+                        rewound = true;
+                    }
+                }
+                if rewound {
                     self.last_broadcast = None;
                     self.save(state).await?;
                 }
             }
         }
         self.observed_l1 = Some(l1_tip);
+
+        let mut keep_l2 = 0;
+        if !anchor_replaced {
+            keep_l2 = state.completed.len();
+            for channel in state.completed.iter().rev() {
+                let last = channel.last()?;
+                if last.number <= latest.number && self.l2_canonical(last).await? {
+                    break;
+                }
+                keep_l2 -= 1;
+            }
+        }
+        if anchor_replaced || keep_l2 != state.completed.len() {
+            if !self.discard_obsolete(state).await? {
+                return Ok(false);
+            }
+            state.completed.truncate(keep_l2);
+            if anchor_replaced {
+                self.rebase_idle(state, safe).await?;
+            } else {
+                self.save(state).await?;
+            }
+            warn!(target: "world_chain::batcher", height = state.published().number, "Discarded superseded L2 batch journal");
+        }
+        let abandoned = state
+            .active
+            .as_ref()
+            .is_some_and(|channel| channel.abandoned)
+            || state
+                .recovering
+                .front()
+                .is_some_and(|channel| channel.abandoned);
+        if abandoned && !self.discard_obsolete(state).await? {
+            return Ok(false);
+        }
 
         let mut retire = 0;
         for channel in &state.completed {
@@ -575,6 +647,9 @@ impl Batcher {
             state.anchor = state.completed[retire - 1].last()?;
             state.completed.drain(..retire);
             self.save(state).await?;
+        }
+        if state.is_idle() && safe != state.anchor {
+            self.rebase_idle(state, safe).await?;
         }
         Ok(true)
     }
@@ -689,11 +764,12 @@ impl Batcher {
         Ok(canonical)
     }
 
-    async fn observe_pending(&mut self, state: &mut State) -> Result<PendingStatus> {
-        let active = state
-            .active
-            .as_ref()
-            .ok_or_else(|| unsafe_state("active batch unavailable"))?;
+    async fn observe_pending(
+        &mut self,
+        state: &mut State,
+        slot: ChannelSlot,
+    ) -> Result<PendingStatus> {
+        let active = slot.get(state)?;
         let Some(pending) = &active.pending else {
             return Ok(PendingStatus::Missing);
         };
@@ -721,10 +797,7 @@ impl Batcher {
                 if !receipt.status() {
                     return Err(unsafe_state("batch transaction reverted on canonical L1"));
                 }
-                let active = state
-                    .active
-                    .as_mut()
-                    .ok_or_else(|| unsafe_state("active batch unavailable"))?;
+                let active = slot.get_mut(state)?;
                 let transaction = active
                     .pending
                     .take()
@@ -754,17 +827,15 @@ impl Batcher {
     async fn submit_frame(
         &mut self,
         state: &mut State,
+        slot: ChannelSlot,
         cancellation: bool,
     ) -> Result<PendingStatus> {
         self.check_inbox_authority().await?;
-        let status = self.observe_pending(state).await?;
+        let status = self.observe_pending(state, slot).await?;
         if status == PendingStatus::Included || status == PendingStatus::Missing && cancellation {
             return Ok(status);
         }
-        let active = state
-            .active
-            .as_ref()
-            .ok_or_else(|| unsafe_state("active batch unavailable"))?;
+        let active = slot.get(state)?;
         let frame = active
             .frames
             .get(active.included.len())
@@ -807,29 +878,20 @@ impl Batcher {
                 .as_ref()
                 .is_some_and(|pending| pending.attempts.is_empty())
         {
-            let active = state
-                .active
-                .as_mut()
-                .ok_or_else(|| unsafe_state("obsolete batch unavailable"))?;
+            let active = slot.get_mut(state)?;
             active.pending = None;
             self.save(state).await?;
             return Ok(PendingStatus::Missing);
         }
         if self.quorum.is_some() && active.pending.is_none() {
-            let active = state
-                .active
-                .as_mut()
-                .ok_or_else(|| unsafe_state("active batch unavailable"))?;
+            let active = slot.get_mut(state)?;
             active.pending = Some(PendingTransaction {
                 nonce,
                 attempts: Vec::new(),
             });
             self.save(state).await?;
         }
-        let active = state
-            .active
-            .as_ref()
-            .ok_or_else(|| unsafe_state("active batch unavailable"))?;
+        let active = slot.get(state)?;
         let frame = active
             .frames
             .get(active.included.len())
@@ -851,10 +913,7 @@ impl Batcher {
             || self.check_lease(),
         )
         .await?;
-        let active = state
-            .active
-            .as_ref()
-            .ok_or_else(|| unsafe_state("active batch unavailable"))?;
+        let active = slot.get(state)?;
         let last = *active
             .blocks
             .last()
@@ -864,10 +923,7 @@ impl Batcher {
                 || self.l2_canonical(active.parent).await? && self.l2_canonical(last).await?,
             "L2 canonical chain changed during batch signing"
         );
-        let active = state
-            .active
-            .as_mut()
-            .ok_or_else(|| unsafe_state("active batch unavailable"))?;
+        let active = slot.get_mut(state)?;
         let hash = attempt.hash;
         let wire = attempt.wire.clone();
         let pending = active.pending.get_or_insert_with(|| PendingTransaction {

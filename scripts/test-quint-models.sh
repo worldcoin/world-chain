@@ -25,6 +25,7 @@ check_model() {
 check_model flashblock_publication fenced uniqueIndices keptWorkBounded
 check_model derived_payload_retry fenced singleBuildPerJob workBounded
 check_model fleet_admission authorizedAtValidBoundary finalRequiresJointQuorum expansionRequiresAuthorization
+check_model recovery_fencing pendingRetained orderedSettlement authorizedSubmissions
 
 trace_dir=$(mktemp -d)
 trap 'rm -rf -- "$trace_dir"' EXIT

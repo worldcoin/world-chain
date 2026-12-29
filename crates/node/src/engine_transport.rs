@@ -366,4 +366,73 @@ mod tests {
         }
         assert_eq!(pending.load(Ordering::SeqCst), 0);
     }
+
+    #[tokio::test]
+    async fn cancellation_under_saturation_recovers_without_dispatching_denied_methods() {
+        use tokio::sync::Semaphore;
+
+        let started = Arc::new(Semaphore::new(0));
+        let unauthorized = Arc::new(AtomicUsize::new(0));
+        let mut rpc = RpcModule::new(());
+        let entered = started.clone();
+        rpc.register_async_method("eth_getBlockByHash", move |_, _, _| {
+            let entered = entered.clone();
+            async move {
+                entered.add_permits(1);
+                std::future::pending::<()>().await;
+            }
+        })
+        .unwrap();
+        let invocations = unauthorized.clone();
+        rpc.register_method("admin_stopSequencer", move |_, _, _| {
+            invocations.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        rpc.register_method("eth_getBlockByNumber", |params, _, _| {
+            params.one::<String>()
+        })
+        .unwrap();
+
+        let client = LocalEngine::client(rpc.into(), Duration::from_secs(10));
+        let mut requests = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT {
+            let client = client.clone();
+            requests.push(tokio::spawn(async move {
+                client.request::<_, ()>("eth_getBlockByHash", ()).await
+            }));
+        }
+        let _entered = timeout(
+            Duration::from_secs(2),
+            started.acquire_many(MAX_IN_FLIGHT as u32),
+        )
+        .await
+        .expect("all slots occupied")
+        .unwrap();
+        let busy = client
+            .request::<_, String>("eth_getBlockByNumber", ("safe",))
+            .await
+            .unwrap_err();
+        assert!(busy.to_string().contains("local Engine API is busy"));
+
+        let cancelled = requests.pop().unwrap();
+        cancelled.abort();
+        assert!(cancelled.await.unwrap_err().is_cancelled());
+        let denied = client
+            .request::<_, ()>("admin_stopSequencer", ())
+            .await
+            .unwrap_err();
+        assert!(denied.to_string().contains("outside the local Engine API"));
+        assert_eq!(unauthorized.load(Ordering::SeqCst), 0);
+        let safe: String = client
+            .request("eth_getBlockByNumber", ("safe",))
+            .await
+            .unwrap();
+        assert_eq!(safe, "safe");
+        for request in &requests {
+            request.abort();
+        }
+        for request in requests {
+            assert!(request.await.unwrap_err().is_cancelled());
+        }
+    }
 }

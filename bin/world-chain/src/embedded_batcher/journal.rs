@@ -122,6 +122,10 @@ impl State {
             .unwrap_or(self.anchor)
     }
 
+    pub fn is_idle(&self) -> bool {
+        self.completed.is_empty() && self.active.is_none() && self.recovering.is_empty()
+    }
+
     pub fn frame_count(&self) -> usize {
         self.completed
             .iter()

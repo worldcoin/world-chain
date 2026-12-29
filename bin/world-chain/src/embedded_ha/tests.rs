@@ -15,14 +15,18 @@ use super::*;
 
 const GENESIS: B256 = B256::repeat_byte(0x31);
 
-struct Member {
-    quorum: Quorum,
+pub(crate) struct Member {
+    pub(crate) quorum: Quorum,
     stop: CancellationToken,
     runtime: JoinHandle<Result<()>>,
 }
 
 impl Member {
-    async fn start(root: &Path, config: &Value, id: u64) -> Result<Self> {
+    pub(crate) fn id(&self) -> u64 {
+        self.quorum.id
+    }
+
+    pub(crate) async fn start(root: &Path, config: &Value, id: u64) -> Result<Self> {
         Self::start_with_head(root, config, id, Some(GENESIS)).await
     }
 
@@ -49,14 +53,14 @@ impl Member {
         })
     }
 
-    async fn stop(self) -> Result<()> {
+    pub(crate) async fn stop(self) -> Result<()> {
         self.stop.cancel();
         self.runtime.await??;
         Ok(())
     }
 }
 
-fn certificates(root: &Path) -> Result<Value> {
+pub(crate) fn certificates(root: &Path) -> Result<Value> {
     let mut ca = CertificateParams::new(Vec::new())?;
     ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
@@ -94,7 +98,7 @@ fn certificates(root: &Path) -> Result<Value> {
     Ok(json!({"peers":peers,"voters":[1,2,3],"ca":"ca.pem"}))
 }
 
-async fn wait_for_leader(members: &[Member]) -> Result<u64> {
+pub(crate) async fn wait_for_leader(members: &[Member]) -> Result<u64> {
     timeout(Duration::from_secs(8), async {
         loop {
             let holders: Vec<_> = members
@@ -516,6 +520,111 @@ async fn execution_lag_allows_voting_but_prevents_write_authority() -> Result<()
             .map(|(position, _)| position),
         Some(position)
     );
+    for member in members {
+        member.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn conflicting_execution_view_cannot_fence_or_replay_an_old_writer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = certificates(root.path())?;
+    let mut members = Vec::new();
+    for id in 1..=3 {
+        members.push(Member::start(root.path(), &config, id).await?);
+    }
+    let writer = wait_for_leader(&members).await?;
+    let index = members
+        .iter()
+        .position(|member| member.quorum.id == writer)
+        .unwrap();
+    let leader = &members[index].quorum;
+    let previous_fence = leader.lease().unwrap().fence;
+    let committed = SealedPayload {
+        number: 1,
+        hash: B256::repeat_byte(0x49),
+        parent: GENESIS,
+        envelope: to_raw_value(&json!({"fixture": 1}))?,
+    };
+    leader.seal(committed.clone()).await?;
+    let checkpoint = to_raw_value(&json!({"pendingNonce": 44}))?;
+    let position = leader.checkpoint(None, checkpoint.clone()).await?;
+    let contradictory_head = B256::repeat_byte(0x50);
+    for member in &members {
+        member.quorum.set_execution_head(Some(contradictory_head));
+    }
+    members.swap_remove(index).stop().await?;
+
+    timeout(Duration::from_secs(8), async {
+        while members.iter().all(|member| member.quorum.execution_ready()) {
+            assert!(members.iter().all(|member| member.quorum.lease().is_none()));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert!(members.iter().all(|member| member.quorum.lease().is_none()));
+
+    for member in &members {
+        member.quorum.set_execution_head(Some(committed.hash));
+    }
+    let writer = wait_for_leader(&members).await?;
+    let leader = &members
+        .iter()
+        .find(|member| member.quorum.id == writer)
+        .unwrap()
+        .quorum;
+    let next = SealedPayload {
+        number: 2,
+        hash: B256::repeat_byte(0x51),
+        parent: committed.hash,
+        envelope: to_raw_value(&json!({"fixture": 2}))?,
+    };
+    assert_eq!(
+        leader
+            .write_entry(Command::Seal {
+                fence: previous_fence,
+                payload: next.clone(),
+            })
+            .await?
+            .data,
+        Applied::StaleFence
+    );
+    assert_eq!(
+        leader
+            .write_entry(Command::Checkpoint {
+                fence: previous_fence,
+                previous: Some(position),
+                journal: checkpoint.clone(),
+            })
+            .await?
+            .data,
+        Applied::StaleFence
+    );
+
+    let epoch = leader.epoch().unwrap();
+    let (observed, restored) = leader.load_batch_checkpoint(epoch).await?.unwrap();
+    assert_eq!(observed, position);
+    assert_eq!(restored.get(), checkpoint.get());
+    leader.seal(next.clone()).await?;
+    let new_checkpoint = leader
+        .checkpoint(Some(position), to_raw_value(&json!({"pendingNonce": 45}))?)
+        .await?;
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let mut all_applied = true;
+            for member in &members {
+                let state = member.quorum.store.state().await?.fleet;
+                all_applied &= state.payloads.back().map(|payload| payload.hash) == Some(next.hash)
+                    && state.batch.map(|batch| batch.position) == Some(new_checkpoint);
+            }
+            if all_applied {
+                return Ok::<_, eyre::Report>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
     for member in members {
         member.stop().await?;
     }

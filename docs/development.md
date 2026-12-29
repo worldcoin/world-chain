@@ -32,7 +32,7 @@ The ingress runner requires `cargo-fuzz` 0.13.2 on the pinned Rust nightly and a
 
 After an intentional wire-format change, regenerate the synthetic seed files with `cargo run --locked -p world-chain-fuzz --bin write_flashblock_corpus -- fuzz/seeds/flashblock_ingress`. The workspace tests compare those files with the fixture generator.
 
-The Rust CI workflow checks the fixed models and workspace regressions on PRs. Its scheduled jobs run longer model simulations with a run-specific seed and fuzz ingress for five minutes on the default branch. The fuzz job retains its log and failing input when available. Convert a confirmed finding into a regression at the affected implementation boundary, with a working control for recovery or normal progress.
+The Rust CI workflow checks the fixed models and workspace regressions on PRs. Its scheduled jobs run longer model simulations with a run-specific seed and fuzz ingress for five minutes on the default branch. The fuzz job retains its log and failing input when available. See [protocol recovery coverage](protocol-test-coverage.md) for the fault scenarios and qualification boundaries.
 
 ## Project Structure
 
