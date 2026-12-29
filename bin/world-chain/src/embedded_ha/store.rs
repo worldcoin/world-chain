@@ -13,7 +13,7 @@ use openraft::{
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{Applied, FleetState, Position, Types, admission::Proposal};
+use super::{Applied, FleetState, Position, Types, admission::Proposal, recovery::RecoveryHistory};
 
 const METADATA: TableDefinition<&str, &[u8]> = TableDefinition::new("world-chain-ha-metadata-v1");
 const ENTRIES: TableDefinition<u64, &[u8]> = TableDefinition::new("world-chain-ha-entries-v1");
@@ -121,6 +121,18 @@ impl Store {
 
     pub async fn state(&self) -> StorageResult<State> {
         Ok(self.read_meta(STATE).await?.unwrap_or_default())
+    }
+
+    pub(super) async fn recovery_history(&self) -> StorageResult<RecoveryHistory> {
+        #[derive(Deserialize)]
+        struct Summary {
+            fleet: RecoveryHistory,
+        }
+        Ok(self
+            .read_meta::<Summary>(STATE)
+            .await?
+            .map(|summary| summary.fleet)
+            .unwrap_or_default())
     }
 
     pub async fn authorized_expansion(&self) -> StorageResult<Option<Proposal>> {

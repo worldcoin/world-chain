@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use world_chain_node::engine_transport::LocalEngine;
 
 use super::*;
+use alloy_eips::BlockNumHash;
 
 const GENESIS: B256 = B256::repeat_byte(0x31);
 
@@ -196,6 +197,422 @@ fn checkpoint_provider(hash: watch::Receiver<B256>) -> Result<RootProvider<Optim
         rpc.into(),
         Duration::from_secs(1),
     )))
+}
+
+#[derive(Clone)]
+struct CanonicalView {
+    safe: BlockNumHash,
+    latest: BlockNumHash,
+    canonical: Vec<BlockNumHash>,
+}
+
+fn recovery_provider(view: watch::Receiver<CanonicalView>) -> Result<RootProvider<Optimism>> {
+    let mut rpc = RpcModule::new(view);
+    rpc.register_method("eth_getBlockByNumber", |params, view, _| {
+        let (tag, full): (String, bool) = params.parse()?;
+        assert!(!full);
+        let view = view.borrow();
+        let block = match tag.as_str() {
+            "safe" => Some(view.safe),
+            "latest" => Some(view.latest),
+            number => {
+                let number = u64::from_str_radix(number.trim_start_matches("0x"), 16).unwrap();
+                view.canonical
+                    .iter()
+                    .find(|block| block.number == number)
+                    .copied()
+            }
+        };
+        Ok::<_, ErrorObjectOwned>(block.map(|point| {
+            let mut block = Block::<B256> {
+                transactions: BlockTransactions::Hashes(Vec::new()),
+                ..Default::default()
+            };
+            block.header.hash = point.hash;
+            block.header.inner.number = point.number;
+            block
+        }))
+    })?;
+    Ok(RootProvider::new(LocalEngine::client(
+        rpc.into(),
+        Duration::from_secs(1),
+    )))
+}
+
+#[test]
+fn delayed_rebase_cannot_replace_the_same_tip_under_a_new_fence() -> Result<()> {
+    let first = openraft::CommittedLeaderId::new(1, 1);
+    let second = openraft::CommittedLeaderId::new(2, 2);
+    let old_fence = Position::new(first, 1);
+    let new_fence = Position::new(second, 3);
+    let tip = BlockNumHash::new(1, B256::repeat_byte(0x71));
+    let derived = BlockNumHash::new(1, B256::repeat_byte(0x72));
+    let mut fleet = FleetState::default();
+    assert_eq!(
+        fleet.apply(
+            old_fence,
+            Command::FenceAtHead {
+                execution_head: GENESIS
+            }
+        ),
+        Applied::Accepted
+    );
+    assert_eq!(
+        fleet.apply(
+            Position::new(first, 2),
+            Command::Seal {
+                fence: old_fence,
+                payload: SealedPayload {
+                    number: tip.number,
+                    hash: tip.hash,
+                    parent: GENESIS,
+                    envelope: to_raw_value(&json!({"fixture": 1}))?
+                },
+            }
+        ),
+        Applied::Accepted
+    );
+    assert_eq!(
+        fleet.apply(
+            new_fence,
+            Command::FenceAtHead {
+                execution_head: tip.hash
+            }
+        ),
+        Applied::Accepted
+    );
+
+    let mut proof = RecoveryProof {
+        revision: old_fence,
+        tip,
+        canonical: derived,
+        safe: derived,
+    };
+    assert_eq!(
+        fleet.apply(Position::new(second, 4), Command::RebaseUnsafe(proof)),
+        Applied::ExecutionBehind
+    );
+    assert_eq!(fleet.fence, Some(new_fence));
+    assert_eq!(fleet.payloads.back().unwrap().point(), tip);
+    proof.revision = new_fence;
+    let committed = Position::new(second, 5);
+    assert_eq!(
+        fleet.apply(committed, Command::RebaseUnsafe(proof)),
+        Applied::Accepted
+    );
+    assert!(fleet.fence.is_none());
+    assert_eq!(
+        fleet.apply(
+            Position::new(second, 6),
+            Command::FenceAtHead {
+                execution_head: derived.hash
+            }
+        ),
+        Applied::RecoveryRequired
+    );
+    let mut candidate = RecoveredFence {
+        revision: old_fence,
+        checkpoint: derived,
+        execution_head: derived,
+    };
+    assert_eq!(
+        fleet.apply(Position::new(second, 7), Command::FenceRecovered(candidate)),
+        Applied::ExecutionBehind
+    );
+    candidate.revision = committed;
+    let restart = Position::new(second, 8);
+    assert_eq!(
+        fleet.apply(restart, Command::FenceRecovered(candidate)),
+        Applied::Accepted
+    );
+    assert_eq!(fleet.fence, Some(restart));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn derived_reorg_recovers_sequencing_after_writer_loss() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let config = certificates(directory.path())?;
+    let genesis = BlockNumHash::new(0, GENESIS);
+    let old_safe = BlockNumHash::new(1, B256::repeat_byte(0x41));
+    let old_tip = BlockNumHash::new(2, B256::repeat_byte(0x42));
+    let replacement = BlockNumHash::new(1, B256::repeat_byte(0x51));
+    let next = BlockNumHash::new(2, B256::repeat_byte(0x52));
+    let payload = |block: BlockNumHash, parent: BlockNumHash| -> Result<SealedPayload> {
+        Ok(SealedPayload {
+            number: block.number,
+            hash: block.hash,
+            parent: parent.hash,
+            envelope: to_raw_value(&json!({"fixture": block.number}))?,
+        })
+    };
+    let (observed, view) = watch::channel(CanonicalView {
+        safe: genesis,
+        latest: genesis,
+        canonical: vec![genesis],
+    });
+    let mut members = Vec::new();
+    for id in 1..=3 {
+        let member = Member::start(directory.path(), &config, id).await?;
+        member
+            .quorum
+            .attach_execution(recovery_provider(view.clone())?)?;
+        members.push(member);
+    }
+    let id = wait_for_leader(&members).await?;
+    let index = members.iter().position(|member| member.id() == id).unwrap();
+    let writer = &members[index].quorum;
+    let stale = writer.lease().unwrap().fence;
+    writer.seal(payload(old_safe, genesis)?).await?;
+    writer.seal(payload(old_tip, old_safe)?).await?;
+    let pending = to_raw_value(&json!({"pendingNonce": 44}))?;
+    let journal = writer.checkpoint(None, pending.clone()).await?;
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let mut applied = true;
+            for member in &members {
+                let state = member.quorum.store.state().await?.fleet;
+                applied &= state
+                    .batch
+                    .is_some_and(|checkpoint| checkpoint.position == journal);
+            }
+            if applied {
+                return Ok::<_, eyre::Report>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+
+    observed.send_replace(CanonicalView {
+        safe: genesis,
+        latest: replacement,
+        canonical: vec![genesis, replacement],
+    });
+    for member in &members {
+        member.quorum.report_execution_head(None);
+    }
+    members.swap_remove(index).stop().await?;
+    for member in &members {
+        assert!(member.quorum.epoch().is_none());
+        assert_eq!(
+            member
+                .quorum
+                .store
+                .state()
+                .await?
+                .fleet
+                .payloads
+                .back()
+                .unwrap()
+                .hash,
+            old_tip.hash
+        );
+    }
+
+    observed.send_replace(CanonicalView {
+        safe: replacement,
+        latest: replacement,
+        canonical: vec![genesis, replacement],
+    });
+    timeout(Duration::from_secs(8), async {
+        loop {
+            let mut rebased = true;
+            for member in &members {
+                assert!(member.quorum.epoch().is_none());
+                rebased &= member.quorum.store.state().await?.fleet.payloads.is_empty();
+            }
+            if rebased {
+                return Ok::<_, eyre::Report>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .wrap_err("replicate derived safe recovery")??;
+    for member in &members {
+        member.quorum.report_execution_head(Some(replacement.hash));
+    }
+    let id = wait_for_leader(&members).await?;
+    let writer = &members
+        .iter()
+        .find(|member| member.id() == id)
+        .unwrap()
+        .quorum;
+    let (position, state) = writer
+        .load_batch_checkpoint(writer.epoch().unwrap())
+        .await?
+        .unwrap();
+    assert_eq!(position, journal);
+    assert_eq!(state.get(), pending.get());
+    assert_eq!(
+        writer
+            .write_entry(Command::Seal {
+                fence: stale,
+                payload: payload(next, replacement)?
+            })
+            .await?
+            .data,
+        Applied::StaleFence
+    );
+    assert_eq!(
+        writer
+            .write_entry(Command::Checkpoint {
+                fence: stale,
+                previous: Some(journal),
+                journal: pending
+            })
+            .await?
+            .data,
+        Applied::StaleFence
+    );
+    writer.seal(payload(next, replacement)?).await?;
+    assert_eq!(
+        writer
+            .store
+            .state()
+            .await?
+            .fleet
+            .payloads
+            .back()
+            .unwrap()
+            .hash,
+        next.hash
+    );
+    for member in members {
+        member.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn second_safe_reorg_invalidates_a_recovery_fence_during_drain() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut config = certificates(directory.path())?;
+    config["voters"] = json!([1]);
+    let genesis = BlockNumHash::new(0, GENESIS);
+    let original = BlockNumHash::new(1, B256::repeat_byte(0x61));
+    let alternative = BlockNumHash::new(1, B256::repeat_byte(0x62));
+    let newer = BlockNumHash::new(1, B256::repeat_byte(0x63));
+    let next = BlockNumHash::new(2, B256::repeat_byte(0x64));
+    let payload = |block: BlockNumHash, parent: BlockNumHash| -> Result<SealedPayload> {
+        Ok(SealedPayload {
+            number: block.number,
+            hash: block.hash,
+            parent: parent.hash,
+            envelope: to_raw_value(&json!({"fixture": block.number}))?,
+        })
+    };
+    let (observed, view) = watch::channel(CanonicalView {
+        safe: genesis,
+        latest: genesis,
+        canonical: vec![genesis],
+    });
+    let members = [Member::start(directory.path(), &config, 1).await?];
+    let writer = &members[0].quorum;
+    writer.attach_execution(recovery_provider(view)?)?;
+    wait_for_leader(&members).await?;
+    writer.seal(payload(original, genesis)?).await?;
+    observed.send_replace(CanonicalView {
+        safe: genesis,
+        latest: alternative,
+        canonical: vec![genesis, alternative],
+    });
+    assert!(writer.seal(payload(next, alternative)?).await.is_err());
+    assert!(writer.epoch().is_none());
+    writer.try_recover_unsafe().await;
+    assert_eq!(
+        writer
+            .store
+            .state()
+            .await?
+            .fleet
+            .payloads
+            .back()
+            .unwrap()
+            .hash,
+        original.hash
+    );
+
+    observed.send_replace(CanonicalView {
+        safe: BlockNumHash::new(2, B256::repeat_byte(0x65)),
+        latest: next,
+        canonical: vec![genesis, original, next],
+    });
+    writer.try_recover_unsafe().await;
+    assert!(!writer.execution.borrow().recovery_eligible);
+
+    observed.send_replace(CanonicalView {
+        safe: alternative,
+        latest: alternative,
+        canonical: vec![genesis, alternative],
+    });
+    timeout(Duration::from_secs(8), async {
+        while writer
+            .store
+            .state()
+            .await?
+            .fleet
+            .recovery
+            .map(|base| base.safe)
+            != Some(alternative)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, eyre::Report>(())
+    })
+    .await??;
+    writer.report_execution_head(Some(alternative.hash));
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let state = writer.store.state().await?.fleet;
+            assert!(writer.epoch().is_none());
+            if state.recovery.and_then(|base| base.first_parent) == Some(alternative) {
+                assert!(state.fence.is_some());
+                return Ok::<_, eyre::Report>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    observed.send_replace(CanonicalView {
+        safe: newer,
+        latest: newer,
+        canonical: vec![genesis, newer],
+    });
+    timeout(Duration::from_secs(8), async {
+        while writer
+            .store
+            .state()
+            .await?
+            .fleet
+            .recovery
+            .map(|base| base.safe)
+            != Some(newer)
+        {
+            assert!(writer.epoch().is_none());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, eyre::Report>(())
+    })
+    .await??;
+    writer.report_execution_head(Some(newer.hash));
+    wait_for_leader(&members).await?;
+    let fence = writer.lease().unwrap().fence;
+    assert_eq!(
+        writer
+            .write_entry(Command::Seal {
+                fence,
+                payload: payload(next, alternative)?
+            })
+            .await?
+            .data,
+        Applied::ConflictingPayload
+    );
+    writer.seal(payload(next, newer)?).await?;
+    let [member] = members;
+    member.stop().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

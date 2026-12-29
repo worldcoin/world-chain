@@ -2,10 +2,11 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io::Cursor,
     path::Path,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
+use alloy_eips::BlockNumHash;
 use alloy_primitives::B256;
 use alloy_provider::RootProvider;
 use eyre::eyre::{Result, WrapErr, ensure, eyre};
@@ -23,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 mod admission;
 mod kona;
 mod network;
+mod recovery;
 mod store;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -32,6 +34,7 @@ pub(super) use network::Config;
 use self::{
     admission::{Admission, Proposal},
     network::Network,
+    recovery::{RecoveredFence, RecoveryCheckpoint, RecoveryProof},
     store::Store,
 };
 
@@ -44,6 +47,7 @@ const LEASE_WINDOW: Duration = Duration::from_millis(900);
 const TAKEOVER_DRAIN: Duration = Duration::from_millis(1000);
 const QUORUM_DEADLINE: Duration = Duration::from_millis(650);
 const COMMIT_DEADLINE: Duration = Duration::from_secs(3);
+const RECOVERY_POLL: Duration = Duration::from_secs(1);
 
 openraft::declare_raft_types!(
     pub(super) Types:
@@ -64,6 +68,7 @@ pub(super) struct Quorum {
     admission: Option<Admission>,
     membership_change: Arc<Mutex<()>>,
     execution: watch::Sender<ExecutionState>,
+    execution_provider: Arc<OnceLock<RootProvider<Optimism>>>,
 }
 
 pub(super) struct Runtime {
@@ -80,23 +85,35 @@ struct Lease {
     leadership: EligibleLeadership,
 }
 
+#[derive(Clone, Copy)]
+struct PendingFence {
+    position: Position,
+    available_at: Instant,
+    leadership: EligibleLeadership,
+    recovery: Option<RecoveredFence>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EligibleLeadership {
     term: u64,
     execution_generation: u64,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct ExecutionState {
     generation: u64,
     verified_head: Option<B256>,
+    recovery_eligible: bool,
 }
 
 impl Quorum {
     pub fn attach_execution(&self, execution: RootProvider<Optimism>) -> Result<()> {
         if let Some(admission) = &self.admission {
-            admission.attach_execution(execution)?;
+            admission.attach_execution(execution.clone())?;
         }
+        self.execution_provider
+            .set(execution)
+            .map_err(|_| eyre!("local Engine already attached to the fleet"))?;
         Ok(())
     }
 
@@ -308,6 +325,7 @@ impl Quorum {
             admission,
             membership_change: Arc::new(Mutex::new(())),
             execution,
+            execution_provider: Arc::new(OnceLock::new()),
         };
         Ok((
             quorum.clone(),
@@ -328,23 +346,37 @@ impl Quorum {
     }
 
     fn set_execution_head(&self, verified_head: Option<B256>) {
-        let ready = verified_head.is_some();
-        let mut readiness_changed = false;
-        self.execution.send_if_modified(|state| {
-            readiness_changed = state.verified_head.is_some() != ready;
-            if readiness_changed {
-                state.generation = state.generation.wrapping_add(1);
-            }
-            let changed = state.verified_head != verified_head;
+        self.update_execution(|state| {
             state.verified_head = verified_head;
-            changed
+            if verified_head.is_some() {
+                state.recovery_eligible = false;
+            }
         });
-        if readiness_changed {
-            let config = self.raft.runtime_config();
-            config.elect(ready);
-            config.heartbeat(ready);
-            reth_tracing::tracing::info!(target: "world_chain::ha", node = self.id, ready, "Changed execution readiness for fleet leadership");
-        }
+    }
+
+    fn set_recovery_eligible(&self, eligible: bool) {
+        self.update_execution(|state| {
+            state.recovery_eligible = eligible && state.verified_head.is_none();
+        });
+    }
+
+    fn update_execution(&self, update: impl FnOnce(&mut ExecutionState)) {
+        self.execution.send_if_modified(|state| {
+            let previous = *state;
+            update(state);
+            if previous.verified_head.is_some() != state.verified_head.is_some()
+                || previous.recovery_eligible != state.recovery_eligible
+            {
+                state.generation = state.generation.wrapping_add(1);
+                let ready = state.verified_head.is_some() || state.recovery_eligible;
+                let config = self.raft.runtime_config();
+                config.elect(ready);
+                config.heartbeat(ready);
+                reth_tracing::tracing::info!(target: "world_chain::ha", node = self.id,
+                    ready, recovery_only = state.recovery_eligible, "Changed fleet election readiness");
+            }
+            *state != previous
+        });
     }
 
     fn execution_ready(&self) -> bool {
@@ -386,11 +418,24 @@ impl Quorum {
         let lease = self
             .lease()
             .ok_or_else(|| eyre!("sequencing lease unavailable"))?;
-        self.write(Command::Seal {
-            fence: lease.fence,
-            payload,
-        })
-        .await?;
+        let result = self
+            .write_entry(Command::Seal {
+                fence: lease.fence,
+                payload,
+            })
+            .await?;
+        if result.data == Applied::ConflictingPayload
+            && self
+                .lease()
+                .is_some_and(|current| current.fence == lease.fence)
+        {
+            self.set_execution_head(None);
+        }
+        ensure!(
+            result.data == Applied::Accepted,
+            "embedded quorum rejected seal: {:?}",
+            result.data
+        );
         ensure!(
             self.lease()
                 .is_some_and(|current| current.fence == lease.fence),
@@ -448,7 +493,8 @@ async fn maintain_lease(
 ) -> Result<()> {
     let mut timer = interval(QUORUM_POLL);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut fence: Option<(Position, Instant, EligibleLeadership)> = None;
+    let mut fence: Option<PendingFence> = None;
+    let mut recovery_at = Instant::now();
     loop {
         tokio::select! {
             () = shutdown.cancelled() => return Ok(()),
@@ -458,16 +504,28 @@ async fn maintain_lease(
         let expired = lease
             .borrow()
             .is_some_and(|lease| Instant::now() >= lease.deadline);
-        if fence.is_some_and(|(_, _, granted)| Some(granted) != leadership) || expired {
+        if fence.is_some_and(|fence| Some(fence.leadership) != leadership) || expired {
             fence = None;
             lease.send_replace(None);
             metrics::gauge!("worldchain.ha.lease").set(0);
         }
         let Some(leadership) = leadership else {
+            if !quorum.execution_ready() && Instant::now() >= recovery_at {
+                recovery_at = Instant::now() + RECOVERY_POLL;
+                tokio::select! {
+                    () = shutdown.cancelled() => return Ok(()),
+                    () = quorum.try_recover_unsafe() => {},
+                }
+            }
             continue;
         };
         let term = leadership.term;
-        let (position, available_at, _) = match fence {
+        let PendingFence {
+            position,
+            available_at,
+            recovery,
+            ..
+        } = match fence {
             Some(fence) => fence,
             None => {
                 let Some(execution_head) = quorum.execution.borrow().verified_head else {
@@ -475,19 +533,24 @@ async fn maintain_lease(
                 };
                 let result = tokio::select! {
                     () = shutdown.cancelled() => return Ok(()),
-                    result = quorum.write_entry(Command::FenceAtHead { execution_head }) => result,
+                    result = quorum.acquire_fence(execution_head) => result,
                 };
-                let position = match result {
-                    Ok(result) if result.data == Applied::ExecutionBehind => {
+                let (position, recovery) = match result {
+                    Ok((result, _))
+                        if matches!(
+                            result.data,
+                            Applied::ExecutionBehind | Applied::RecoveryRequired
+                        ) =>
+                    {
                         quorum.set_execution_head(None);
                         metrics::counter!("worldchain.ha.fence_execution_behind").increment(1);
                         continue;
                     }
-                    Ok(result)
+                    Ok((result, recovery))
                         if result.data == Applied::Accepted
                             && result.log_id.leader_id.term == term =>
                     {
-                        result.log_id
+                        (result.log_id, recovery)
                     }
                     Ok(_) | Err(_) => {
                         metrics::counter!("worldchain.ha.fence_commit_failed").increment(1);
@@ -495,13 +558,30 @@ async fn maintain_lease(
                     }
                 };
                 // Every previous leader's last successful quorum read began before this commit.
-                let new_fence = (position, Instant::now() + TAKEOVER_DRAIN, leadership);
+                let new_fence = PendingFence {
+                    position,
+                    available_at: Instant::now() + TAKEOVER_DRAIN,
+                    leadership,
+                    recovery,
+                };
                 fence = Some(new_fence);
                 new_fence
             }
         };
         if Instant::now() < available_at {
             continue;
+        }
+        if let Some(expected) = recovery {
+            let proposal = tokio::select! {
+                () = shutdown.cancelled() => return Ok(()),
+                result = timeout(QUORUM_DEADLINE, quorum.proposed_recovery_fence(expected.execution_head.hash)) => result,
+            };
+            if !matches!(proposal, Ok(Ok(Some(current))) if current == expected) {
+                fence = None;
+                quorum.set_execution_head(None);
+                metrics::counter!("worldchain.ha.recovery_fence_invalidated").increment(1);
+                continue;
+            }
         }
 
         // Start the bound before the quorum round so delayed responses cannot extend authority.
@@ -514,6 +594,12 @@ async fn maintain_lease(
             && quorum.eligible_leadership() == Some(leadership)
             && Instant::now() < deadline
         {
+            fence = Some(PendingFence {
+                position,
+                available_at,
+                leadership,
+                recovery: None,
+            });
             if quorum.lease().is_none() {
                 reth_tracing::tracing::info!(target: "world_chain::ha", node = quorum.id, term, "Acquired sequencing lease");
             }
@@ -540,6 +626,8 @@ pub(super) enum Command {
     FenceAtHead {
         execution_head: B256,
     },
+    RebaseUnsafe(RecoveryProof),
+    FenceRecovered(RecoveredFence),
     Seal {
         fence: Position,
         payload: SealedPayload,
@@ -559,6 +647,7 @@ pub(super) enum Command {
 pub(super) enum Applied {
     Accepted,
     ExecutionBehind,
+    RecoveryRequired,
     StaleFence,
     ConflictingPayload,
     StaleCheckpoint,
@@ -587,23 +676,77 @@ struct FleetState {
     batch: Option<BatchCheckpoint>,
     #[serde(default)]
     expansion: Option<Proposal>,
+    #[serde(default)]
+    recovery: Option<RecoveryCheckpoint>,
 }
 
 impl FleetState {
     fn apply(&mut self, position: Position, command: Command) -> Applied {
         match command {
             Command::Fence => {
+                if self.recovery.is_some() {
+                    return Applied::ExecutionBehind;
+                }
                 self.fence = Some(position);
                 Applied::Accepted
             }
             Command::FenceAtHead { execution_head } => {
-                if self
+                if let Some(tip) = self.payloads.back() {
+                    if tip.hash != execution_head {
+                        return Applied::ExecutionBehind;
+                    }
+                } else if self.recovery.is_some() {
+                    return Applied::RecoveryRequired;
+                }
+                self.fence = Some(position);
+                Applied::Accepted
+            }
+            Command::RebaseUnsafe(proof) => {
+                if self.fence.or(self.recovery.map(|base| base.revision)) != Some(proof.revision) {
+                    return Applied::ExecutionBehind;
+                }
+                let current_tip = self
                     .payloads
                     .back()
-                    .is_some_and(|tip| tip.hash != execution_head)
+                    .map(SealedPayload::point)
+                    .or(self.recovery.map(|base| base.safe));
+                let sealed = self
+                    .payloads
+                    .iter()
+                    .map(SealedPayload::point)
+                    .chain(self.recovery.map(|base| base.safe))
+                    .find(|point| point.number == proof.canonical.number);
+                if !matches!((current_tip, sealed), (Some(tip), Some(sealed)) if proof.replaces(tip, sealed))
                 {
                     return Applied::ExecutionBehind;
                 }
+                self.payloads.clear();
+                self.fence = None;
+                self.recovery = Some(RecoveryCheckpoint {
+                    revision: position,
+                    safe: proof.safe,
+                    first_parent: None,
+                });
+                Applied::Accepted
+            }
+            Command::FenceRecovered(RecoveredFence {
+                revision,
+                checkpoint,
+                execution_head,
+            }) => {
+                let Some(recovery) = &mut self.recovery else {
+                    return Applied::ExecutionBehind;
+                };
+                if !self.payloads.is_empty()
+                    || recovery.revision != revision
+                    || recovery.safe != checkpoint
+                    || execution_head.hash == B256::ZERO
+                    || execution_head.number < checkpoint.number
+                    || (execution_head.number == checkpoint.number && execution_head != checkpoint)
+                {
+                    return Applied::ExecutionBehind;
+                }
+                recovery.first_parent = Some(execution_head);
                 self.fence = Some(position);
                 Applied::Accepted
             }
@@ -637,6 +780,13 @@ impl FleetState {
                     {
                         return Applied::ConflictingPayload;
                     }
+                } else if let Some(recovery) = self.recovery
+                    && !recovery.first_parent.is_some_and(|parent| {
+                        parent.hash == payload.parent
+                            && parent.number.checked_add(1) == Some(payload.number)
+                    })
+                {
+                    return Applied::ConflictingPayload;
                 }
                 self.payloads.push_back(payload);
                 while self.payloads.len() > MAX_PAYLOAD_HISTORY
@@ -673,5 +823,11 @@ impl FleetState {
 
     fn matches_fence(&self, fence: Position, position: Position) -> bool {
         self.fence == Some(fence) && fence.leader_id == position.leader_id
+    }
+}
+
+impl SealedPayload {
+    fn point(&self) -> BlockNumHash {
+        BlockNumHash::new(self.number, self.hash)
     }
 }
