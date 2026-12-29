@@ -48,6 +48,10 @@ const TAKEOVER_DRAIN: Duration = Duration::from_millis(1000);
 const QUORUM_DEADLINE: Duration = Duration::from_millis(650);
 const COMMIT_DEADLINE: Duration = Duration::from_secs(3);
 const RECOVERY_POLL: Duration = Duration::from_secs(1);
+const ELECTION_TIMEOUT_MAX_MS: u64 = 1050;
+// OpenRaft can wait for a leader lease, an election timeout, and two extra intervals for a stale log.
+const RECOVERY_HANDOFF: Duration =
+    Duration::from_millis(4 * ELECTION_TIMEOUT_MAX_MS).saturating_add(QUORUM_POLL);
 
 openraft::declare_raft_types!(
     pub(super) Types:
@@ -102,8 +106,11 @@ struct EligibleLeadership {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct ExecutionState {
     generation: u64,
+    reported_head: Option<B256>,
     verified_head: Option<B256>,
     recovery_eligible: bool,
+    // Replay reports require a fresh fencing check while this is set.
+    recheck_after: Option<Instant>,
 }
 
 impl Quorum {
@@ -274,7 +281,7 @@ impl Quorum {
             cluster_name: format!("world-chain-{fleet}"),
             heartbeat_interval: 150,
             election_timeout_min: 650,
-            election_timeout_max: 1050,
+            election_timeout_max: ELECTION_TIMEOUT_MAX_MS,
             install_snapshot_timeout: 3000,
             max_payload_entries: 1,
             replication_lag_threshold: 160,
@@ -345,18 +352,45 @@ impl Quorum {
             .then_some(state.current_term)
     }
 
-    fn set_execution_head(&self, verified_head: Option<B256>) {
+    fn set_execution_head(&self, head: Option<B256>) {
         self.update_execution(|state| {
-            state.verified_head = verified_head;
-            if verified_head.is_some() {
-                state.recovery_eligible = false;
+            state.reported_head = head;
+            if state.recheck_after.is_none() {
+                state.verified_head = head;
             }
         });
     }
 
     fn set_recovery_eligible(&self, eligible: bool) {
         self.update_execution(|state| {
-            state.recovery_eligible = eligible && state.verified_head.is_none();
+            let now = Instant::now();
+            state.recovery_eligible = eligible
+                && state.verified_head.is_none()
+                && state.recheck_after.is_none_or(|retry| now >= retry);
+            if state.recovery_eligible {
+                state.recheck_after.get_or_insert(now);
+            }
+        });
+    }
+
+    fn yield_for_recovery(&self) {
+        let has_peer = self
+            .raft
+            .metrics()
+            .borrow()
+            .membership_config
+            .membership()
+            .voter_ids()
+            .any(|id| id != self.id);
+        self.update_execution(|state| {
+            state.verified_head = None;
+            state.recovery_eligible = false;
+            let wait = if has_peer {
+                RECOVERY_HANDOFF
+            } else {
+                Duration::ZERO
+            };
+            state.recheck_after = Some(Instant::now() + wait);
         });
     }
 
@@ -371,7 +405,7 @@ impl Quorum {
                 let ready = state.verified_head.is_some() || state.recovery_eligible;
                 let config = self.raft.runtime_config();
                 config.elect(ready);
-                config.heartbeat(ready);
+                config.heartbeat(state.verified_head.is_some());
                 reth_tracing::tracing::info!(target: "world_chain::ha", node = self.id,
                     ready, recovery_only = state.recovery_eligible, "Changed fleet election readiness");
             }
@@ -429,7 +463,7 @@ impl Quorum {
                 .lease()
                 .is_some_and(|current| current.fence == lease.fence)
         {
-            self.set_execution_head(None);
+            self.yield_for_recovery();
         }
         ensure!(
             result.data == Applied::Accepted,
@@ -542,7 +576,7 @@ async fn maintain_lease(
                             Applied::ExecutionBehind | Applied::RecoveryRequired
                         ) =>
                     {
-                        quorum.set_execution_head(None);
+                        quorum.yield_for_recovery();
                         metrics::counter!("worldchain.ha.fence_execution_behind").increment(1);
                         continue;
                     }
@@ -578,7 +612,7 @@ async fn maintain_lease(
             };
             if !matches!(proposal, Ok(Ok(Some(current))) if current == expected) {
                 fence = None;
-                quorum.set_execution_head(None);
+                quorum.yield_for_recovery();
                 metrics::counter!("worldchain.ha.recovery_fence_invalidated").increment(1);
                 continue;
             }

@@ -207,10 +207,31 @@ struct CanonicalView {
 }
 
 fn recovery_provider(view: watch::Receiver<CanonicalView>) -> Result<RootProvider<Optimism>> {
-    let mut rpc = RpcModule::new(view);
-    rpc.register_method("eth_getBlockByNumber", |params, view, _| {
+    recovery_provider_with_fault(view, RecoveryRead::Available)
+}
+
+fn recovery_provider_with_fault(
+    view: watch::Receiver<CanonicalView>,
+    fault: RecoveryRead,
+) -> Result<RootProvider<Optimism>> {
+    let mut rpc = RpcModule::new((view, fault));
+    rpc.register_async_method("eth_getBlockByNumber", |params, context, _| async move {
         let (tag, full): (String, bool) = params.parse()?;
         assert!(!full);
+        let (view, fault) = &*context;
+        if tag == "safe" {
+            match fault {
+                RecoveryRead::Error => {
+                    return Err(ErrorObjectOwned::owned(
+                        -32603,
+                        "local Engine unavailable",
+                        None::<()>,
+                    ));
+                }
+                RecoveryRead::Timeout => std::future::pending::<()>().await,
+                RecoveryRead::Available => {}
+            }
+        }
         let view = view.borrow();
         let block = match tag.as_str() {
             "safe" => Some(view.safe),
@@ -237,6 +258,152 @@ fn recovery_provider(view: watch::Receiver<CanonicalView>) -> Result<RootProvide
         rpc.into(),
         Duration::from_secs(1),
     )))
+}
+
+#[derive(Clone, Copy)]
+enum RecoveryRead {
+    Available,
+    Error,
+    Timeout,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recovery_read_error_allows_a_ready_peer_to_take_over() -> Result<()> {
+    ready_peer_takes_over(RecoveryRead::Error, true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recovery_read_timeout_allows_a_ready_peer_to_take_over() -> Result<()> {
+    ready_peer_takes_over(RecoveryRead::Timeout, true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replaying_a_rejected_recovery_head_allows_a_ready_peer_to_take_over() -> Result<()> {
+    ready_peer_takes_over(RecoveryRead::Available, true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn advancing_safe_head_on_recovery_only_writer_allows_a_ready_peer_to_take_over() -> Result<()>
+{
+    ready_peer_takes_over(RecoveryRead::Available, false).await
+}
+
+async fn ready_peer_takes_over(fault: RecoveryRead, reports_head: bool) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let config = certificates(directory.path())?;
+    let genesis = BlockNumHash::new(0, GENESIS);
+    let sealed = BlockNumHash::new(1, B256::repeat_byte(0x71));
+    let checkpoint = BlockNumHash::new(1, B256::repeat_byte(0x72));
+    let safe = BlockNumHash::new(2, B256::repeat_byte(0x73));
+    let head = BlockNumHash::new(3, B256::repeat_byte(0x74));
+    let mut members = Vec::new();
+    for id in 1..=3 {
+        members.push(Member::start(directory.path(), &config, id).await?);
+    }
+    let old_id = wait_for_leader(&members).await?;
+    let writer = &members
+        .iter()
+        .find(|member| member.id() == old_id)
+        .unwrap()
+        .quorum;
+    let stale = writer.lease().unwrap().fence;
+    writer
+        .seal(SealedPayload {
+            number: sealed.number,
+            hash: sealed.hash,
+            parent: GENESIS,
+            envelope: to_raw_value(&json!({"fixture": "discarded seal"}))?,
+        })
+        .await?;
+
+    let view = CanonicalView {
+        safe,
+        latest: head,
+        canonical: vec![genesis, checkpoint, safe, head],
+    };
+    for member in &members {
+        let (_, observed) = watch::channel(view.clone());
+        let provider = if member.id() == old_id {
+            recovery_provider_with_fault(observed, fault)?
+        } else {
+            recovery_provider(observed)?
+        };
+        member.quorum.attach_execution(provider)?;
+    }
+    // Seed the durable checkpoint to exercise takeover after reconciliation has committed.
+    let revision = writer
+        .write(Command::RebaseUnsafe(RecoveryProof {
+            revision: stale,
+            tip: sealed,
+            canonical: checkpoint,
+            safe: checkpoint,
+        }))
+        .await?;
+    for member in &members {
+        member.quorum.report_execution_head(None);
+    }
+    let old_report = reports_head.then_some(match fault {
+        RecoveryRead::Available => sealed.hash,
+        RecoveryRead::Error | RecoveryRead::Timeout => head.hash,
+    });
+    let reports = tokio::spawn({
+        let writer = writer.clone();
+        async move {
+            let mut cadence = interval(Duration::from_millis(20));
+            loop {
+                cadence.tick().await;
+                writer.report_execution_head(old_report);
+            }
+        }
+    });
+    // The failed writer remains online and alone in trying to lead for at least one probe.
+    tokio::time::sleep(QUORUM_DEADLINE + QUORUM_POLL * 2).await;
+    for member in &members {
+        if member.id() != old_id {
+            member.quorum.report_execution_head(Some(head.hash));
+        }
+    }
+    let result = wait_for_leader(&members).await;
+    reports.abort();
+    let new_id = result?;
+    assert_ne!(new_id, old_id);
+    assert!(writer.lease().is_none());
+    let replacement = &members
+        .iter()
+        .find(|member| member.id() == new_id)
+        .unwrap()
+        .quorum;
+    assert_eq!(
+        replacement
+            .store
+            .recovery_history()
+            .await?
+            .recovery
+            .unwrap()
+            .revision,
+        revision,
+    );
+    let next = SealedPayload {
+        number: head.number + 1,
+        hash: B256::repeat_byte(0x75),
+        parent: head.hash,
+        envelope: to_raw_value(&json!({"fixture": "replacement writer"}))?,
+    };
+    assert_eq!(
+        replacement
+            .write_entry(Command::Seal {
+                fence: stale,
+                payload: next.clone()
+            })
+            .await?
+            .data,
+        Applied::StaleFence,
+    );
+    replacement.seal(next).await?;
+    for member in members {
+        member.stop().await?;
+    }
+    Ok(())
 }
 
 #[test]

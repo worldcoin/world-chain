@@ -5,7 +5,7 @@ use eyre::eyre::{Result, WrapErr, eyre};
 use op_alloy_network::Optimism;
 use openraft::raft::ClientWriteResponse;
 use serde::{Deserialize, Serialize};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use super::{Applied, Command, Position, QUORUM_DEADLINE, Quorum, Types};
 
@@ -97,13 +97,43 @@ impl Quorum {
             canonical,
             safe,
         };
-        if !proof.replaces(tip, sealed) || !safe_is_current(engine, safe).await? {
+        // An empty journal already follows the safe chain if its checkpoint is still canonical.
+        if (history.payloads.is_empty() && canonical == sealed)
+            || !proof.replaces(tip, sealed)
+            || !safe_is_current(engine, safe).await?
+        {
             return Ok(None);
         }
         Ok(Some(proof))
     }
 
     pub(super) async fn try_recover_unsafe(&self) {
+        let execution = *self.execution.borrow();
+        if execution.verified_head.is_some()
+            || execution
+                .recheck_after
+                .is_some_and(|retry| Instant::now() < retry)
+        {
+            return;
+        }
+        if let (Some(_), Some(reported)) = (execution.recheck_after, execution.reported_head) {
+            match timeout(QUORUM_DEADLINE, self.execution_head_is_fenceable(reported)).await {
+                Ok(Ok(true)) => {
+                    self.update_execution(|state| {
+                        if *state == execution {
+                            state.verified_head = Some(reported);
+                            state.recovery_eligible = false;
+                            state.recheck_after = None;
+                        }
+                    });
+                    return;
+                }
+                Ok(Ok(false)) => {}
+                Ok(Err(_)) | Err(_) => {
+                    metrics::counter!("worldchain.ha.recovery_fence_probe_failed").increment(1);
+                }
+            }
+        }
         let proof = match timeout(QUORUM_DEADLINE, self.recovery_proof()).await {
             Ok(Ok(proof)) => proof,
             Ok(Err(_)) | Err(_) => {
@@ -113,7 +143,7 @@ impl Quorum {
         };
         self.set_recovery_eligible(proof.is_some());
         let Some(proof) = proof else { return };
-        if self.local_term().is_none() || self.execution_ready() {
+        if self.local_term().is_none() || !self.execution.borrow().recovery_eligible {
             return;
         }
         match self.write_entry(Command::RebaseUnsafe(proof)).await {
@@ -127,6 +157,22 @@ impl Quorum {
                 metrics::counter!("worldchain.ha.recovery_commit_failed").increment(1);
             }
         }
+        // Replication also refreshes Raft's leader timer, even with idle heartbeats disabled.
+        self.yield_for_recovery();
+    }
+
+    async fn execution_head_is_fenceable(&self, reported: B256) -> Result<bool> {
+        let history = self.store.recovery_history().await?;
+        if let Some(tip) = history.payloads.last() {
+            return Ok(tip.hash == reported);
+        }
+        if let Some(recovery) = history.recovery {
+            return Ok(self
+                .verify_recovered_head(recovery, reported)
+                .await?
+                .is_some());
+        }
+        Ok(true)
     }
 
     pub(super) async fn acquire_fence(
@@ -139,14 +185,18 @@ impl Quorum {
         if response.data != Applied::RecoveryRequired {
             return Ok((response, None));
         }
-        let Some(recovered) = timeout(
+        let recovered = match timeout(
             QUORUM_DEADLINE,
             self.proposed_recovery_fence(execution_head),
         )
         .await
-        .wrap_err("verify recovered execution fence")??
-        else {
-            return Ok((response, None));
+        {
+            Ok(Ok(Some(recovered))) => recovered,
+            Ok(Ok(None)) => return Ok((response, None)),
+            Ok(Err(_)) | Err(_) => {
+                metrics::counter!("worldchain.ha.recovery_fence_probe_failed").increment(1);
+                return Ok((response, None));
+            }
         };
         let response = self.write_entry(Command::FenceRecovered(recovered)).await?;
         Ok((response, Some(recovered)))
@@ -160,6 +210,14 @@ impl Quorum {
         let Some(recovery) = history.recovery.filter(|_| history.payloads.is_empty()) else {
             return Ok(None);
         };
+        self.verify_recovered_head(recovery, execution_head).await
+    }
+
+    async fn verify_recovered_head(
+        &self,
+        recovery: RecoveryCheckpoint,
+        execution_head: B256,
+    ) -> Result<Option<RecoveredFence>> {
         let engine = self
             .execution_provider
             .get()
