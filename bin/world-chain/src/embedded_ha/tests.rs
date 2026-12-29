@@ -114,7 +114,13 @@ pub(crate) async fn wait_for_leader(members: &[Member]) -> Result<u64> {
         }
     })
     .await
-    .wrap_err("wait for fenced Raft leader")
+    .wrap_err_with(|| {
+        let states: Vec<_> = members
+            .iter()
+            .map(|member| member.quorum.raft.metrics().borrow().to_string())
+            .collect();
+        format!("wait for fenced Raft leader: {states:?}")
+    })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1134,30 +1140,48 @@ async fn conflicting_execution_view_cannot_fence_or_replay_an_old_writer() -> Re
     leader.seal(committed.clone()).await?;
     let checkpoint = to_raw_value(&json!({"pendingNonce": 44}))?;
     let position = leader.checkpoint(None, checkpoint.clone()).await?;
-    let contradictory_head = B256::repeat_byte(0x50);
     for member in &members {
-        member.quorum.set_execution_head(Some(contradictory_head));
+        if member.id() != writer {
+            member
+                .quorum
+                .raft
+                .wait(Some(Duration::from_secs(4)))
+                .applied_index_at_least(Some(position.index), "apply the seal and batch checkpoint")
+                .await?;
+            member.quorum.report_execution_head(None);
+        }
     }
     members.swap_remove(index).stop().await?;
 
-    timeout(Duration::from_secs(8), async {
-        while members.iter().all(|member| member.quorum.execution_ready()) {
-            assert!(members.iter().all(|member| member.quorum.lease().is_none()));
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
-    assert!(members.iter().all(|member| member.quorum.lease().is_none()));
-
+    let contradictory_head = B256::repeat_byte(0x50);
+    // Let each survivor try to fence while the other can vote but cannot campaign.
     for member in &members {
-        member.quorum.set_execution_head(Some(committed.hash));
+        let quorum = &member.quorum;
+        quorum.report_execution_head(Some(contradictory_head));
+        let mut execution = quorum.execution.subscribe();
+        timeout(
+            Duration::from_secs(8),
+            execution.wait_for(|state| state.recheck_after.is_some()),
+        )
+        .await
+        .wrap_err_with(|| {
+            format!(
+                "voter {} did not reject the conflicting head: {}",
+                quorum.id,
+                *quorum.raft.metrics().borrow()
+            )
+        })??;
+        assert!(members.iter().all(|member| member.quorum.lease().is_none()));
+        quorum.report_execution_head(Some(contradictory_head));
+        assert!(!quorum.execution_ready());
     }
-    let writer = wait_for_leader(&members).await?;
-    let leader = &members
-        .iter()
-        .find(|member| member.quorum.id == writer)
-        .unwrap()
-        .quorum;
+
+    let replacement = &members[0];
+    replacement
+        .quorum
+        .report_execution_head(Some(committed.hash));
+    assert_eq!(wait_for_leader(&members).await?, replacement.id());
+    let leader = &replacement.quorum;
     let next = SealedPayload {
         number: 2,
         hash: B256::repeat_byte(0x51),
