@@ -113,6 +113,7 @@ struct ExecutionState {
     election_backoff: bool,
     unsafe_reset: Option<UnsafeReset>,
     reset_commit_term: Option<u64>,
+    awaiting_engine_reset: bool,
     // Replay reports require a fresh fencing check while this is set.
     recheck_after: Option<Instant>,
 }
@@ -371,7 +372,7 @@ impl Quorum {
     fn set_execution_head(&self, head: Option<B256>) {
         self.update_execution(|state| {
             state.reported_head = head;
-            if state.recheck_after.is_none() {
+            if state.recheck_after.is_none() && !state.awaiting_engine_reset {
                 state.verified_head = head;
             }
         });
@@ -405,14 +406,7 @@ impl Quorum {
     fn defer_recovery(&self, attempted_reset_term: Option<u64>) {
         let holds_term =
             attempted_reset_term.is_some() && self.local_term() == attempted_reset_term;
-        let has_peer = self
-            .raft
-            .metrics()
-            .borrow()
-            .membership_config
-            .membership()
-            .voter_ids()
-            .any(|id| id != self.id);
+        let has_peer = self.has_peer_voter();
         self.update_execution(|state| {
             if state.reset_commit_term != attempted_reset_term {
                 return;
@@ -424,12 +418,34 @@ impl Quorum {
                 return;
             }
             state.reset_commit_term = None;
+            state.awaiting_engine_reset = false;
             let wait = if has_peer {
                 RECOVERY_HANDOFF
             } else {
                 Duration::ZERO
             };
             state.recheck_after = Some(Instant::now() + wait);
+        });
+    }
+
+    fn has_peer_voter(&self) -> bool {
+        self.raft
+            .metrics()
+            .borrow()
+            .membership_config
+            .membership()
+            .voter_ids()
+            .any(|id| id != self.id)
+    }
+
+    fn hold_for_engine_reset(&self, term: Option<u64>) {
+        self.update_execution(|state| {
+            state.verified_head = None;
+            state.reported_head = None;
+            state.recovery_eligible = false;
+            state.reset_commit_term = term;
+            state.awaiting_engine_reset = true;
+            state.recheck_after = Some(Instant::now());
         });
     }
 
@@ -456,7 +472,7 @@ impl Quorum {
             if readiness_changed || previous.election_backoff != state.election_backoff
                 || previous.reset_commit_term != state.reset_commit_term
             {
-                self.raft.runtime_config().elect(ready && state.reset_commit_term.is_none() && !state.election_backoff);
+            self.raft.runtime_config().elect(ready && state.reset_commit_term.is_none() && !state.election_backoff);
             }
             *state != previous
         });
@@ -656,6 +672,10 @@ async fn maintain_lease(
                     result = quorum.acquire_fence(execution_head) => result,
                 };
                 let (position, recovery) = match result {
+                    Ok((result, _)) if result.data == Applied::EngineResetRequired => {
+                        quorum.hold_for_engine_reset(Some(term));
+                        continue;
+                    }
                     Ok((result, _))
                         if matches!(
                             result.data,
@@ -748,6 +768,13 @@ pub(super) enum Command {
     },
     RebaseUnsafe(RecoveryProof),
     ResetUnsafe(ResetProof),
+    BeginEngineReset {
+        fence: Position,
+    },
+    CompleteEngineReset {
+        revision: u64,
+        safe: BlockNumHash,
+    },
     FenceRecovered(RecoveredFence),
     Seal {
         fence: Position,
@@ -769,6 +796,7 @@ pub(super) enum Applied {
     Accepted,
     ExecutionBehind,
     RecoveryRequired,
+    EngineResetRequired,
     StaleFence,
     ConflictingPayload,
     StaleCheckpoint,
@@ -799,12 +827,46 @@ struct FleetState {
     expansion: Option<Proposal>,
     #[serde(default)]
     recovery: Option<RecoveryCheckpoint>,
+    #[serde(default)]
+    reset_pending: Option<Position>,
 }
 
 impl FleetState {
     fn apply(&mut self, position: Position, command: Command) -> Applied {
         match command {
+            Command::BeginEngineReset { fence } => {
+                if self.reset_pending.is_some() {
+                    return Applied::Accepted;
+                }
+                if !self.matches_fence(fence, position) {
+                    return Applied::StaleFence;
+                }
+                self.fence = None;
+                self.reset_pending = Some(position);
+                Applied::Accepted
+            }
+            Command::CompleteEngineReset { revision, safe } => {
+                let expected = self.reset_pending.or_else(|| {
+                    self.recovery
+                        .filter(|base| !base.allow_unsafe_parent && self.payloads.is_empty())
+                        .map(|base| base.revision)
+                });
+                if expected.is_none_or(|expected| expected.index != revision)
+                    || safe.hash == B256::ZERO
+                {
+                    return Applied::ExecutionBehind;
+                }
+                if self.reset_pending.is_none()
+                    && self.recovery.is_some_and(|base| base.safe == safe)
+                {
+                    return Applied::Accepted;
+                }
+                self.rebase_unsafe(position, safe, false)
+            }
             Command::Fence => {
+                if self.reset_pending.is_some() {
+                    return Applied::EngineResetRequired;
+                }
                 if self.recovery.is_some() {
                     return Applied::ExecutionBehind;
                 }
@@ -812,6 +874,9 @@ impl FleetState {
                 Applied::Accepted
             }
             Command::FenceAtHead { execution_head } => {
+                if self.reset_pending.is_some() {
+                    return Applied::EngineResetRequired;
+                }
                 if let Some(tip) = self.payloads.back() {
                     if tip.hash != execution_head {
                         return Applied::ExecutionBehind;
@@ -823,6 +888,9 @@ impl FleetState {
                 Applied::Accepted
             }
             Command::RebaseUnsafe(proof) => {
+                if self.reset_pending.is_some() {
+                    return Applied::EngineResetRequired;
+                }
                 if self.fence.or(self.recovery.map(|base| base.revision)) != Some(proof.revision) {
                     return Applied::ExecutionBehind;
                 }
@@ -841,7 +909,9 @@ impl FleetState {
                 {
                     return Applied::ExecutionBehind;
                 }
-                self.rebase_unsafe(position, proof.safe)
+                let allow_unsafe_parent = !self.payloads.is_empty()
+                    || self.recovery.is_none_or(|base| base.allow_unsafe_parent);
+                self.rebase_unsafe(position, proof.safe, allow_unsafe_parent)
             }
             Command::ResetUnsafe(proof) => {
                 if self.fence != Some(proof.revision)
@@ -851,19 +921,22 @@ impl FleetState {
                 {
                     return Applied::ExecutionBehind;
                 }
-                self.rebase_unsafe(position, proof.safe)
+                self.rebase_unsafe(position, proof.safe, false)
             }
             Command::FenceRecovered(RecoveredFence {
                 revision,
                 checkpoint,
                 execution_head,
+                verified_safe,
             }) => {
                 let Some(recovery) = &mut self.recovery else {
                     return Applied::ExecutionBehind;
                 };
-                if !self.payloads.is_empty()
+                if self.reset_pending.is_some()
+                    || !self.payloads.is_empty()
                     || recovery.revision != revision
                     || recovery.safe != checkpoint
+                    || (!recovery.allow_unsafe_parent && verified_safe != Some(execution_head))
                     || execution_head.hash == B256::ZERO
                     || execution_head.number < checkpoint.number
                     || (execution_head.number == checkpoint.number && execution_head != checkpoint)
@@ -945,13 +1018,20 @@ impl FleetState {
         }
     }
 
-    fn rebase_unsafe(&mut self, position: Position, safe: BlockNumHash) -> Applied {
+    fn rebase_unsafe(
+        &mut self,
+        position: Position,
+        safe: BlockNumHash,
+        allow_unsafe_parent: bool,
+    ) -> Applied {
         self.payloads.clear();
         self.fence = None;
+        self.reset_pending = None;
         self.recovery = Some(RecoveryCheckpoint {
             revision: position,
             safe,
             first_parent: None,
+            allow_unsafe_parent,
         });
         Applied::Accepted
     }

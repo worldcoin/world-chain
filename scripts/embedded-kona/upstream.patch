@@ -1153,6 +1153,54 @@ index e1588352489caabe9372b0dab35bb4979a3b74e4..2ec7491c49d7ded473beba74aceadfbd
          .build()
          .start()
          .await
+diff --git a/rust/kona/crates/node/engine/src/task_queue/core.rs b/rust/kona/crates/node/engine/src/task_queue/core.rs
+index 37869be0b9c71b07c5d24d3471cf4700a0734a23..a139a0fb20bf1a7a59aafd3ecb044de14f4185ef 100644
+--- a/rust/kona/crates/node/engine/src/task_queue/core.rs
++++ b/rust/kona/crates/node/engine/src/task_queue/core.rs
+@@ -117,7 +117,25 @@ impl Engine {
+         client: Arc<EngineClient>,
+         config: Arc<RollupConfig>,
+     ) -> Result<L2BlockInfo, EngineResetError> {
+-        let result = self.reset_inner(client, config).await;
++        self.reset_with_forkchoice(client, config, false).await
++    }
++
++    /// Rewinds the unsafe head to the checked safe head after a fleet reset barrier.
++    pub async fn reset_to_safe(
++        &mut self,
++        client: Arc<EngineClient>,
++        config: Arc<RollupConfig>,
++    ) -> Result<L2BlockInfo, EngineResetError> {
++        self.reset_with_forkchoice(client, config, true).await
++    }
++
++    async fn reset_with_forkchoice(
++        &mut self,
++        client: Arc<EngineClient>,
++        config: Arc<RollupConfig>,
++        safe_only: bool,
++    ) -> Result<L2BlockInfo, EngineResetError> {
++        let result = self.reset_inner(client, config, safe_only).await;
+         let counter = if result.is_ok() {
+             Metrics::ENGINE_RESET_COUNT
+         } else {
+@@ -132,6 +150,7 @@ impl Engine {
+         &mut self,
+         client: Arc<EngineClient>,
+         config: Arc<RollupConfig>,
++        safe_only: bool,
+     ) -> Result<L2BlockInfo, EngineResetError> {
+         let start = self.find_starting_forkchoice_restoring_finality(&client, &config).await?;
+
+@@ -142,7 +161,7 @@ impl Engine {
+             client.as_ref(),
+             &mut self.state,
+             EngineSyncStateUpdate {
+-                unsafe_head: Some(start.un_safe),
++                unsafe_head: Some(if safe_only { start.safe } else { start.un_safe }),
+                 local_safe_head: Some(start.safe),
+                 safe_head: Some(start.safe),
+                 finalized_head: Some(start.finalized),
 diff --git a/rust/kona/crates/node/engine/src/task_queue/tasks/canonicalize.rs b/rust/kona/crates/node/engine/src/task_queue/tasks/canonicalize.rs
 index ff5d7c2b38933960bccde86cabe75934ffc013d1..c54220f9280ce6c8850c91a162c5bc288960af72 100644
 --- a/rust/kona/crates/node/engine/src/task_queue/tasks/canonicalize.rs
@@ -1499,7 +1547,7 @@ index 986884b48d60ec422c6b13dc2a44e797e3ef0570..cea45a20430b208b566244be95a71568
      assert!(client.request::<bool, _>("test_alive", rpc_params![]).await.unwrap());
 
 diff --git a/rust/kona/crates/node/service/src/actors/engine/actor.rs b/rust/kona/crates/node/service/src/actors/engine/actor.rs
-index 9cf6a96b69878554ec6905105cdf5a6ceb2a5886..e511d3e9deca2dc086a822e712a4b6a8c2e46227 100644
+index 9cf6a96b69878554ec6905105cdf5a6ceb2a5886..f2b0fc80b0bc8782b876853898b17d6c9b5caa4e 100644
 --- a/rust/kona/crates/node/service/src/actors/engine/actor.rs
 +++ b/rust/kona/crates/node/service/src/actors/engine/actor.rs
 @@ -1,10 +1,11 @@
@@ -1566,12 +1614,34 @@ index 9cf6a96b69878554ec6905105cdf5a6ceb2a5886..e511d3e9deca2dc086a822e712a4b6a8
      fn begin_reset(&mut self) {
          if !self.reset_pending {
              self.engine.clear();
-@@ -149,8 +173,24 @@ where
+@@ -140,6 +164,16 @@ where
+             }
+             Err(EngineError::EngineReset(err)) if err.is_temporary() => {
+                 warn!(target: "engine", %err, "Reset dependency unavailable; retaining reset");
++                if let Some(conductor) = &self.embedded_conductor {
++                    conductor.defer_engine_reset();
++                }
++                self.defer_retry();
++            }
++            Err(EngineError::FleetReset(err)) => {
++                warn!(target: "engine", %err, "Fleet reset remains pending");
++                if let Some(conductor) = &self.embedded_conductor {
++                    conductor.defer_engine_reset();
++                }
+                 self.defer_retry();
+             }
+             Err(err) => return Err(err),
+@@ -149,11 +183,44 @@ where
 
      /// Resets the inner [`Engine`] and propagates the reset to the derivation actor.
      async fn reset(&mut self) -> Result<(), EngineError> {
 -        // Reset the engine.
-+        if self.reset_origin.is_none() && let Some(conductor) = &self.embedded_conductor {
+-        let l2_safe_head = self.engine.reset(self.client.clone(), self.rollup.clone()).await?;
++        let revision = match &self.embedded_conductor {
++            Some(conductor) => conductor.prepare_engine_reset().await.map_err(EngineError::FleetReset)?,
++            None => None,
++        };
++        if revision.is_none() && self.reset_origin.is_none() && let Some(conductor) = &self.embedded_conductor {
 +            let tip = self.engine.state().sync_state.unsafe_head().block_info.id();
 +            let revision = if tip.hash.is_zero() {
 +                None
@@ -1580,19 +1650,35 @@ index 9cf6a96b69878554ec6905105cdf5a6ceb2a5886..e511d3e9deca2dc086a822e712a4b6a8
 +            };
 +            self.reset_origin = Some((tip, revision));
 +        }
-         let l2_safe_head = self.engine.reset(self.client.clone(), self.rollup.clone()).await?;
-+        if let (Some(conductor), Some((tip, Some(revision)))) =
-+            (&self.embedded_conductor, self.reset_origin.take())
-+        {
-+            let head = self.engine.state().sync_state.unsafe_head().block_info.id();
-+            if head.number < tip.number {
-+                conductor.report_unsafe_reset(revision, tip, head);
++        let l2_safe_head = if revision.is_some() {
++            let safe = self.engine.reset_to_safe(self.client.clone(), self.rollup.clone()).await?;
++            self.reset_origin = None;
++            safe
++        } else {
++            let safe = self.engine.reset(self.client.clone(), self.rollup.clone()).await?;
++            if let (Some(conductor), Some((tip, Some(revision)))) =
++                (&self.embedded_conductor, self.reset_origin.take())
++            {
++                let head = self.engine.state().sync_state.unsafe_head().block_info.id();
++                if head.number < tip.number {
++                    conductor.report_unsafe_reset(revision, tip, head);
++                }
 +            }
-+        }
++            if let Some(conductor) = &self.embedded_conductor {
++                conductor.complete_local_engine_reset();
++            }
++            safe
++        };
          // The sequencer must observe the same reset head as RPC readers before its reset
          // acknowledgement can release a queued start command.
          self.publish_unsafe_head();
-@@ -351,15 +391,15 @@ where
++        if let (Some(conductor), Some(revision)) = (&self.embedded_conductor, revision) {
++            conductor.complete_engine_reset(revision, l2_safe_head.block_info.id()).await.map_err(EngineError::FleetReset)?;
++        }
+
+         // Derivation may be awaiting this reply with its inbound queue full of L1 updates.
+         // Release those callers before awaiting delivery to that same queue. They transition
+@@ -351,15 +418,15 @@ where
                  self.engine.enqueue(task);
              }
              EngineActorRequest::ProcessUnsafeL2Block(envelope) => {
@@ -1613,7 +1699,7 @@ index 9cf6a96b69878554ec6905105cdf5a6ceb2a5886..e511d3e9deca2dc086a822e712a4b6a8
              }
              EngineActorRequest::Reset(reset_request) => {
                  warn!(target: "engine", "Received reset request");
-@@ -369,6 +409,12 @@ where
+@@ -369,6 +436,12 @@ where
              }
              EngineActorRequest::Canonicalize(request) => {
                  let CanonicalizeRequest { payload, parent, result_tx } = *request;
@@ -1626,6 +1712,20 @@ index 9cf6a96b69878554ec6905105cdf5a6ceb2a5886..e511d3e9deca2dc086a822e712a4b6a8
                  self.engine.enqueue(EngineTask::Canonicalize(Box::new(CanonicalizeTask::new(
                      self.client.clone(),
                      self.rollup.clone(),
+diff --git a/rust/kona/crates/node/service/src/actors/engine/error.rs b/rust/kona/crates/node/service/src/actors/engine/error.rs
+index 64fe428d00e7803ef7c76134036ee658acae781d..cf68588ccec0ae9ee933779f7276a17a62bf15e1 100644
+--- a/rust/kona/crates/node/service/src/actors/engine/error.rs
++++ b/rust/kona/crates/node/service/src/actors/engine/error.rs
+@@ -15,6 +15,9 @@ pub enum EngineError {
+     /// Engine reset error.
+     #[error(transparent)]
+     EngineReset(#[from] EngineResetError),
++    /// A fleet reset could not be fenced or its checkpoint could not be committed.
++    #[error("fleet Engine reset: {0}")]
++    FleetReset(#[source] crate::ConductorError),
+     /// Engine task error.
+     #[error(transparent)]
+     EngineTask(#[from] EngineTaskErrors),
 diff --git a/rust/kona/crates/node/service/src/actors/engine/queue_tests.rs b/rust/kona/crates/node/service/src/actors/engine/queue_tests.rs
 index 9f5fd55bde8aa522c7ac5b5aa625765179e971b5..10da247e6e7a90050ffadf0f5b9aad9bbe00809e 100644
 --- a/rust/kona/crates/node/service/src/actors/engine/queue_tests.rs
@@ -1873,7 +1973,7 @@ index e988199c0a0743839e043c1b58d3946de84ff6ff..c97e828d7305d53caeb1e0b5a4d18609
                      warn!(target: "network", "Failed to forward unsafe block to engine");
                      NetworkActorError::ChannelClosed
 diff --git a/rust/kona/crates/node/service/src/actors/sequencer/actor.rs b/rust/kona/crates/node/service/src/actors/sequencer/actor.rs
-index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5fbf27704 100644
+index a967869043ad8a7247a70d6aca5ac29f7d698e80..cafc6a31cf14e1e38cbd1aada3b7c3d3e0d0913e 100644
 --- a/rust/kona/crates/node/service/src/actors/sequencer/actor.rs
 +++ b/rust/kona/crates/node/service/src/actors/sequencer/actor.rs
 @@ -1,12 +1,12 @@
@@ -1947,7 +2047,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
              engine_client,
              origin_selector,
              rollup_config,
-@@ -199,11 +213,112 @@ where
+@@ -199,11 +213,116 @@ where
              clock,
              build_ticker,
              in_flight: None,
@@ -1990,6 +2090,10 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
 +            self.stop_sequencer().await.map_err(|error| error.to_string())?;
 +        }
 +        self.managed_epoch = None;
++        if controller.needs_engine_reset() {
++            self.engine_client.reset_engine_forkchoice().await.map_err(|error| error.to_string())?;
++            return Ok(false);
++        }
 +        if controller.unsafe_replay_blocked() {
 +            return Ok(false);
 +        }
@@ -2060,7 +2164,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
      /// Subscribe to the sequencer's state.
      pub fn admin_state_receiver(&self) -> watch::Receiver<SequencerState> {
          self.state_tx.subscribe()
-@@ -230,6 +345,11 @@ where
+@@ -230,6 +349,11 @@ where
 
      /// Starts the sequencer only if leadership and the expected unsafe head agree.
      async fn start_sequencer(&self, head: B256) -> Result<(), SequencerAdminAPIError> {
@@ -2072,7 +2176,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
          if let Some(conductor) = &self.conductor {
              let leader = conductor.leader().await.map_err(|error| {
                  SequencerAdminAPIError::StartSequencerError(format!(
-@@ -276,6 +396,20 @@ where
+@@ -276,6 +400,20 @@ where
          self.update_state(|state| state.active = false);
          // Never resume work from a previous sequencing session. Conductor reconciles its stored
          // head before restarting, including any payload it may already have accepted.
@@ -2093,7 +2197,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
          self.in_flight = None;
 
          self.engine_client.get_unsafe_head().await.map(|h| h.hash()).map_err(|e| {
-@@ -292,6 +426,11 @@ where
+@@ -292,6 +430,11 @@ where
 
      /// Bypasses conductor leadership checks and commits locally until node restart.
      async fn override_leader(&mut self) -> Result<(), SequencerAdminAPIError> {
@@ -2105,7 +2209,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
          if !self.state().conductor_enabled {
              return Err(SequencerAdminAPIError::LeaderOverrideError(
                  "No conductor configured".to_string(),
-@@ -429,12 +568,19 @@ where
+@@ -429,12 +572,19 @@ where
              return Err(err.into());
          };
          match canonicalize_err {
@@ -2125,7 +2229,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
                  self.build_ticker.reset_immediately();
                  Ok(())
              }
-@@ -458,6 +604,8 @@ where
+@@ -458,6 +608,8 @@ where
                  self.engine_client.reset_engine_forkchoice().await?;
                  if block.committed {
                      self.in_flight = Some(InFlightBlock::Committed(block));
@@ -2134,7 +2238,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
                  }
                  self.build_ticker.reset_after(Duration::from_secs(1));
                  Ok(())
-@@ -473,6 +621,7 @@ where
+@@ -473,6 +625,7 @@ where
                      error!(target: "sequencer", ?err, "Engine rejected conductor-committed payload");
                      return Err(err.into());
                  }
@@ -2142,7 +2246,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
                  self.build_ticker.reset_immediately();
                  Ok(())
              }
-@@ -519,6 +668,16 @@ where
+@@ -519,6 +672,16 @@ where
 
          update_attributes_build_duration_metrics(attributes_build_start.elapsed());
 
@@ -2159,7 +2263,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
          // Send the built attributes to the engine to be built.
          let build_request_start = Instant::now();
 
-@@ -735,8 +894,10 @@ where
+@@ -735,8 +898,10 @@ where
          if !self.started {
              // Publish the initial state and metrics before beginning block building.
              self.update_state(|_| {});
@@ -2172,7 +2276,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
              self.started = true;
          }
 
-@@ -748,9 +909,26 @@ where
+@@ -748,9 +913,26 @@ where
                  // A dropped RPC response receiver does not cancel an accepted command.
                  match command {
                      SequencerAdminCommand::StartSequencer(head, tx) => {
@@ -2200,7 +2304,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
                          let _ = tx.send(self.stop_sequencer().await);
                      }
                      SequencerAdminCommand::SetRecoveryMode(mode, tx) => {
-@@ -765,7 +943,15 @@ where
+@@ -765,7 +947,15 @@ where
                  Ok(())
              }
              // The sequencer must be active to build new blocks.
@@ -2217,7 +2321,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
                  if !self.unsafe_payload_gossip_client.has_capacity() {
                      warn!(target: "sequencer", "Sequencing tick, gossip queue full, not building a block");
                      return Ok(());
-@@ -782,30 +968,58 @@ where
+@@ -782,30 +972,58 @@ where
                      Some(InFlightBlock::Building(handle)) => {
                          let envelope = match self.seal(&handle).await {
                              Ok(envelope) => envelope,
@@ -2277,7 +2381,7 @@ index a967869043ad8a7247a70d6aca5ac29f7d698e80..767ac038631239b52182ac3adf7639c5
                  // Start the build job for the next L2 block on top of the current unsafe head.
                  match self.build_unsealed_payload().await {
                      Ok(handle) => self.in_flight = handle.map(InFlightBlock::Building),
-@@ -857,10 +1071,13 @@ const fn is_insert_task_err_fatal(err: &InsertTaskError) -> bool {
+@@ -857,10 +1075,13 @@ const fn is_insert_task_err_fatal(err: &InsertTaskError) -> bool {
              SynchronizeTaskError::FinalizedAheadOfSafe { .. } |
              SynchronizeTaskError::ForkchoiceUpdateFailed(_) |
              SynchronizeTaskError::InvalidForkchoiceState |
@@ -2330,7 +2434,7 @@ index 27d322ae383f72bed2d7f0a3ccf4e2f5d014ece7..9ffc2ff7cfa48f55d62e8e9511fe610b
      actor.unsafe_payload_gossip_client.expect_has_capacity().return_const(true);
      actor.unsafe_payload_gossip_client.expect_schedule_execution_payload_gossip().times(0);
 diff --git a/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs b/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs
-index 96b23e257bc998406b886fc21e9d098c1a56adc2..0ed385b79556bc8713737b84b4c67e82430bb938 100644
+index 96b23e257bc998406b886fc21e9d098c1a56adc2..82daf9c5a771a6827c97efbf4c52f6ee6b6623a8 100644
 --- a/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs
 +++ b/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs
 @@ -1,3 +1,5 @@
@@ -2339,7 +2443,7 @@ index 96b23e257bc998406b886fc21e9d098c1a56adc2..0ed385b79556bc8713737b84b4c67e82
  use alloy_rpc_client::ReqwestClient;
  use alloy_transport::{RpcError, TransportErrorKind};
  use alloy_transport_http::reqwest;
-@@ -25,6 +27,54 @@ pub trait Conductor: Debug + Send + Sync {
+@@ -25,6 +27,75 @@ pub trait Conductor: Debug + Send + Sync {
      ) -> Result<(), ConductorError>;
  }
 
@@ -2351,6 +2455,27 @@ index 96b23e257bc998406b886fc21e9d098c1a56adc2..0ed385b79556bc8713737b84b4c67e82
 +
 +    /// Reports the local execution head after reconciling with the committed unsafe history.
 +    fn report_execution_head(&self, head: Option<B256>);
++
++    /// Commits a fleet reset barrier before an active sequencer changes its Engine forkchoice.
++    async fn prepare_engine_reset(&self) -> Result<Option<u64>, ConductorError> {
++        Ok(None)
++    }
++
++    /// Completes a previously fenced reset on the L1-checked safe head.
++    async fn complete_engine_reset(&self, _revision: u64, _safe: BlockNumHash) -> Result<(), ConductorError> {
++        Ok(())
++    }
++
++    /// Releases the local election guard after a reset that needed no quorum barrier.
++    fn complete_local_engine_reset(&self) {}
++
++    /// Gives another voter an opportunity to complete a reset after a failed attempt.
++    fn defer_engine_reset(&self) {}
++
++    /// Whether this leader must align its Engine to the safe chain before sequencing.
++    fn needs_engine_reset(&self) -> bool {
++        false
++    }
 +
 +    /// Captures the current durable revision if this execution head is the fleet's sealed tip.
 +    async fn unsafe_reset_revision(&self, tip: BlockNumHash) -> Option<u64>;
@@ -2394,7 +2519,7 @@ index 96b23e257bc998406b886fc21e9d098c1a56adc2..0ed385b79556bc8713737b84b4c67e82
  /// A client for communicating with the conductor service via RPC
  #[derive(Debug, Clone)]
  pub struct ConductorClient {
-@@ -72,6 +122,9 @@ pub enum ConductorError {
+@@ -72,6 +143,9 @@ pub enum ConductorError {
      /// An error occurred while making an RPC call to the conductor.
      #[error("RPC error: {0}")]
      Rpc(#[from] RpcError<TransportErrorKind>),
@@ -2404,7 +2529,7 @@ index 96b23e257bc998406b886fc21e9d098c1a56adc2..0ed385b79556bc8713737b84b4c67e82
  }
 
  #[cfg(test)]
-@@ -103,7 +156,10 @@ mod tests {
+@@ -103,7 +177,10 @@ mod tests {
 
          let client = ConductorClient::new_http(url, Duration::from_millis(200)).unwrap();
          let ConductorError::Rpc(error) =

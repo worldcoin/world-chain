@@ -2,7 +2,11 @@ use super::*;
 use alloy_primitives::{Address, Bytes, U256};
 use alloy_rpc_types::Log;
 use alloy_rpc_types_engine::PayloadId;
-use std::time::Duration;
+use std::{cell::Cell, time::Duration};
+
+thread_local! {
+    pub(super) static SERIALIZATION_BYTES: Cell<usize> = const { Cell::new(0) };
+}
 
 fn checkpoint() -> CanonicalCheckpoint {
     CanonicalCheckpoint {
@@ -277,6 +281,97 @@ fn canonical_promotion_removes_only_unaccepted_preconfirmed_logs() {
     assert_eq!(result.events[0].logs.len(), 1);
     assert_eq!(result.events[0].logs[0].event_id, B256::with_last_byte(2));
     assert_eq!(result.events[1].kind, LogEventKind::Canonical);
+}
+
+#[test]
+fn sparse_snapshot_and_replay_pages_resume_at_the_next_matching_raw_index() {
+    let store = store(FeedLimits::default());
+    let filter = Filter::new().address(Address::repeat_byte(0x42));
+    let sparse = |index, ids: &[u8]| {
+        let mut prepared = block(1, index, ids);
+        for log in &mut prepared.logs {
+            if log.event_id[31] % 64 != 1 {
+                log.log.inner.address = Address::repeat_byte(0x43);
+            }
+        }
+        prepared
+    };
+    store
+        .apply_validated(sparse(0, &(1..=64).collect::<Vec<_>>()), Instant::now())
+        .unwrap();
+    let first = store
+        .query(
+            filter.clone(),
+            QueryOptions {
+                cursor: None,
+                limit: Some(1),
+            },
+        )
+        .unwrap();
+    assert_eq!(ids(&first), [B256::with_last_byte(1)]);
+    assert!(!first.has_more);
+
+    store
+        .apply_validated(sparse(1, &(1..=193).collect::<Vec<_>>()), Instant::now())
+        .unwrap();
+    for (cursor, expected_offsets, expected_ids) in [
+        (None, vec![64, 128, 192, 0], vec![1, 65, 129, 193]),
+        (Some(first.cursor), vec![64, 128, 0], vec![65, 129, 193]),
+    ] {
+        let mut cursor = cursor;
+        for (index, (offset, id)) in expected_offsets.into_iter().zip(expected_ids).enumerate() {
+            let result = store
+                .query(
+                    filter.clone(),
+                    QueryOptions {
+                        cursor,
+                        limit: Some(1),
+                    },
+                )
+                .unwrap();
+            assert_eq!(ids(&result), [B256::with_last_byte(id)], "page {index}");
+            assert_eq!(Cursor::decode(&result.cursor).unwrap().offset, offset);
+            assert_eq!(result.has_more, offset != 0);
+            cursor = Some(result.cursor);
+        }
+    }
+}
+
+#[test]
+fn snapshot_continuations_only_encode_work_proportional_to_the_page() {
+    let store = store(FeedLimits::default());
+    let mut prepared = block(1, 0, &[1; 4096]);
+    for (index, log) in prepared.logs.iter_mut().enumerate() {
+        log.event_id = B256::from(U256::from(index + 1));
+    }
+    store.apply_validated(prepared, Instant::now()).unwrap();
+
+    let first = store
+        .query(
+            Filter::new(),
+            QueryOptions {
+                cursor: None,
+                limit: Some(1),
+            },
+        )
+        .unwrap();
+    assert_eq!(ids(&first), [B256::from(U256::from(1))]);
+
+    SERIALIZATION_BYTES.with(|encoded| encoded.set(0));
+    let mut cursor = first.cursor;
+    let mut response_bytes = 0;
+    for index in 2..=65 {
+        let result = poll(&store, &cursor, Some(1));
+        assert_eq!(ids(&result), [B256::from(U256::from(index))]);
+        assert!(result.has_more);
+        response_bytes += serde_json::to_vec(&result).unwrap().len();
+        cursor = result.cursor;
+    }
+    let encoded = SERIALIZATION_BYTES.with(Cell::get);
+    assert!(
+        encoded <= response_bytes * 4,
+        "continuations encoded {encoded} bytes to serve {response_bytes} bytes",
+    );
 }
 
 #[test]

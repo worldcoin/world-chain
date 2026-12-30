@@ -48,6 +48,8 @@ pub(super) struct RecoveryCheckpoint {
     pub revision: Position,
     pub safe: BlockNumHash,
     pub first_parent: Option<BlockNumHash>,
+    #[serde(default)]
+    pub allow_unsafe_parent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -55,6 +57,8 @@ pub(crate) struct RecoveredFence {
     pub revision: Position,
     pub checkpoint: BlockNumHash,
     pub execution_head: BlockNumHash,
+    #[serde(default)]
+    pub verified_safe: Option<BlockNumHash>,
 }
 
 // Read only block identities. The same durable state can hold large payloads and a batch journal.
@@ -64,9 +68,19 @@ pub(super) struct RecoveryHistory {
     pub fence: Option<Position>,
     #[serde(default)]
     pub recovery: Option<RecoveryCheckpoint>,
+    #[serde(default)]
+    pub reset_pending: Option<Position>,
 }
 
 impl RecoveryHistory {
+    pub(super) fn safe_reset_revision(&self) -> Option<Position> {
+        self.reset_pending.or_else(|| {
+            self.recovery
+                .filter(|base| !base.allow_unsafe_parent && self.payloads.is_empty())
+                .map(|base| base.revision)
+        })
+    }
+
     fn tip(&self) -> Option<BlockNumHash> {
         self.payloads
             .last()
@@ -92,6 +106,9 @@ impl Quorum {
             return Ok(None);
         };
         let history = self.store.recovery_history().await?;
+        if history.reset_pending.is_some() {
+            return Ok(None);
+        }
         if let Some(witness) = reset
             && (history
                 .fence
@@ -99,7 +116,7 @@ impl Quorum {
                 || history
                     .recovery
                     .is_some_and(|base| base.revision.index > witness.revision)
-                || history.payloads.last() != Some(&witness.tip))
+                || !history.payloads.contains(&witness.tip))
         {
             // A rebase may be durable even if its acknowledgement timed out.
             self.clear_unsafe_reset(witness);
@@ -115,7 +132,7 @@ impl Quorum {
             return Ok(None);
         };
         if let Some(reset) = reset {
-            if safe == tip && safe_is_current(engine, safe).await? {
+            if safe == reset.tip && safe_is_current(engine, safe).await? {
                 // Derivation restored the exact sealed tip while recovery was waiting.
                 self.clear_unsafe_reset(reset);
                 return Ok(None);
@@ -123,8 +140,8 @@ impl Quorum {
                 let latest = block(engine, BlockNumberOrTag::Latest).await?;
                 if let Some(latest) = latest.filter(|latest| latest.number >= reset.head.number) {
                     let reset_head = block(engine, reset.head.number.into()).await?;
-                    let tip_restored = latest.number >= tip.number
-                        && block(engine, tip.number.into()).await? == Some(tip);
+                    let tip_restored = latest.number >= reset.tip.number
+                        && block(engine, reset.tip.number.into()).await? == Some(reset.tip);
                     if safe.number <= latest.number
                         && safe_is_current(engine, safe).await?
                         && block(engine, BlockNumberOrTag::Latest).await? == Some(latest)
@@ -186,6 +203,16 @@ impl Quorum {
             return;
         }
         let local_term = self.local_term();
+        if execution.awaiting_engine_reset {
+            if execution.reset_commit_term.is_some() && local_term != execution.reset_commit_term {
+                self.update_execution(|state| {
+                    if *state == execution {
+                        state.reset_commit_term = None;
+                    }
+                });
+            }
+            return;
+        }
         if execution.reset_commit_term.is_some() && local_term != execution.reset_commit_term {
             self.defer_recovery(execution.reset_commit_term);
             return;
@@ -263,6 +290,9 @@ impl Quorum {
 
     async fn execution_head_is_fenceable(&self, reported: B256) -> Result<bool> {
         let history = self.store.recovery_history().await?;
+        if history.reset_pending.is_some() {
+            return Ok(false);
+        }
         if let Some(tip) = history.payloads.last() {
             return Ok(tip.hash == reported);
         }
@@ -279,7 +309,7 @@ impl Quorum {
         &self,
         execution_head: B256,
     ) -> Result<(ClientWriteResponse<Types>, Option<RecoveredFence>)> {
-        let response = self
+        let mut response = self
             .write_entry(Command::FenceAtHead { execution_head })
             .await?;
         if response.data != Applied::RecoveryRequired {
@@ -292,7 +322,16 @@ impl Quorum {
         .await
         {
             Ok(Ok(Some(recovered))) => recovered,
-            Ok(Ok(None)) => return Ok((response, None)),
+            Ok(Ok(None)) => {
+                if timeout(QUORUM_DEADLINE, self.store.recovery_history())
+                    .await??
+                    .safe_reset_revision()
+                    .is_some()
+                {
+                    response.data = Applied::EngineResetRequired;
+                }
+                return Ok((response, None));
+            }
             Ok(Err(_)) | Err(_) => {
                 metrics::counter!("worldchain.ha.recovery_fence_probe_failed").increment(1);
                 return Ok((response, None));
@@ -307,6 +346,9 @@ impl Quorum {
         execution_head: B256,
     ) -> Result<Option<RecoveredFence>> {
         let history = self.store.recovery_history().await?;
+        if history.reset_pending.is_some() {
+            return Ok(None);
+        }
         let Some(recovery) = history.recovery.filter(|_| history.payloads.is_empty()) else {
             return Ok(None);
         };
@@ -330,6 +372,7 @@ impl Quorum {
         };
         if head.hash != execution_head
             || head.number < safe.number
+            || (!recovery.allow_unsafe_parent && head != safe)
             || safe.number < recovery.safe.number
             || (safe.number == recovery.safe.number && safe != recovery.safe)
             || (head.number == safe.number && head != safe)
@@ -343,6 +386,7 @@ impl Quorum {
             revision: recovery.revision,
             checkpoint: recovery.safe,
             execution_head: head,
+            verified_safe: Some(safe),
         }))
     }
 }

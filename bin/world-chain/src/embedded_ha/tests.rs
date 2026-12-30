@@ -531,6 +531,7 @@ fn delayed_rebase_cannot_replace_the_same_tip_under_a_new_fence() -> Result<()> 
         revision: old_fence,
         checkpoint: derived,
         execution_head: derived,
+        verified_safe: None,
     };
     assert_eq!(
         fleet.apply(Position::new(second, 7), Command::FenceRecovered(candidate)),
@@ -1452,6 +1453,178 @@ async fn leader_retries_witnessed_reset_after_engine_timeouts() -> Result<()> {
     check_witnessed_reset_handover(ResetHandover::Retry).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn committed_reset_barrier_survives_leader_loss_and_resumes_from_safe() -> Result<()> {
+    check_reset_barrier_handover(true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn committed_reset_barrier_allows_handover_after_engine_failure() -> Result<()> {
+    check_reset_barrier_handover(false).await
+}
+
+async fn check_reset_barrier_handover(fail_stop: bool) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = certificates(dir.path())?;
+    let mut members = Vec::new();
+    for id in 1..=3 {
+        members.push(Member::start(dir.path(), &config, id).await?);
+    }
+    let leader = wait_for_leader(&members).await?;
+    let index = members
+        .iter()
+        .position(|member| member.id() == leader)
+        .unwrap();
+    let writer = &members[index].quorum;
+    let old_fence = writer.lease().unwrap().fence;
+    let safe = BlockNumHash::new(0, GENESIS);
+    let discarded = BlockNumHash::new(1, B256::repeat_byte(0x71));
+    let descendant = BlockNumHash::new(2, B256::repeat_byte(0x72));
+    let payload = |block: BlockNumHash, parent: BlockNumHash| -> Result<SealedPayload> {
+        Ok(SealedPayload {
+            number: block.number,
+            hash: block.hash,
+            parent: parent.hash,
+            envelope: to_raw_value(&json!({"fixture": block.number}))?,
+        })
+    };
+    writer.seal(payload(discarded, safe)?).await?;
+    writer.seal(payload(descendant, discarded)?).await?;
+    let journal = writer
+        .checkpoint(None, to_raw_value(&json!({"pendingNonce": 42}))?)
+        .await?;
+    let stale = CanonicalView {
+        safe,
+        latest: descendant,
+        canonical: vec![safe, discarded, descendant],
+    };
+    let mut views = BTreeMap::new();
+    for member in &members {
+        if member.id() != leader {
+            let (view, receiver) = watch::channel(stale.clone());
+            member
+                .quorum
+                .attach_execution(recovery_provider(receiver)?)?;
+            member.quorum.report_execution_head(Some(descendant.hash));
+            views.insert(member.id(), view);
+        }
+    }
+    let revision = writer.prepare_engine_reset().await?.unwrap();
+    assert_eq!(writer.prepare_engine_reset().await?, Some(revision));
+    assert!(writer.epoch().is_none());
+    assert_eq!(
+        writer
+            .write_entry(Command::Seal {
+                fence: old_fence,
+                payload: payload(BlockNumHash::new(3, B256::repeat_byte(0x74)), descendant)?,
+            })
+            .await?
+            .data,
+        Applied::StaleFence
+    );
+    for member in &members {
+        member
+            .quorum
+            .raft
+            .wait(Some(Duration::from_secs(4)))
+            .applied_index_at_least(Some(revision), "apply the reset barrier")
+            .await?;
+    }
+    if fail_stop {
+        members.swap_remove(index).stop().await?;
+    } else {
+        writer.defer_engine_reset();
+        assert!(writer.epoch().is_none());
+        assert!(!writer.needs_engine_reset());
+    }
+
+    let recovering = timeout(Duration::from_secs(8), async {
+        loop {
+            assert!(members.iter().all(|member| member.quorum.epoch().is_none()));
+            if let Some(member) = members
+                .iter()
+                .find(|member| member.quorum.needs_engine_reset())
+            {
+                return member.id();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    let successor = &members
+        .iter()
+        .find(|member| member.id() == recovering)
+        .unwrap()
+        .quorum;
+    assert_eq!(successor.prepare_engine_reset().await?, Some(revision));
+    assert!(successor.recover_unsafe_payloads().await.is_err());
+    assert!(
+        successor
+            .proposed_recovery_fence(descendant.hash)
+            .await?
+            .is_none()
+    );
+
+    views[&recovering].send_replace(CanonicalView {
+        safe,
+        latest: safe,
+        canonical: vec![safe],
+    });
+    successor.complete_engine_reset(revision, safe).await?;
+    let checkpoint = successor.store.recovery_history().await?.recovery.unwrap();
+    let standby = members
+        .iter()
+        .find(|member| member.id() != leader && member.id() != recovering)
+        .unwrap();
+    standby
+        .quorum
+        .raft
+        .wait(Some(Duration::from_secs(4)))
+        .applied_index_at_least(
+            Some(checkpoint.revision.index),
+            "apply the recovered checkpoint",
+        )
+        .await?;
+    assert!(
+        standby
+            .quorum
+            .proposed_recovery_fence(descendant.hash)
+            .await?
+            .is_none()
+    );
+    views[&standby.id()].send_replace(CanonicalView {
+        safe,
+        latest: discarded,
+        canonical: vec![safe, discarded],
+    });
+    assert!(
+        standby
+            .quorum
+            .proposed_recovery_fence(discarded.hash)
+            .await?
+            .is_none()
+    );
+    assert_eq!(wait_for_leader(&members).await?, recovering);
+    assert_eq!(
+        successor
+            .load_batch_checkpoint(successor.epoch().unwrap())
+            .await?
+            .unwrap()
+            .0,
+        journal
+    );
+    let replacement = BlockNumHash::new(1, B256::repeat_byte(0x73));
+    successor.seal(payload(replacement, safe)?).await?;
+    assert_eq!(
+        successor.store.recovery_history().await?.payloads,
+        [replacement]
+    );
+    for member in members {
+        member.stop().await?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResetHandover {
     Commit,
@@ -1642,6 +1815,12 @@ async fn recover_unchanged_safe_reset(tip_height: u64, outcome: ResetOutcome) ->
     assert_eq!(
         quorum
             .unsafe_reset_revision(canonical(tip_height - 1))
+            .await,
+        Some(revision)
+    );
+    assert_eq!(
+        quorum
+            .unsafe_reset_revision(BlockNumHash::new(tip_height, B256::repeat_byte(0x44)))
             .await,
         None
     );

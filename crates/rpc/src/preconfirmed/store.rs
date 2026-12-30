@@ -66,6 +66,7 @@ struct Cursor {
     epoch: B256,
     filter: B256,
     sequence: u64,
+    // Position in the retained, unfiltered log array. Cursors are scoped to this store's epoch.
     offset: usize,
     snapshot: Option<u64>,
 }
@@ -487,7 +488,7 @@ impl PreconfirmedLogStore {
             let validated_at = snapshot
                 .as_ref()
                 .map_or(last_validated, |snapshot| snapshot.validated_at);
-            let logs = view.map_or_else(Vec::new, |view| matching(&view.logs, &filter));
+            let logs = view.map_or(&[][..], |view| view.logs.as_slice());
             let offset = cursor.as_ref().map_or(0, |cursor| cursor.offset);
             if offset > logs.len() || (snapshot.is_some() && offset == logs.len()) {
                 return Err(FeedError::InvalidCursor("snapshot offset is out of range"));
@@ -508,37 +509,35 @@ impl PreconfirmedLogStore {
             };
             let envelope_bytes = serialized_size(&response)?;
             let event_bytes = serialized_size(&event)?;
-            let complete_cursor_bytes = next.encode()?.len();
-            let full_bytes = envelope_bytes
-                .saturating_add(event_bytes)
-                .saturating_add(serialized_size(&logs)?.saturating_sub(2))
-                .saturating_add(complete_cursor_bytes);
-            let needs_partial_cursor =
-                offset != 0 || logs.len() > limit || full_bytes > self.limits.max_page_bytes;
-            let cursor_bytes = if needs_partial_cursor {
-                let mut partial = next.clone();
-                partial.snapshot = Some(snapshot.as_ref().map_or(u64::MAX, |snapshot| snapshot.id));
-                partial.offset = logs.len().saturating_sub(1);
-                complete_cursor_bytes.max(partial.encode()?.len())
-            } else {
-                complete_cursor_bytes
+            let partial = Cursor {
+                snapshot: Some(snapshot.as_ref().map_or(u64::MAX, |snapshot| snapshot.id)),
+                offset: logs.len().saturating_sub(1),
+                ..next.clone()
             };
-            let reserve = envelope_bytes
-                .saturating_add(event_bytes)
-                .saturating_add(cursor_bytes);
-            let budget =
+            let reserve = envelope_bytes.saturating_add(event_bytes);
+            let page = page_logs(
+                logs,
+                &filter,
+                offset,
+                limit,
                 self.limits
                     .max_page_bytes
-                    .checked_sub(reserve)
-                    .ok_or(FeedError::LimitExceeded(
-                        "snapshot metadata exceeds the response byte limit",
-                    ))?;
-            let (page, consumed) = page_logs(&logs[offset..], limit, budget)?.ok_or(
-                FeedError::LimitExceeded("one log exceeds the response byte limit"),
-            )?;
-            event.logs = page;
+                    .checked_sub(reserve + next.encode()?.len()),
+                self.limits
+                    .max_page_bytes
+                    .checked_sub(reserve + partial.encode()?.len()),
+            )?
+            .ok_or(FeedError::LimitExceeded(
+                "one log exceeds the response byte limit",
+            ))?;
+            if snapshot.is_some() && page.logs.is_empty() {
+                return Err(FeedError::InvalidCursor(
+                    "snapshot offset has no matching log",
+                ));
+            }
+            event.logs = page.logs;
             response.events.push(event);
-            if offset + consumed < logs.len() {
+            if let Some(resume) = page.resume {
                 let id = if let Some(snapshot) = snapshot {
                     snapshot.id
                 } else {
@@ -546,7 +545,7 @@ impl PreconfirmedLogStore {
                     self.retain_snapshot(epoch, sequence, view, canonical, last_validated)?
                 };
                 next.snapshot = Some(id);
-                next.offset = offset + consumed;
+                next.offset = resume;
                 response.has_more = true;
             } else {
                 response.has_more = sequence > next.sequence;
@@ -574,7 +573,7 @@ impl PreconfirmedLogStore {
                 .iter()
                 .filter(|event| event.event.sequence > cursor.sequence)
             {
-                let logs = matching(&stored.event.logs, &filter);
+                let logs = &stored.event.logs;
                 let offset = if first { cursor.offset } else { 0 };
                 first = false;
                 if offset > logs.len() || (offset != 0 && offset == logs.len()) {
@@ -604,13 +603,20 @@ impl PreconfirmedLogStore {
                 let reserve = envelope_bytes
                     .saturating_add(event_bytes)
                     .saturating_add(usize::from(!response.events.is_empty()))
-                    .saturating_add(serialized_size(&event)?)
-                    .saturating_add(complete.encode()?.len().max(partial.encode()?.len()));
-                let page = match self.limits.max_page_bytes.checked_sub(reserve) {
-                    Some(budget) => page_logs(&logs[offset..], remaining, budget)?,
-                    None => None,
-                };
-                let (page, consumed) = match page {
+                    .saturating_add(serialized_size(&event)?);
+                let page = page_logs(
+                    logs,
+                    &filter,
+                    offset,
+                    remaining,
+                    self.limits
+                        .max_page_bytes
+                        .checked_sub(reserve + complete.encode()?.len()),
+                    self.limits
+                        .max_page_bytes
+                        .checked_sub(reserve + partial.encode()?.len()),
+                )?;
+                let page = match page {
                     Some(page) => page,
                     None if !response.events.is_empty() => {
                         response.has_more = true;
@@ -622,13 +628,16 @@ impl PreconfirmedLogStore {
                         ));
                     }
                 };
-                remaining -= consumed.max(1);
-                event.logs = page;
+                if offset != 0 && page.logs.is_empty() {
+                    return Err(FeedError::InvalidCursor("event offset has no matching log"));
+                }
+                remaining -= page.logs.len().max(1);
+                event.logs = page.logs;
                 event_bytes += serialized_size(&event)? + usize::from(!response.events.is_empty());
                 response.events.push(event);
-                if offset + consumed < logs.len() {
+                if let Some(resume) = page.resume {
                     next.sequence = stored.event.sequence - 1;
-                    next.offset = offset + consumed;
+                    next.offset = resume;
                     response.has_more = true;
                     break;
                 }
@@ -839,15 +848,13 @@ fn resync(state: &State, reason: &'static str) -> FeedError {
 
 fn serialized_size(value: &impl Serialize) -> Result<usize, FeedError> {
     serde_json::to_vec(value)
-        .map(|bytes| bytes.len())
+        .map(|bytes| {
+            let len = bytes.len();
+            #[cfg(test)]
+            tests::SERIALIZATION_BYTES.with(|encoded| encoded.set(encoded.get() + len));
+            len
+        })
         .map_err(|_| FeedError::LimitExceeded("could not serialize feed data"))
-}
-
-fn matching(logs: &[PreconfirmedLog], filter: &Filter) -> Vec<PreconfirmedLog> {
-    logs.iter()
-        .filter(|log| filter.matches(&log.log.inner))
-        .cloned()
-        .collect()
 }
 
 fn removed_logs(logs: &[PreconfirmedLog]) -> Vec<PreconfirmedLog> {
@@ -860,26 +867,60 @@ fn removed_logs(logs: &[PreconfirmedLog]) -> Vec<PreconfirmedLog> {
         .collect()
 }
 
+struct LogPage {
+    logs: Vec<PreconfirmedLog>,
+    resume: Option<usize>,
+}
+
 fn page_logs(
     logs: &[PreconfirmedLog],
+    filter: &Filter,
+    offset: usize,
     limit: usize,
-    max_bytes: usize,
-) -> Result<Option<(Vec<PreconfirmedLog>, usize)>, FeedError> {
+    complete_budget: Option<usize>,
+    partial_budget: Option<usize>,
+) -> Result<Option<LogPage>, FeedError> {
+    let Some(complete_budget) = complete_budget else {
+        return Ok(None);
+    };
     let mut bytes = 0usize;
     let mut page = Vec::new();
-    for log in logs.iter().take(limit) {
+    let mut resume = None;
+    for (index, log) in logs.iter().enumerate().skip(offset) {
+        if !filter.matches(&log.log.inner) {
+            continue;
+        }
+        if page.len() == limit {
+            resume = Some(index);
+            break;
+        }
         let size = serialized_size(log)?.saturating_add(usize::from(!page.is_empty()));
-        if bytes.saturating_add(size) > max_bytes {
-            if page.is_empty() {
-                return Ok(None);
-            }
+        if bytes.saturating_add(size) > complete_budget {
+            resume = Some(index);
             break;
         }
         bytes += size;
-        page.push(log.clone());
+        page.push((index, log, size));
     }
-    let count = page.len();
-    Ok(Some((page, count)))
+    if resume.is_some() {
+        let Some(partial_budget) = partial_budget else {
+            return Ok(None);
+        };
+        while bytes > partial_budget {
+            let Some((index, _, size)) = page.pop() else {
+                return Ok(None);
+            };
+            bytes -= size;
+            resume = Some(index);
+        }
+        if page.is_empty() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(LogPage {
+        logs: page.into_iter().map(|(_, log, _)| log.clone()).collect(),
+        resume,
+    }))
 }
 
 fn filter_hash(filter: &Filter) -> B256 {
