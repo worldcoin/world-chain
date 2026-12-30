@@ -49,7 +49,6 @@ use reth_tasks::{Runtime, TaskExecutor};
 use revm_primitives::{B256, Bytes, TxKind, U256};
 use std::{
     collections::BTreeMap,
-    net::TcpListener,
     ops::Range,
     path::PathBuf,
     sync::{Arc, LazyLock},
@@ -404,6 +403,10 @@ where
         .with_http();
     if ws_rpc {
         rpc_args = rpc_args.with_ws().with_ws_unused_port();
+        if !shared_rpc_port {
+            // Different loopback addresses keep the listeners separate while both bind port zero.
+            rpc_args.ws_addr = std::net::Ipv6Addr::LOCALHOST.into();
+        }
     }
     if admin_rpc {
         // Expose all standard namespaces (incl. `admin`) so the
@@ -486,12 +489,6 @@ where
         }
         config.args.unsafe_block_evidence_url = unsafe_block_evidence_url.clone();
         config.args.builder.block_uncompressed_size_limit = block_uncompressed_size_limit;
-        if ws_rpc && !shared_rpc_port {
-            // Reth combines HTTP and WS when both configured socket addresses use port zero.
-            let listener = TcpListener::bind((node_config.rpc.ws_addr, 0))?;
-            node_config.rpc.ws_port = listener.local_addr()?.port();
-        }
-
         node_config.network.disable_tx_gossip = disable_tx_gossip;
         if let Some(gas_limit) = builder_gas_limit {
             node_config.builder.gas_limit = Some(gas_limit);

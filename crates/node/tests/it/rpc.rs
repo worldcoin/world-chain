@@ -549,9 +549,9 @@ async fn preconfirmed_registered_logs_stream_and_resume() -> eyre::Result<()> {
     let http = follower
         .rpc_client()
         .ok_or_else(|| eyre!("expected HTTP RPC client"))?;
-    let ws = follower
-        .inner
-        .rpc_server_handle()
+    let rpc = follower.inner.rpc_server_handle();
+    assert_ne!(rpc.http_local_addr(), rpc.ws_local_addr());
+    let ws = rpc
         .ws_client()
         .await
         .ok_or_else(|| eyre!("expected WebSocket RPC client"))?;

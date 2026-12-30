@@ -16278,6 +16278,7 @@ dependencies = [
  "op-alloy-network",
  "op-alloy-rpc-types-engine",
  "openraft",
+ "rand 0.9.5",
  "rcgen 0.14.11",
  "redb",
  "reqwest 0.13.4",

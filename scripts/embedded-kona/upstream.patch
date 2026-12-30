@@ -2330,7 +2330,7 @@ index 27d322ae383f72bed2d7f0a3ccf4e2f5d014ece7..9ffc2ff7cfa48f55d62e8e9511fe610b
      actor.unsafe_payload_gossip_client.expect_has_capacity().return_const(true);
      actor.unsafe_payload_gossip_client.expect_schedule_execution_payload_gossip().times(0);
 diff --git a/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs b/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs
-index 96b23e257bc998406b886fc21e9d098c1a56adc2..1e45d9630ac470044a87ae66044935cca414a46e 100644
+index 96b23e257bc998406b886fc21e9d098c1a56adc2..0ed385b79556bc8713737b84b4c67e82430bb938 100644
 --- a/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs
 +++ b/rust/kona/crates/node/service/src/actors/sequencer/conductor.rs
 @@ -1,3 +1,5 @@
@@ -2404,6 +2404,18 @@ index 96b23e257bc998406b886fc21e9d098c1a56adc2..1e45d9630ac470044a87ae66044935cc
  }
 
  #[cfg(test)]
+@@ -103,7 +156,10 @@ mod tests {
+
+         let client = ConductorClient::new_http(url, Duration::from_millis(200)).unwrap();
+         let ConductorError::Rpc(error) =
+-            timeout(Duration::from_secs(5), client.leader()).await.unwrap().unwrap_err();
++            timeout(Duration::from_secs(5), client.leader()).await.unwrap().unwrap_err()
++        else {
++            panic!("expected an RPC timeout");
++        };
+         headers_received.await.unwrap();
+         let error = error.as_transport_err().unwrap().as_custom().unwrap();
+         assert!(error.downcast_ref::<reqwest::Error>().unwrap().is_timeout());
 diff --git a/rust/kona/crates/node/service/src/actors/sequencer/mod.rs b/rust/kona/crates/node/service/src/actors/sequencer/mod.rs
 index ac7c155da6727615717c236855b98eeadf58ff4c..0946032f2df271663a4b491f7de1dab29d01a494 100644
 --- a/rust/kona/crates/node/service/src/actors/sequencer/mod.rs

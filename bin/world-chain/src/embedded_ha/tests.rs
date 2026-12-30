@@ -37,21 +37,28 @@ impl Member {
         id: u64,
         head: Option<B256>,
     ) -> Result<Self> {
+        let (quorum, runtime) = Self::prepare(root, config, id).await?;
+        quorum.set_execution_head(head);
+        Ok(Self::run(quorum, runtime))
+    }
+
+    async fn prepare(root: &Path, config: &Value, id: u64) -> Result<(Quorum, Runtime)> {
         let mut config = config.clone();
         config["id"] = id.into();
         config["listen"] = config["peers"][id.to_string()]["address"].clone();
         config["private_key"] = format!("node-{id}.key").into();
         config["state_directory"] = format!("state-{id}").into();
-        let (quorum, runtime) =
-            Quorum::prepare(serde_json::from_value(config)?, root, B256::repeat_byte(3)).await?;
-        quorum.set_execution_head(head);
+        Quorum::prepare(serde_json::from_value(config)?, root, B256::repeat_byte(3)).await
+    }
+
+    fn run(quorum: Quorum, runtime: Runtime) -> Self {
         let stop = CancellationToken::new();
         let task = tokio::spawn(runtime.run(stop.clone()));
-        Ok(Self {
+        Self {
             quorum,
             stop,
             runtime: task,
-        })
+        }
     }
 
     pub(crate) async fn stop(self) -> Result<()> {
@@ -117,7 +124,14 @@ pub(crate) async fn wait_for_leader(members: &[Member]) -> Result<u64> {
     .wrap_err_with(|| {
         let states: Vec<_> = members
             .iter()
-            .map(|member| member.quorum.raft.metrics().borrow().to_string())
+            .map(|member| {
+                let execution = *member.quorum.execution.borrow();
+                let lease = *member.quorum.lease.borrow();
+                format!(
+                    "{} {execution:?} lease={lease:?}",
+                    *member.quorum.raft.metrics().borrow()
+                )
+            })
             .collect();
         format!("wait for fenced Raft leader: {states:?}")
     })
@@ -1299,22 +1313,118 @@ async fn replacement_joins_with_a_distinct_identity_after_catchup() -> Result<()
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn survivors_break_a_split_vote_and_resume_with_one_lease() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = certificates(dir.path())?;
+    let mut members = Vec::new();
+    for id in 1..=3 {
+        members.push(Member::start(dir.path(), &config, id).await?);
+    }
+    let old_id = wait_for_leader(&members).await?;
+    let old_writer = &members
+        .iter()
+        .find(|member| member.id() == old_id)
+        .unwrap()
+        .quorum;
+    let journal = old_writer
+        .checkpoint(None, to_raw_value(&json!({"pendingNonce": 44}))?)
+        .await?;
+    let mut survivors = Vec::new();
+    for member in members.iter().filter(|member| member.id() != old_id) {
+        member
+            .quorum
+            .raft
+            .wait(Some(Duration::from_secs(4)))
+            .applied_index_at_least(
+                Some(journal.index),
+                "apply the original writer's checkpoint",
+            )
+            .await?;
+        survivors.push(member.id());
+    }
+    for member in members {
+        member.stop().await?;
+    }
+    let (a, a_runtime) = Member::prepare(dir.path(), &config, survivors[0]).await?;
+    let (b, b_runtime) = Member::prepare(dir.path(), &config, survivors[1]).await?;
+
+    // Both vote for themselves in the same term before either listener processes peer votes.
+    let a_trigger = a.raft.trigger();
+    let b_trigger = b.raft.trigger();
+    tokio::try_join!(a_trigger.elect(), b_trigger.elect())?;
+    let a_wait = a.raft.wait(Some(Duration::from_secs(2)));
+    let b_wait = b.raft.wait(Some(Duration::from_secs(2)));
+    let (a_vote, b_vote) = tokio::try_join!(
+        a_wait.state(openraft::ServerState::Candidate, "first split vote"),
+        b_wait.state(openraft::ServerState::Candidate, "second split vote"),
+    )?;
+    assert_eq!(a_vote.current_term, b_vote.current_term);
+    assert!(!a_vote.vote.committed && !b_vote.vote.committed);
+    assert_ne!(a_vote.vote, b_vote.vote);
+
+    let members = [Member::run(a, a_runtime), Member::run(b, b_runtime)];
+    for member in &members {
+        timeout(
+            Duration::from_secs(2),
+            member
+                .quorum
+                .execution
+                .subscribe()
+                .wait_for(|state| state.election_backoff),
+        )
+        .await??;
+        member.quorum.report_execution_head(Some(GENESIS));
+    }
+    let winner = wait_for_leader(&members).await?;
+    let quorum = &members
+        .iter()
+        .find(|member| member.id() == winner)
+        .unwrap()
+        .quorum;
+    let lease = quorum.lease().unwrap();
+    assert!(lease.leadership.term > a_vote.current_term);
+    assert_eq!(
+        quorum
+            .load_batch_checkpoint(lease.fence.index)
+            .await?
+            .map(|(position, _)| position),
+        Some(journal),
+    );
+    for member in members {
+        member.stop().await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn derived_reset_to_unchanged_safe_rebases_matching_sealed_tip() -> Result<()> {
-    recover_unchanged_safe_reset(2, false).await
+    recover_unchanged_safe_reset(2, ResetOutcome::Rebase).await
 }
 
 #[tokio::test]
 async fn derived_reset_below_retained_history_rebases_matching_sealed_tip() -> Result<()> {
-    recover_unchanged_safe_reset(MAX_PAYLOAD_HISTORY as u64 + 2, false).await
+    recover_unchanged_safe_reset(MAX_PAYLOAD_HISTORY as u64 + 2, ResetOutcome::Rebase).await
 }
 
 #[tokio::test]
 async fn delayed_unsafe_reset_cannot_rebase_under_a_new_fence() -> Result<()> {
-    recover_unchanged_safe_reset(2, true).await
+    recover_unchanged_safe_reset(2, ResetOutcome::NewFence).await
 }
 
-async fn recover_unchanged_safe_reset(tip_height: u64, superseded: bool) -> Result<()> {
+#[tokio::test]
+async fn safe_catching_the_sealed_tip_clears_a_pending_reset() -> Result<()> {
+    recover_unchanged_safe_reset(2, ResetOutcome::TipSafe).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResetOutcome {
+    Rebase,
+    NewFence,
+    TipSafe,
+}
+
+async fn recover_unchanged_safe_reset(tip_height: u64, outcome: ResetOutcome) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut config = certificates(dir.path())?;
     config["voters"] = json!([1]);
@@ -1348,7 +1458,7 @@ async fn recover_unchanged_safe_reset(tip_height: u64, superseded: bool) -> Resu
             .await,
         None
     );
-    if superseded {
+    if outcome == ResetOutcome::NewFence {
         quorum
             .write(Command::FenceAtHead {
                 execution_head: tip.hash,
@@ -1403,9 +1513,16 @@ async fn recover_unchanged_safe_reset(tip_height: u64, superseded: bool) -> Resu
             .to_string()
             .contains("waiting for committed unsafe reset")
     );
+    if outcome == ResetOutcome::TipSafe {
+        observed.send_replace(CanonicalView {
+            safe: tip,
+            latest: tip,
+            canonical: vec![safe, tip],
+        });
+    }
     quorum.try_recover_unsafe().await;
     let after = quorum.store.recovery_history().await?;
-    if superseded {
+    if outcome == ResetOutcome::NewFence {
         assert_eq!(
             quorum
                 .write_entry(Command::ResetUnsafe(ResetProof {
@@ -1421,15 +1538,26 @@ async fn recover_unchanged_safe_reset(tip_height: u64, superseded: bool) -> Resu
         assert!(after.recovery.is_none());
         assert!(!quorum.unsafe_replay_blocked());
     } else {
-        assert!(after.payloads.is_empty());
-        assert_eq!(after.recovery.unwrap().safe, safe);
-        quorum.report_execution_head(Some(safe.hash));
+        let resume_from = if outcome == ResetOutcome::TipSafe {
+            assert_eq!(after.payloads.last(), Some(&tip));
+            assert!(after.recovery.is_none());
+            assert!(!quorum.unsafe_replay_blocked());
+            tip
+        } else {
+            assert!(after.payloads.is_empty());
+            assert_eq!(after.recovery.unwrap().safe, safe);
+            safe
+        };
+        quorum.report_execution_head(Some(resume_from.hash));
         wait_for_leader(&members).await?;
         let epoch = quorum.epoch().unwrap();
         let (position, snapshot) = quorum.load_batch_checkpoint(epoch).await?.unwrap();
         assert_eq!(position, journal);
         assert_eq!(snapshot.get(), pending.get());
-        let next = payload(BlockNumHash::new(2, B256::repeat_byte(0x66)), safe.hash)?;
+        let next = payload(
+            BlockNumHash::new(resume_from.number + 1, B256::repeat_byte(0x66)),
+            resume_from.hash,
+        )?;
         assert_eq!(
             quorum
                 .write_entry(Command::Seal {

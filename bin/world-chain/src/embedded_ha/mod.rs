@@ -12,6 +12,7 @@ use alloy_provider::RootProvider;
 use eyre::eyre::{Result, WrapErr, ensure, eyre};
 use op_alloy_network::Optimism;
 use openraft::{BasicNode, LogId, Raft, raft::ClientWriteResponse};
+use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::{
@@ -103,12 +104,13 @@ struct EligibleLeadership {
     execution_generation: u64,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ExecutionState {
     generation: u64,
     reported_head: Option<B256>,
     verified_head: Option<B256>,
     recovery_eligible: bool,
+    election_backoff: bool,
     unsafe_reset: Option<UnsafeReset>,
     // Replay reports require a fresh fencing check while this is set.
     recheck_after: Option<Instant>,
@@ -403,16 +405,17 @@ impl Quorum {
         self.execution.send_if_modified(|state| {
             let previous = *state;
             update(state);
-            if previous.verified_head.is_some() != state.verified_head.is_some()
-                || previous.recovery_eligible != state.recovery_eligible
-            {
+            let ready = state.verified_head.is_some() || state.recovery_eligible;
+            let readiness_changed = previous.verified_head.is_some() != state.verified_head.is_some()
+                || previous.recovery_eligible != state.recovery_eligible;
+            if readiness_changed {
                 state.generation = state.generation.wrapping_add(1);
-                let ready = state.verified_head.is_some() || state.recovery_eligible;
-                let config = self.raft.runtime_config();
-                config.elect(ready);
-                config.heartbeat(state.verified_head.is_some());
+                self.raft.runtime_config().heartbeat(state.verified_head.is_some());
                 reth_tracing::tracing::info!(target: "world_chain::ha", node = self.id,
                     ready, recovery_only = state.recovery_eligible, "Changed fleet election readiness");
+            }
+            if readiness_changed || previous.election_backoff != state.election_backoff {
+                self.raft.runtime_config().elect(ready && !state.election_backoff);
             }
             *state != previous
         });
@@ -515,6 +518,7 @@ impl Runtime {
         let result = tokio::select! {
             result = self.network.serve(self.listener, raft.clone(), self.quorum.admission.clone(), shutdown.clone()) => result,
             result = maintain_lease(&self.quorum, &self.lease, shutdown.clone()) => result,
+            result = stagger_election_retries(&self.quorum, shutdown.clone()) => result,
             result = admission => result,
         };
         self.lease.send_replace(None);
@@ -522,6 +526,39 @@ impl Runtime {
             .await
             .wrap_err("shut down embedded Raft")??;
         result
+    }
+}
+
+async fn stagger_election_retries(quorum: &Quorum, shutdown: CancellationToken) -> Result<()> {
+    let metrics = quorum.raft.metrics();
+    let mut timer = interval(QUORUM_POLL);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut candidate_term = None;
+    let mut retry_at = None;
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            _ = timer.tick() => {}
+        }
+        let term = {
+            let state = metrics.borrow();
+            (state.state == openraft::ServerState::Candidate).then_some(state.current_term)
+        };
+        let now = Instant::now();
+        if term != candidate_term {
+            candidate_term = term;
+            // OpenRaft 0.9 samples its timeout once. Resample retries after a split vote.
+            // Voting and the current campaign remain active during the delay.
+            retry_at = term.map(|_| {
+                metrics::counter!("worldchain.ha.election_retry_backoffs").increment(1);
+                let delay =
+                    rand::rng().random_range(ELECTION_TIMEOUT_MAX_MS..3 * ELECTION_TIMEOUT_MAX_MS);
+                now + Duration::from_millis(delay)
+            });
+        }
+        quorum.update_execution(|state| {
+            state.election_backoff = retry_at.is_some_and(|retry| now < retry);
+        });
     }
 }
 

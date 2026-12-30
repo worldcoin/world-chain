@@ -106,6 +106,10 @@ impl Quorum {
                 || history.payloads.last() != Some(&reset.tip)
             {
                 self.clear_unsafe_reset(reset);
+            } else if safe == tip && safe_is_current(engine, safe).await? {
+                // Derivation restored the exact sealed tip while recovery was waiting.
+                self.clear_unsafe_reset(reset);
+                return Ok(None);
             } else if safe.number < tip.number {
                 let latest = block(engine, BlockNumberOrTag::Latest).await?;
                 if let Some(latest) = latest.filter(|latest| latest.number >= reset.head.number) {
