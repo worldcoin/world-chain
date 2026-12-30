@@ -1,11 +1,13 @@
 use std::fmt;
 
+use alloy_eips::BlockNumHash;
+
 use kona_node_service::{Conductor, ConductorError, EmbeddedConductor};
 use op_alloy_rpc_types_engine::OpExecutionPayloadEnvelope;
 use serde_json::value::to_raw_value;
 use world_chain_node::engine_transport::PublicationAuthority;
 
-use super::{Quorum, SealedPayload};
+use super::{QUORUM_DEADLINE, Quorum, SealedPayload, recovery::UnsafeReset};
 
 impl fmt::Debug for Quorum {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -55,6 +57,47 @@ impl EmbeddedConductor for Quorum {
         self.set_execution_head(head);
     }
 
+    async fn unsafe_reset_revision(&self, tip: BlockNumHash) -> Option<u64> {
+        if let Some(reset) = self
+            .execution
+            .borrow()
+            .unsafe_reset
+            .filter(|reset| reset.head == tip)
+        {
+            return Some(reset.revision);
+        }
+        match tokio::time::timeout(QUORUM_DEADLINE, self.store.recovery_history()).await {
+            Ok(Ok(history)) if history.payloads.last() == Some(&tip) => {
+                history.fence.map(|fence| fence.index)
+            }
+            Ok(Ok(_)) => None,
+            Ok(Err(_)) | Err(_) => {
+                metrics::counter!("worldchain.ha.reset_witness_unavailable").increment(1);
+                None
+            }
+        }
+    }
+
+    fn report_unsafe_reset(&self, revision: u64, tip: BlockNumHash, head: BlockNumHash) {
+        if head.number < tip.number && head.hash != alloy_primitives::B256::ZERO {
+            let tip = self
+                .execution
+                .borrow()
+                .unsafe_reset
+                .filter(|reset| reset.revision == revision && reset.head == tip)
+                .map_or(tip, |reset| reset.tip);
+            self.yield_for_recovery(Some(UnsafeReset {
+                revision,
+                tip,
+                head,
+            }));
+        }
+    }
+
+    fn unsafe_replay_blocked(&self) -> bool {
+        self.execution.borrow().unsafe_reset.is_some()
+    }
+
     fn work_boundary(&self) {
         if let Some(admission) = &self.admission {
             admission.work_boundary();
@@ -93,6 +136,11 @@ impl EmbeddedConductor for Quorum {
     async fn recover_unsafe_payloads(
         &self,
     ) -> Result<Vec<OpExecutionPayloadEnvelope>, ConductorError> {
+        if self.unsafe_replay_blocked() {
+            return Err(ConductorError::Embedded(
+                "waiting for committed unsafe reset".to_owned(),
+            ));
+        }
         let state = self.store.state().await.map_err(|error| {
             ConductorError::Embedded(format!("read committed unsafe chain: {error}"))
         })?;

@@ -388,13 +388,13 @@ impl Batcher {
         self.update_backpressure(state.published().number.max(safe.number), latest);
         let (l1_tip, l1_time) = self.l1_block(BlockNumberOrTag::Latest).await?;
         let (l1_finalized, _) = self.l1_block(BlockNumberOrTag::Finalized).await?;
-        if !self
+        let reconciled = self
             .reconcile(state, l1_tip, l1_finalized, safe, latest)
-            .await?
-        {
+            .await;
+        self.update_backpressure(state.published().number.max(safe.number), latest);
+        if !reconciled? {
             return Ok(());
         }
-        self.update_backpressure(state.published().number.max(safe.number), latest);
 
         if state.active.is_none() {
             if let Some(recovered) = state.recovering.pop_front() {
@@ -405,11 +405,17 @@ impl Batcher {
                         "batcher is waiting for L1 finality before opening another channel"
                     ));
                 }
-                let parent = state.published();
-                if parent.number >= latest.number || parent.number < safe.number {
+                let mut parent = state.published();
+                let safe_gap = parent.number < safe.number;
+                if safe_gap {
+                    self.verify_safe_anchor(safe).await?;
+                    parent = safe;
+                }
+                if parent.number >= latest.number {
                     return Ok(());
                 }
-                let channel = self.build_channel(parent, latest, l1_tip).await?;
+                let mut channel = self.build_channel(parent, latest, l1_tip).await?;
+                channel.safe_gap = safe_gap;
                 ensure!(
                     state.frame_count() + channel.frames.len() <= MAX_TRACKED_FRAMES,
                     "batcher frame retention is waiting for L1 finality"
@@ -510,20 +516,41 @@ impl Batcher {
             }
         }
         if state.active.is_some() || !state.recovering.is_empty() {
-            state.active = None;
-            state.recovering.clear();
+            let settled = state
+                .active
+                .take()
+                .into_iter()
+                .chain(state.recovering.drain(..));
+            state
+                .completed
+                .extend(settled.filter(|channel| !channel.included.is_empty()));
             self.save(state).await?;
         }
         Ok(true)
     }
 
-    async fn rebase_idle(&mut self, state: &mut State, safe: BlockNumHash) -> Result<()> {
+    async fn verify_safe_anchor(&self, safe: BlockNumHash) -> Result<()> {
         ensure!(
             safe.hash != B256::ZERO && self.l2_canonical(safe).await?,
             "waiting for the current L2 safe head"
         );
+        Ok(())
+    }
+
+    async fn rebase_anchor(&mut self, state: &mut State, safe: BlockNumHash) -> Result<()> {
+        self.verify_safe_anchor(safe).await?;
         state.anchor = safe;
         self.save(state).await
+    }
+
+    async fn invalid_safe_gap(
+        &self,
+        previous: BlockNumHash,
+        parent: BlockNumHash,
+        safe: BlockNumHash,
+    ) -> Result<bool> {
+        Ok(parent.number > previous.number
+            && (parent.number > safe.number || !self.l2_canonical(parent).await?))
     }
 
     async fn reconcile(
@@ -536,7 +563,7 @@ impl Batcher {
     ) -> Result<bool> {
         if state.is_idle() {
             if safe != state.anchor {
-                self.rebase_idle(state, safe).await?;
+                self.rebase_anchor(state, safe).await?;
             }
             return Ok(true);
         }
@@ -548,7 +575,7 @@ impl Batcher {
             _ => true,
         };
         let anchor_replaced =
-            state.anchor.number > latest.number || !self.l2_canonical(state.anchor).await?;
+            state.anchor.number > safe.number || !self.l2_canonical(state.anchor).await?;
         if l1_changed || anchor_replaced {
             let mut keep_l1 = state.completed.len();
             for channel in state.completed.iter().rev() {
@@ -601,55 +628,108 @@ impl Batcher {
         if !anchor_replaced {
             keep_l2 = state.completed.len();
             for channel in state.completed.iter().rev() {
-                let last = channel.last()?;
-                if last.number <= latest.number && self.l2_canonical(last).await? {
-                    break;
+                if !channel.abandoned {
+                    let last = channel.last()?;
+                    if last.number <= latest.number && self.l2_canonical(last).await? {
+                        break;
+                    }
                 }
                 keep_l2 -= 1;
             }
+            let mut previous = state.anchor;
+            for (index, channel) in state.completed[..keep_l2].iter().enumerate() {
+                if channel.abandoned {
+                    continue;
+                }
+                if self
+                    .invalid_safe_gap(previous, channel.parent, safe)
+                    .await?
+                {
+                    keep_l2 = index;
+                    break;
+                }
+                previous = channel.last()?;
+            }
         }
-        if anchor_replaced || keep_l2 != state.completed.len() {
+        let replaced = state.completed[keep_l2..]
+            .iter()
+            .any(|channel| !channel.abandoned);
+        if anchor_replaced || replaced {
+            // These channels no longer cover L2 blocks, but their L1 receipts can still reorg.
+            for channel in &mut state.completed[keep_l2..] {
+                channel.abandoned = true;
+            }
             if !self.discard_obsolete(state).await? {
                 return Ok(false);
             }
-            state.completed.truncate(keep_l2);
             if anchor_replaced {
-                self.rebase_idle(state, safe).await?;
+                self.rebase_anchor(state, safe).await?;
             } else {
                 self.save(state).await?;
             }
-            warn!(target: "world_chain::batcher", height = state.published().number, "Discarded superseded L2 batch journal");
+            warn!(target: "world_chain::batcher", height = state.published().number, "Discarded superseded L2 batch coverage");
         }
-        let abandoned = state
-            .active
-            .as_ref()
-            .is_some_and(|channel| channel.abandoned)
-            || state
-                .recovering
-                .front()
-                .is_some_and(|channel| channel.abandoned);
-        if abandoned && !self.discard_obsolete(state).await? {
-            return Ok(false);
+
+        let mut previous = state.published();
+        for channel in state.active.iter().chain(&state.recovering) {
+            if channel.abandoned
+                || self
+                    .invalid_safe_gap(previous, channel.parent, safe)
+                    .await?
+            {
+                if !self.discard_obsolete(state).await? {
+                    return Ok(false);
+                }
+                break;
+            }
+            previous = channel.last()?;
         }
 
         let mut retire = 0;
+        let mut anchor = state.anchor;
+        let mut finalized_l2 = None;
         for channel in &state.completed {
             let last = channel
                 .included
                 .last()
                 .ok_or_else(|| unsafe_state("missing completed channel receipt"))?;
-            if channel.last()?.number > safe.number || last.block.number > finalized.number {
+            if last.block.number > finalized.number {
                 break;
+            }
+            if !channel.abandoned {
+                let end = channel.last()?;
+                if end.number > safe.number {
+                    break;
+                }
+                if channel.parent.number > anchor.number {
+                    // Retain the gap until its parent is irreversible on L2 as well.
+                    let finalized = match finalized_l2 {
+                        Some(finalized) => finalized,
+                        None => {
+                            let finalized = self.l2_block(BlockNumberOrTag::Finalized).await?;
+                            if finalized.hash == B256::ZERO || !self.l2_canonical(finalized).await?
+                            {
+                                break;
+                            }
+                            finalized_l2 = Some(finalized);
+                            finalized
+                        }
+                    };
+                    if channel.parent.number > finalized.number {
+                        break;
+                    }
+                }
+                anchor = end;
             }
             retire += 1;
         }
         if retire > 0 {
-            state.anchor = state.completed[retire - 1].last()?;
+            state.anchor = anchor;
             state.completed.drain(..retire);
             self.save(state).await?;
         }
         if state.is_idle() && safe != state.anchor {
-            self.rebase_idle(state, safe).await?;
+            self.rebase_anchor(state, safe).await?;
         }
         Ok(true)
     }
@@ -733,6 +813,7 @@ impl Batcher {
         );
         Ok(ActiveChannel {
             parent,
+            safe_gap: false,
             first_epoch: first.batch.epoch_num,
             blocks: blocks.iter().map(|block| block.block).collect(),
             frames: framed,
@@ -824,12 +905,34 @@ impl Batcher {
         Ok(PendingStatus::Waiting)
     }
 
+    async fn verify_submission_anchor(&self, state: &State) -> Result<()> {
+        let gap = state
+            .active
+            .iter()
+            .chain(state.completed.iter().rev())
+            .find(|channel| channel.safe_gap && !channel.abandoned);
+        if let Some(gap) = gap {
+            let safe = self.l2_block(BlockNumberOrTag::Safe).await?;
+            ensure!(
+                safe.hash != B256::ZERO
+                    && safe.number >= gap.parent.number
+                    && self.l2_canonical(gap.parent).await?
+                    && self.l2_block(BlockNumberOrTag::Safe).await? == safe,
+                "L2 safe head no longer covers the batch channel parent"
+            );
+        }
+        Ok(())
+    }
+
     async fn submit_frame(
         &mut self,
         state: &mut State,
         slot: ChannelSlot,
         cancellation: bool,
     ) -> Result<PendingStatus> {
+        if !cancellation {
+            self.verify_submission_anchor(state).await?;
+        }
         self.check_inbox_authority().await?;
         let status = self.observe_pending(state, slot).await?;
         if status == PendingStatus::Included || status == PendingStatus::Missing && cancellation {
@@ -862,6 +965,9 @@ impl Batcher {
                     hash != last.hash || at.elapsed() >= Duration::from_secs(RESEND_AFTER)
                 }) {
                     transaction::check_attempt(&self.identity, pending.nonce, frame, last)?;
+                    if !cancellation {
+                        self.verify_submission_anchor(state).await?;
+                    }
                     self.broadcast(last).await?;
                 }
                 return Ok(PendingStatus::Waiting);
@@ -935,6 +1041,9 @@ impl Batcher {
         }
         pending.attempts.push(attempt);
         self.save(state).await?;
+        if !cancellation {
+            self.verify_submission_anchor(state).await?;
+        }
         self.broadcast_wire(hash, &wire).await?;
         Ok(PendingStatus::Waiting)
     }

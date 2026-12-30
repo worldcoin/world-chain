@@ -51,6 +51,9 @@ pub(super) struct State {
 #[serde(deny_unknown_fields)]
 pub(super) struct ActiveChannel {
     pub parent: BlockNumHash,
+    // The parent was already safe beyond the preceding published block.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub safe_gap: bool,
     pub blocks: Vec<BlockNumHash>,
     pub first_epoch: u64,
     pub frames: Vec<Bytes>,
@@ -117,7 +120,9 @@ impl State {
 
     pub fn published(&self) -> BlockNumHash {
         self.completed
-            .last()
+            .iter()
+            .rev()
+            .find(|channel| !channel.abandoned)
             .and_then(|channel| channel.blocks.last().copied())
             .unwrap_or(self.anchor)
     }
@@ -142,7 +147,8 @@ impl State {
             "batcher state belongs to another route, chain, sender or DA mode"
         );
         ensure!(
-            self.completed.len() <= MAX_UNFINALIZED_CHANNELS,
+            self.completed.len() + self.recovering.len() + usize::from(self.active.is_some())
+                <= MAX_UNFINALIZED_CHANNELS,
             "batcher journal exceeds unfinalized channel limit"
         );
         ensure!(
@@ -150,6 +156,7 @@ impl State {
             "batcher journal exceeds frame retention limit"
         );
         let mut previous = self.anchor;
+        let mut obsolete_parent = None;
         for (index, channel) in self
             .completed
             .iter()
@@ -158,17 +165,30 @@ impl State {
             .enumerate()
         {
             ensure!(
-                channel.parent == previous
-                    && !channel.blocks.is_empty()
-                    && channel.blocks.len() <= MAX_BLOCKS,
-                "invalid or non-contiguous batch channel"
+                !channel.blocks.is_empty() && channel.blocks.len() <= MAX_BLOCKS,
+                "invalid batch channel block count"
             );
+            ensure!(
+                channel.abandoned
+                    || channel.parent == previous
+                    || obsolete_parent == Some(channel.parent)
+                    || channel.safe_gap && channel.parent.number > previous.number,
+                "overlapping or conflicting batch channels"
+            );
+            let mut last = channel.parent;
             for block in &channel.blocks {
                 ensure!(
-                    previous.number.checked_add(1) == Some(block.number),
+                    last.number.checked_add(1) == Some(block.number),
                     "non-contiguous batch block journal"
                 );
-                previous = *block;
+                last = *block;
+            }
+            if channel.abandoned {
+                // Older recovery queues still name the abandoned predecessor until nonce settlement.
+                obsolete_parent = (index >= self.completed.len()).then_some(last);
+            } else {
+                previous = last;
+                obsolete_parent = None;
             }
             ensure!(
                 !channel.frames.is_empty() && channel.frames.len() <= MAX_FRAMES,
@@ -183,8 +203,14 @@ impl State {
             );
             if index < self.completed.len() {
                 ensure!(
-                    !channel.abandoned && channel.included.len() == channel.frames.len(),
-                    "completed batch is missing included frames"
+                    if channel.abandoned {
+                        !channel.included.is_empty()
+                            && channel.pending.is_none()
+                            && channel.replay.is_empty()
+                    } else {
+                        channel.included.len() == channel.frames.len()
+                    },
+                    "invalid completed batch transaction records"
                 );
             }
             ensure!(
@@ -307,6 +333,7 @@ mod tests {
         };
         let mut channel = ActiveChannel {
             parent: BlockNumHash::new(1, B256::repeat_byte(1)),
+            safe_gap: false,
             blocks: vec![BlockNumHash::new(2, B256::repeat_byte(2))],
             first_epoch: 3,
             frames: vec![Bytes::new(); 4],
@@ -355,6 +382,7 @@ mod tests {
         let mut state = State::new(identity.clone(), anchor);
         state.active = Some(ActiveChannel {
             parent: anchor,
+            safe_gap: false,
             blocks: vec![next],
             first_epoch: 7,
             frames: vec![vec![0, 1].into()],

@@ -17,6 +17,7 @@ fn at(number: u64) -> BlockNumHash {
 fn channel_after(parent: BlockNumHash) -> ActiveChannel {
     ActiveChannel {
         parent,
+        safe_gap: false,
         blocks: vec![at(parent.number + 1)],
         first_epoch: 7,
         frames: vec![Bytes::from_static(&[1])],
@@ -233,7 +234,19 @@ async fn obsolete_suffix_settles_known_nonces_in_order_across_restart() -> Resul
     assert!(persisted.recovering[0].abandoned);
     assert_eq!(persisted.recovering[0].pending.as_ref().unwrap().nonce, 41);
     assert!(service.discard_obsolete(&mut persisted).await?);
-    assert!(service.journal.load(&service.identity)?.unwrap().is_idle());
+    let archived = service.journal.load(&service.identity)?.unwrap();
+    assert!(archived.active.is_none() && archived.recovering.is_empty());
+    assert_eq!(
+        archived
+            .completed
+            .iter()
+            .map(|channel| {
+                assert!(channel.abandoned);
+                channel.included[0].transaction.nonce
+            })
+            .collect::<Vec<_>>(),
+        [40, 41],
+    );
     assert_eq!(
         l1.lock().unwrap().requests,
         [at(40).hash, at(41).hash, at(41).hash]
@@ -463,5 +476,195 @@ async fn batcher_step_recovers_durable_nonce_after_raft_leader_loss() -> Result<
     for member in members {
         member.stop().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn safe_gap_starts_a_channel_before_older_receipts_finalize() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let l1 = Arc::new(Mutex::new(Chain {
+        latest: 90,
+        safe: 85,
+        finalized: 80,
+        ..Default::default()
+    }));
+    let l2 = Arc::new(Mutex::new(Chain {
+        latest: 5,
+        safe: 4,
+        finalized: 1,
+        ..Default::default()
+    }));
+    let (provider, _server) = l1_provider(l1).await?;
+    let mut service = batcher(dir.path(), provider, l2)?;
+    let mut state = State::new(service.identity.clone(), at(1));
+    let mut completed = channel_after(at(1));
+    completed.included.push(IncludedFrame {
+        block: at(85),
+        transaction: attempt(40),
+    });
+    state.completed.push(completed);
+    service.save(&state).await?;
+
+    // This fixture serves headers and nonces but cannot sign or broadcast.
+    let error = service.advance(&mut state, at(5), at(4)).await.unwrap_err();
+    assert!(
+        error.to_string().contains("estimate L1 transaction fees"),
+        "{error:#}"
+    );
+    let saved = service.journal.load(&service.identity)?.unwrap();
+    assert_eq!(saved.completed[0].included[0].transaction.nonce, 40);
+    let next = saved.active.unwrap();
+    assert!(next.safe_gap);
+    assert_eq!(next.parent, at(4));
+    assert_eq!(next.blocks, [at(5)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn safe_gap_rollback_releases_l2_coverage_and_recovers_orphaned_nonces() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let l1 = FixtureChain::default();
+    let l2 = FixtureChain::default();
+    let (provider, _server) = l1_provider(l1.clone()).await?;
+    let mut service = batcher(dir.path(), provider.clone(), l2.clone())?;
+    let mut state = State::new(service.identity.clone(), at(1));
+    for (parent, nonce, inclusion) in [(1, 40, 84), (4, 41, 85)] {
+        let mut channel = channel_after(at(parent));
+        channel.safe_gap = parent == 4;
+        channel.included.push(IncludedFrame {
+            block: at(inclusion),
+            transaction: attempt(nonce),
+        });
+        state.completed.push(channel);
+    }
+    service.save(&state).await?;
+
+    // The safe label rolls back while the exact same L2 blocks remain locally available.
+    assert!(
+        service
+            .reconcile(&mut state, at(90), at(80), at(3), at(6))
+            .await?
+    );
+    assert_eq!(state.published(), at(2));
+    assert!(!state.completed[0].abandoned);
+    assert!(state.completed[1].abandoned);
+    assert_eq!(state.completed[1].included[0].transaction.nonce, 41);
+    drop(service);
+
+    // L1 now drops the older receipt. Its signed nonce is still available after restart.
+    l1.lock()
+        .unwrap()
+        .hashes
+        .insert(85, B256::repeat_byte(0x99));
+    let mut service = batcher(dir.path(), provider, l2)?;
+    let mut state = service.journal.load(&service.identity)?.unwrap();
+    l1.lock().unwrap().unavailable_receipt = Some(at(41).hash);
+    let error = service
+        .reconcile(&mut state, at(90), at(80), at(3), at(6))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("read batch receipt failed"));
+    assert_eq!(l1.lock().unwrap().requests, [at(41).hash]);
+    assert_eq!(state.recovering[0].pending.as_ref().unwrap().nonce, 41);
+    assert_eq!(state.published(), at(2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn safe_gap_metadata_is_retained_until_its_l2_parent_is_finalized() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let l1 = FixtureChain::default();
+    let l2 = Arc::new(Mutex::new(Chain {
+        finalized: 2,
+        ..Default::default()
+    }));
+    let (provider, _server) = l1_provider(l1).await?;
+    let mut service = batcher(dir.path(), provider, l2.clone())?;
+    let mut state = State::new(service.identity.clone(), at(2));
+    let mut channel = channel_after(at(4));
+    channel.safe_gap = true;
+    channel.included.push(IncludedFrame {
+        block: at(85),
+        transaction: attempt(41),
+    });
+    state.completed.push(channel);
+    service.save(&state).await?;
+
+    assert!(
+        service
+            .reconcile(&mut state, at(90), at(85), at(5), at(6))
+            .await?
+    );
+    assert_eq!(state.anchor, at(2));
+    assert_eq!(state.completed.len(), 1);
+    l2.lock().unwrap().finalized = 4;
+    assert!(
+        service
+            .reconcile(&mut state, at(90), at(85), at(5), at(6))
+            .await?
+    );
+    assert!(state.is_idle());
+    assert_eq!(state.anchor, at(5));
+    Ok(())
+}
+
+#[tokio::test]
+async fn safe_gap_invalidated_after_reconcile_cannot_start_submission() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let l1 = FixtureChain::default();
+    let l2 = Arc::new(Mutex::new(Chain {
+        latest: 5,
+        safe: 3,
+        ..Default::default()
+    }));
+    let (provider, _server) = l1_provider(l1.clone()).await?;
+    let mut service = batcher(dir.path(), provider, l2)?;
+    let mut state = State::new(service.identity.clone(), at(2));
+    state.active = Some(channel_after(at(4)));
+    assert!(
+        state.validate(&service.identity).is_err(),
+        "unmarked journal gaps are invalid"
+    );
+    state.active.as_mut().unwrap().safe_gap = true;
+    service.save(&state).await?;
+    let Err(error) = service
+        .submit_frame(&mut state, ChannelSlot::Active, false)
+        .await
+    else {
+        panic!("submitted a batch after its parent became unsafe");
+    };
+    assert!(error.to_string().contains("safe head no longer covers"));
+    assert!(state.active.unwrap().pending.is_none());
+    assert!(l1.lock().unwrap().requests.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn safe_gap_rollback_preserves_included_frames_of_an_incomplete_channel() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let l1 = FixtureChain::default();
+    let (provider, _server) = l1_provider(l1.clone()).await?;
+    let mut service = batcher(dir.path(), provider, FixtureChain::default())?;
+    let mut state = State::new(service.identity.clone(), at(2));
+    let mut channel = channel_after(at(4));
+    channel.safe_gap = true;
+    channel.frames.push(Bytes::from_static(&[2]));
+    channel.included.push(IncludedFrame {
+        block: at(85),
+        transaction: attempt(40),
+    });
+    state.active = Some(channel);
+    service.save(&state).await?;
+
+    assert!(
+        service
+            .reconcile(&mut state, at(90), at(80), at(3), at(5))
+            .await?
+    );
+    let saved = service.journal.load(&service.identity)?.unwrap();
+    assert!(saved.active.is_none());
+    assert_eq!(saved.published(), at(2));
+    assert!(saved.completed[0].abandoned);
+    assert_eq!(saved.completed[0].included[0].transaction.nonce, 40);
     Ok(())
 }

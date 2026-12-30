@@ -29,6 +29,20 @@ impl RecoveryProof {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct UnsafeReset {
+    pub revision: u64,
+    pub tip: BlockNumHash,
+    pub head: BlockNumHash,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub(crate) struct ResetProof {
+    pub revision: Position,
+    pub tip: BlockNumHash,
+    pub safe: BlockNumHash,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub(super) struct RecoveryCheckpoint {
     pub revision: Position,
@@ -70,7 +84,10 @@ impl RecoveryHistory {
 }
 
 impl Quorum {
-    async fn recovery_proof(&self) -> Result<Option<RecoveryProof>> {
+    async fn recovery_proof(
+        &self,
+        reset: Option<UnsafeReset>,
+    ) -> Result<Option<(Command, BlockNumHash)>> {
         let Some(engine) = self.execution_provider.get() else {
             return Ok(None);
         };
@@ -84,6 +101,36 @@ impl Quorum {
         let Some(revision) = history.fence.or(history.recovery.map(|base| base.revision)) else {
             return Ok(None);
         };
+        if let Some(reset) = reset {
+            if history.fence.map(|fence| fence.index) != Some(reset.revision)
+                || history.payloads.last() != Some(&reset.tip)
+            {
+                self.clear_unsafe_reset(reset);
+            } else if safe.number < tip.number {
+                let latest = block(engine, BlockNumberOrTag::Latest).await?;
+                if let Some(latest) = latest.filter(|latest| latest.number >= reset.head.number) {
+                    let reset_head = block(engine, reset.head.number.into()).await?;
+                    let tip_restored = latest.number >= tip.number
+                        && block(engine, tip.number.into()).await? == Some(tip);
+                    if safe.number <= latest.number
+                        && safe_is_current(engine, safe).await?
+                        && block(engine, BlockNumberOrTag::Latest).await? == Some(latest)
+                    {
+                        if reset_head == Some(reset.head) && !tip_restored {
+                            let proof = ResetProof {
+                                revision,
+                                tip,
+                                safe,
+                            };
+                            return Ok(Some((Command::ResetUnsafe(proof), safe)));
+                        }
+                        if tip_restored || reset_head.is_some_and(|head| head != reset.head) {
+                            self.clear_unsafe_reset(reset);
+                        }
+                    }
+                }
+            }
+        }
         let overlap = safe.number.min(tip.number);
         let Some(sealed) = history.point(overlap) else {
             return Ok(None);
@@ -104,7 +151,15 @@ impl Quorum {
         {
             return Ok(None);
         }
-        Ok(Some(proof))
+        Ok(Some((Command::RebaseUnsafe(proof), safe)))
+    }
+
+    fn clear_unsafe_reset(&self, reset: UnsafeReset) {
+        self.update_execution(|state| {
+            if state.unsafe_reset == Some(reset) {
+                state.unsafe_reset = None;
+            }
+        });
     }
 
     pub(super) async fn try_recover_unsafe(&self) {
@@ -116,7 +171,9 @@ impl Quorum {
         {
             return;
         }
-        if let (Some(_), Some(reported)) = (execution.recheck_after, execution.reported_head) {
+        if execution.unsafe_reset.is_none()
+            && let (Some(_), Some(reported)) = (execution.recheck_after, execution.reported_head)
+        {
             match timeout(QUORUM_DEADLINE, self.execution_head_is_fenceable(reported)).await {
                 Ok(Ok(true)) => {
                     self.update_execution(|state| {
@@ -134,23 +191,24 @@ impl Quorum {
                 }
             }
         }
-        let proof = match timeout(QUORUM_DEADLINE, self.recovery_proof()).await {
-            Ok(Ok(proof)) => proof,
-            Ok(Err(_)) | Err(_) => {
-                metrics::counter!("worldchain.ha.recovery_probe_failed").increment(1);
-                None
-            }
-        };
+        let proof =
+            match timeout(QUORUM_DEADLINE, self.recovery_proof(execution.unsafe_reset)).await {
+                Ok(Ok(proof)) => proof,
+                Ok(Err(_)) | Err(_) => {
+                    metrics::counter!("worldchain.ha.recovery_probe_failed").increment(1);
+                    None
+                }
+            };
         self.set_recovery_eligible(proof.is_some());
-        let Some(proof) = proof else { return };
+        let Some((command, safe)) = proof else { return };
         if self.local_term().is_none() || !self.execution.borrow().recovery_eligible {
             return;
         }
-        match self.write_entry(Command::RebaseUnsafe(proof)).await {
+        match self.write_entry(command).await {
             Ok(reply) if reply.data == Applied::Accepted => {
                 metrics::counter!("worldchain.ha.recovered_unsafe_suffix").increment(1);
                 reth_tracing::tracing::info!(target: "world_chain::ha", node = self.id,
-                    height = proof.safe.number, block = %proof.safe.hash,
+                    height = safe.number, block = %safe.hash,
                     "Reconciled the fleet journal against the derived L2 safe chain");
             }
             Ok(_) | Err(_) => {
@@ -158,7 +216,7 @@ impl Quorum {
             }
         }
         // Replication also refreshes Raft's leader timer, even with idle heartbeats disabled.
-        self.yield_for_recovery();
+        self.yield_for_recovery(None);
     }
 
     async fn execution_head_is_fenceable(&self, reported: B256) -> Result<bool> {

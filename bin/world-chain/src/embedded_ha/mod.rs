@@ -34,7 +34,7 @@ pub(super) use network::Config;
 use self::{
     admission::{Admission, Proposal},
     network::Network,
-    recovery::{RecoveredFence, RecoveryCheckpoint, RecoveryProof},
+    recovery::{RecoveredFence, RecoveryCheckpoint, RecoveryProof, ResetProof, UnsafeReset},
     store::Store,
 };
 
@@ -109,6 +109,7 @@ struct ExecutionState {
     reported_head: Option<B256>,
     verified_head: Option<B256>,
     recovery_eligible: bool,
+    unsafe_reset: Option<UnsafeReset>,
     // Replay reports require a fresh fencing check while this is set.
     recheck_after: Option<Instant>,
 }
@@ -373,7 +374,7 @@ impl Quorum {
         });
     }
 
-    fn yield_for_recovery(&self) {
+    fn yield_for_recovery(&self, reset: Option<UnsafeReset>) {
         let has_peer = self
             .raft
             .metrics()
@@ -385,6 +386,10 @@ impl Quorum {
         self.update_execution(|state| {
             state.verified_head = None;
             state.recovery_eligible = false;
+            if let Some(reset) = reset {
+                state.unsafe_reset = Some(reset);
+                state.reported_head = None;
+            }
             let wait = if has_peer {
                 RECOVERY_HANDOFF
             } else {
@@ -463,7 +468,7 @@ impl Quorum {
                 .lease()
                 .is_some_and(|current| current.fence == lease.fence)
         {
-            self.yield_for_recovery();
+            self.yield_for_recovery(None);
         }
         ensure!(
             result.data == Applied::Accepted,
@@ -576,7 +581,7 @@ async fn maintain_lease(
                             Applied::ExecutionBehind | Applied::RecoveryRequired
                         ) =>
                     {
-                        quorum.yield_for_recovery();
+                        quorum.yield_for_recovery(None);
                         metrics::counter!("worldchain.ha.fence_execution_behind").increment(1);
                         continue;
                     }
@@ -612,7 +617,7 @@ async fn maintain_lease(
             };
             if !matches!(proposal, Ok(Ok(Some(current))) if current == expected) {
                 fence = None;
-                quorum.yield_for_recovery();
+                quorum.yield_for_recovery(None);
                 metrics::counter!("worldchain.ha.recovery_fence_invalidated").increment(1);
                 continue;
             }
@@ -661,6 +666,7 @@ pub(super) enum Command {
         execution_head: B256,
     },
     RebaseUnsafe(RecoveryProof),
+    ResetUnsafe(ResetProof),
     FenceRecovered(RecoveredFence),
     Seal {
         fence: Position,
@@ -754,14 +760,17 @@ impl FleetState {
                 {
                     return Applied::ExecutionBehind;
                 }
-                self.payloads.clear();
-                self.fence = None;
-                self.recovery = Some(RecoveryCheckpoint {
-                    revision: position,
-                    safe: proof.safe,
-                    first_parent: None,
-                });
-                Applied::Accepted
+                self.rebase_unsafe(position, proof.safe)
+            }
+            Command::ResetUnsafe(proof) => {
+                if self.fence != Some(proof.revision)
+                    || self.payloads.back().map(SealedPayload::point) != Some(proof.tip)
+                    || proof.safe.hash == B256::ZERO
+                    || proof.safe.number >= proof.tip.number
+                {
+                    return Applied::ExecutionBehind;
+                }
+                self.rebase_unsafe(position, proof.safe)
             }
             Command::FenceRecovered(RecoveredFence {
                 revision,
@@ -853,6 +862,17 @@ impl FleetState {
                 Applied::Accepted
             }
         }
+    }
+
+    fn rebase_unsafe(&mut self, position: Position, safe: BlockNumHash) -> Applied {
+        self.payloads.clear();
+        self.fence = None;
+        self.recovery = Some(RecoveryCheckpoint {
+            revision: position,
+            safe,
+            first_parent: None,
+        });
+        Applied::Accepted
     }
 
     fn matches_fence(&self, fence: Position, position: Position) -> bool {

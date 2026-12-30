@@ -1298,3 +1298,151 @@ async fn replacement_joins_with_a_distinct_identity_after_catchup() -> Result<()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn derived_reset_to_unchanged_safe_rebases_matching_sealed_tip() -> Result<()> {
+    recover_unchanged_safe_reset(2, false).await
+}
+
+#[tokio::test]
+async fn derived_reset_below_retained_history_rebases_matching_sealed_tip() -> Result<()> {
+    recover_unchanged_safe_reset(MAX_PAYLOAD_HISTORY as u64 + 2, false).await
+}
+
+#[tokio::test]
+async fn delayed_unsafe_reset_cannot_rebase_under_a_new_fence() -> Result<()> {
+    recover_unchanged_safe_reset(2, true).await
+}
+
+async fn recover_unchanged_safe_reset(tip_height: u64, superseded: bool) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut config = certificates(dir.path())?;
+    config["voters"] = json!([1]);
+    let members = [Member::start(dir.path(), &config, 1).await?];
+    let quorum = &members[0].quorum;
+    wait_for_leader(&members).await?;
+    let old_fence = quorum.lease().unwrap().fence;
+    let canonical = |number| BlockNumHash::new(number, B256::repeat_byte(0x80 + number as u8));
+    let payload = |block: BlockNumHash, parent: B256| -> Result<SealedPayload> {
+        Ok(SealedPayload {
+            number: block.number,
+            hash: block.hash,
+            parent,
+            envelope: to_raw_value(&json!({"fixture": block.number}))?,
+        })
+    };
+    let mut previous = GENESIS;
+    for number in 1..=tip_height {
+        let block = canonical(number);
+        quorum.seal(payload(block, previous)?).await?;
+        previous = block.hash;
+    }
+    let pending = to_raw_value(&json!({"pendingNonce": 44}))?;
+    let journal = quorum.checkpoint(None, pending.clone()).await?;
+    let tip = canonical(tip_height);
+    let revision = quorum.unsafe_reset_revision(tip).await.unwrap();
+    assert_eq!(revision, old_fence.index);
+    assert_eq!(
+        quorum
+            .unsafe_reset_revision(canonical(tip_height - 1))
+            .await,
+        None
+    );
+    if superseded {
+        quorum
+            .write(Command::FenceAtHead {
+                execution_head: tip.hash,
+            })
+            .await?;
+    }
+    let safe = canonical(1);
+    let (observed, current) = watch::channel(CanonicalView {
+        safe,
+        latest: safe,
+        canonical: vec![BlockNumHash::new(0, GENESIS), safe],
+    });
+    quorum.attach_execution(recovery_provider(current)?)?;
+    quorum.report_execution_head(None);
+    quorum.try_recover_unsafe().await;
+    let before = quorum.store.recovery_history().await?;
+    assert_eq!(before.payloads.last(), Some(&tip));
+    assert_eq!(before.payloads.contains(&safe), tip_height == 2);
+    assert!(
+        before.recovery.is_none(),
+        "ordinary replay lag cannot clear the sealed tip"
+    );
+
+    if tip_height > MAX_PAYLOAD_HISTORY as u64 {
+        // A second checked reset can arrive before the first one is committed.
+        let intermediate = canonical(2);
+        observed.send_replace(CanonicalView {
+            safe,
+            latest: intermediate,
+            canonical: vec![safe, intermediate],
+        });
+        quorum.report_unsafe_reset(revision, tip, intermediate);
+        assert_eq!(
+            quorum.unsafe_reset_revision(intermediate).await,
+            Some(revision)
+        );
+        observed.send_replace(CanonicalView {
+            safe,
+            latest: safe,
+            canonical: vec![safe],
+        });
+        quorum.report_unsafe_reset(revision, intermediate, safe);
+    } else {
+        quorum.report_unsafe_reset(revision, tip, safe);
+    }
+    assert!(quorum.epoch().is_none());
+    assert!(
+        quorum
+            .recover_unsafe_payloads()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("waiting for committed unsafe reset")
+    );
+    quorum.try_recover_unsafe().await;
+    let after = quorum.store.recovery_history().await?;
+    if superseded {
+        assert_eq!(
+            quorum
+                .write_entry(Command::ResetUnsafe(ResetProof {
+                    revision: old_fence,
+                    tip,
+                    safe,
+                }))
+                .await?
+                .data,
+            Applied::ExecutionBehind,
+        );
+        assert_eq!(after.payloads.last(), Some(&tip));
+        assert!(after.recovery.is_none());
+        assert!(!quorum.unsafe_replay_blocked());
+    } else {
+        assert!(after.payloads.is_empty());
+        assert_eq!(after.recovery.unwrap().safe, safe);
+        quorum.report_execution_head(Some(safe.hash));
+        wait_for_leader(&members).await?;
+        let epoch = quorum.epoch().unwrap();
+        let (position, snapshot) = quorum.load_batch_checkpoint(epoch).await?.unwrap();
+        assert_eq!(position, journal);
+        assert_eq!(snapshot.get(), pending.get());
+        let next = payload(BlockNumHash::new(2, B256::repeat_byte(0x66)), safe.hash)?;
+        assert_eq!(
+            quorum
+                .write_entry(Command::Seal {
+                    fence: old_fence,
+                    payload: next.clone()
+                })
+                .await?
+                .data,
+            Applied::StaleFence,
+        );
+        quorum.seal(next).await?;
+    }
+    let [member] = members;
+    member.stop().await?;
+    Ok(())
+}
