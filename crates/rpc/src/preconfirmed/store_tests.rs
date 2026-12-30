@@ -805,6 +805,62 @@ fn live_page_uses_a_shorter_partial_cursor_at_a_sequence_boundary() {
 }
 
 #[test]
+fn live_page_completes_when_only_one_matching_log_fits() {
+    let mut store = store(FeedLimits::default());
+    let filter = Filter::new().address(Address::repeat_byte(0x42));
+    let validated_at = Instant::now() + Duration::from_secs(60);
+    for index in 0..=8 {
+        store
+            .apply_validated(block(1, index, &[]), validated_at)
+            .unwrap();
+    }
+    let legacy_cursor = |encoded: &str| {
+        let mut cursor = serde_json::to_value(Cursor::decode(encoded).unwrap()).unwrap();
+        cursor["offset"] = 0.into();
+        hex::encode(serde_json::to_vec(&cursor).unwrap())
+    };
+    let initial = store
+        .query(filter.clone(), QueryOptions::default())
+        .unwrap();
+    let initial = legacy_cursor(&initial.cursor);
+    let mut continuation = Cursor::decode(&initial).unwrap();
+    assert_eq!(continuation.sequence, 9);
+    continuation.offset = 1;
+
+    let mut view = block(1, 9, &[1, 2]);
+    view.logs[0].log.inner.data.data = Bytes::from(vec![0xaa; 700]);
+    view.logs[1].log.inner.address = Address::repeat_byte(0x43);
+    store.apply_validated(view, validated_at).unwrap();
+
+    let read = |store: &PreconfirmedLogStore, cursor: &str| {
+        store.query(
+            filter.clone(),
+            QueryOptions {
+                cursor: Some(cursor.to_owned()),
+                limit: None,
+            },
+        )
+    };
+    let full = read(&store, &initial).unwrap();
+    let mut continued_shape = full.clone();
+    continued_shape.cursor = continuation.encode().unwrap();
+    continued_shape.has_more = true;
+    let budget = serialized_size(&continued_shape).unwrap();
+    let mut legacy_full = full;
+    legacy_full.cursor = legacy_cursor(&legacy_full.cursor);
+    assert_eq!(serialized_size(&legacy_full).unwrap(), budget + 3);
+
+    Arc::make_mut(&mut store.limits).max_page_bytes = budget;
+    let page = read(&store, &initial).unwrap();
+    assert_eq!(ids(&page), [B256::with_last_byte(1)]);
+    let cursor = Cursor::decode(&page.cursor).unwrap();
+    assert_eq!((cursor.sequence, cursor.offset), (10, 0));
+    assert!(!page.has_more);
+    assert!(serialized_size(&page).unwrap() <= budget);
+    assert!(read(&store, &page.cursor).unwrap().events.is_empty());
+}
+
+#[test]
 fn later_event_that_fits_a_fresh_byte_page_does_not_fail_current_page() {
     let store = store(FeedLimits {
         max_page_bytes: 5_000,

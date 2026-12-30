@@ -68,11 +68,16 @@ struct Cursor {
     filter: B256,
     sequence: u64,
     // Position in the retained, unfiltered log array. Cursors are scoped to this store's epoch.
+    #[serde(default, skip_serializing_if = "Cursor::offset_is_zero")]
     offset: usize,
     snapshot: Option<u64>,
 }
 
 impl Cursor {
+    fn offset_is_zero(offset: &usize) -> bool {
+        *offset == 0
+    }
+
     fn encode(&self) -> Result<String, FeedError> {
         serde_json::to_vec(self)
             .map(hex::encode)
@@ -511,6 +516,7 @@ impl PreconfirmedLogStore {
             let envelope_bytes = serialized_size(&response)?;
             let event_bytes = serialized_size(&event)?;
             let partial = Cursor {
+                offset: 1,
                 snapshot: Some(snapshot.as_ref().map_or(u64::MAX, |snapshot| snapshot.id)),
                 ..next.clone()
             };
@@ -597,7 +603,7 @@ impl PreconfirmedLogStore {
                 };
                 let partial = Cursor {
                     sequence: event.sequence - 1,
-                    offset: 0,
+                    offset: 1,
                     ..next.clone()
                 };
                 let reserve = envelope_bytes
@@ -878,7 +884,7 @@ fn page_logs(
     offset: usize,
     limit: usize,
     complete_budget: Option<usize>,
-    partial_budget_at_zero: Option<usize>,
+    partial_budget_at_one: Option<usize>,
 ) -> Result<Option<LogPage>, FeedError> {
     let mut bytes = 0usize;
     let mut page = Vec::new();
@@ -888,10 +894,10 @@ fn page_logs(
         if !filter.matches(&log.log.inner) {
             continue;
         }
-        // The hex cursor uses two response bytes per decimal offset digit.
+        // The minimum continuation already reserves one digit, with two hex bytes per extra digit.
         let extra_cursor_bytes = 2 * index.checked_ilog10().unwrap_or(0) as usize;
         let partial_budget =
-            partial_budget_at_zero.and_then(|budget| budget.checked_sub(extra_cursor_bytes));
+            partial_budget_at_one.and_then(|budget| budget.checked_sub(extra_cursor_bytes));
         if !page.is_empty() && partial_budget.is_some_and(|budget| bytes <= budget) {
             partial = Some((page.len(), index));
         }
@@ -900,10 +906,8 @@ fn page_logs(
             break;
         }
         let size = serialized_size(log)?.saturating_add(usize::from(!page.is_empty()));
-        if complete_budget
-            .max(partial_budget)
-            .is_none_or(|budget| bytes.saturating_add(size) > budget)
-        {
+        // Complete cursors omit the offset field so finishing the page never needs more bytes.
+        if complete_budget.is_none_or(|budget| bytes.saturating_add(size) > budget) {
             complete = false;
             break;
         }
