@@ -19,6 +19,9 @@ uses `--network=worldchain-mainnet`. Both use `worldchain-sepolia` on Sepolia.
 Set the supported sequencer forwarding URL in the execution client's
 `--rollup.sequencer-http` option if the RPC should submit transactions.
 
+When using an integration-branch build with these examples, add `--execution-only`
+to `WORLD_CHAIN_ARGS` to pair it with the separate op-node service.
+
 ## 1. Standard deployment: combined image
 
 The two containers select different executables from the same image. Linux host

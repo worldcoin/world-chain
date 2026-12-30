@@ -39,10 +39,10 @@ pub(crate) fn sample_access_list() -> FlashblockAccessList {
                 block_access_index: BlockAccessIndex::new(4),
                 new_nonce: 42,
             }],
-            code_changes: vec![CodeChange {
-                block_access_index: BlockAccessIndex::new(2),
-                new_code: Bytes::from_static(b"\xCA\xFE"),
-            }],
+            code_changes: vec![CodeChange::new(
+                BlockAccessIndex::new(2),
+                Bytes::from_static(b"\xCA\xFE"),
+            )],
         }],
         min_tx_index: 0,
         max_tx_index: 5,

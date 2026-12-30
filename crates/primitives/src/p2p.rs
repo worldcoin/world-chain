@@ -717,14 +717,19 @@ impl Decodable for AuthorizedMsg {
             ));
         }
 
-        let tag = u8::decode(buf)?;
+        let mut body = &buf[..hdr.payload_length];
+        let tag = u8::decode(&mut body)?;
         let value = match tag {
-            0 => Self::FlashblocksPayloadV1(FlashblocksPayloadV1::decode(buf)?),
-            1 => Self::StartPublish(StartPublish::decode(buf)?),
-            2 => Self::StopPublish(StopPublish::decode(buf)?),
+            0 => Self::FlashblocksPayloadV1(FlashblocksPayloadV1::decode(&mut body)?),
+            1 => Self::StartPublish(StartPublish::decode(&mut body)?),
+            2 => Self::StopPublish(StopPublish::decode(&mut body)?),
             _ => return Err(alloy_rlp::Error::Custom("unknown tag")),
         };
+        if !body.is_empty() {
+            return Err(alloy_rlp::Error::Custom("trailing authorized message data"));
+        }
 
+        *buf = &buf[hdr.payload_length..];
         Ok(value)
     }
 }

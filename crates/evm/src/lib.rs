@@ -1,26 +1,33 @@
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
-#![feature(min_specialization)]
 
 //! World Chain EVM configuration.
 
+use std::sync::Arc;
+
 use alloy_consensus::Header;
 use alloy_eips::eip2718::Encodable2718;
+use crossbeam_channel::Sender;
+use evm2::evm::CacheDB;
 use reth_evm::{
-    Evm,
-    block::{BlockExecutionError, BlockExecutor},
-    execute::{BlockAssembler, BlockBuilder, BlockBuilderOutcome},
+    BlockBuilder, BlockBuilderOutcome, BlockExecutionError, BundleState, ConfigureEngineEvm,
+    ConfigureEvm, Database, EvmEnvFor, EvmFor, ExecutableTxIterator, ExecutionCtxFor, SpecFor,
+    precompile_cache::PrecompileCacheMap,
 };
 use reth_node_api::{FullNodeTypes, NodeTypes};
 use reth_node_builder::{BuilderContext, components::ExecutorBuilder};
-pub use reth_optimism_evm::{
-    L1BlockInfoError, OpBlockAssembler, OpBlockExecutionCtx, OpBlockExecutionError, OpEvm,
-    OpEvmConfig, OpEvmFactory, OpNextBlockEnvAttributes, OpRethReceiptBuilder, OpTx, revm_spec,
-    revm_spec_by_timestamp_after_bedrock,
-};
-use reth_optimism_primitives::OpPrimitives;
+use reth_optimism_evm::ConfigurePostExecEvm;
+use reth_optimism_payload_builder::OpExecData;
+use reth_optimism_primitives::{OpBlock, OpPrimitives};
+use reth_primitives_traits::{Block, BlockBody, SealedBlock, SealedHeader};
 use reth_provider::{BlockReader, HeaderProvider, StateProvider, StateProviderFactory};
-use revm_database::BundleState;
 use world_chain_chainspec::WorldChainSpec;
+
+pub use op_evm2::{OpEvm, OpSpecId, OpTx};
+pub use reth_optimism_evm::{
+    L1BlockInfoError, OpBlockAssembler, OpBlockExecutionCtx, OpBlockExecutionError,
+    OpBlockExecutor, OpEvmConfig, OpEvmEnv, OpNextBlockEnvAttributes, OpTxEnv, PostExecMode,
+    spec_by_timestamp_after_bedrock,
+};
 
 mod cache;
 mod collector;
@@ -33,22 +40,10 @@ pub use cache::{DEFAULT_WITNESS_CAP, WitnessCache};
 pub use collector::spawn_witness_collector;
 pub use metrics::{FlashblockExecutionMetrics, PayloadBuildStage};
 
-use std::sync::Arc;
+use crate::factory::WorldChainBlockExecutorFactory;
 
 /// Thread-safe handle to the shared [`WitnessCache`].
 pub type ExecutionWitnessHandle = Arc<WitnessCache>;
-
-use crossbeam_channel::Sender;
-use reth_evm::{
-    ConfigureEngineEvm, ConfigureEvm, Database, EvmEnvFor, ExecutableTxIterator, ExecutionCtxFor,
-};
-use reth_optimism_evm::{ConfigurePostExecEvm, PostExecExecutorExt, PostExecMode};
-use reth_optimism_payload_builder::OpExecData;
-use reth_primitives_traits::{Block, BlockBody, NodePrimitives, SealedBlock, SealedHeader};
-use reth_revm::State;
-use revm_database::EmptyDB;
-
-use crate::factory::WorldChainBlockExecutorFactory;
 
 /// The provider capabilities required by this crate's internals (e.g. witness collection).
 ///
@@ -81,78 +76,25 @@ impl<T> ProviderBounds for T where
 pub struct BlockExecutionWitness {
     /// Number of the block this witness was captured for.
     pub block_number: u64,
-    /// Finalized execution state retained until the block becomes canonical.
-    pub record: State<EmptyDB>,
-}
-
-/// The underlying OP EVM configuration that [`WorldChainEvmConfig`] defaults to, fixed to World
-/// Chain's production primitives.
-pub(crate) type OpConfig = OpEvmConfig;
-
-/// The bounds an inner EVM config `E` must satisfy to be wrapped by [`WorldChainEvmConfig`].
-///
-/// Bundles the requirements of the wrapper's [`ConfigureEvm`] impl into a single alias trait: the
-/// inner block-executor factory must be cloneable/debuggable and thread-safe, and the inner
-/// assembler must assemble blocks for the wrapping [`WorldChainBlockExecutorFactory`]. Any
-/// `ConfigureEvm` that meets these (e.g. [`OpConfig`]) is blanket-implemented.
-pub trait EvmBounds:
-    ConfigureEvm<
-        BlockExecutorFactory: Clone + core::fmt::Debug + Send + Sync + Unpin,
-        BlockAssembler: BlockAssembler<
-            WorldChainBlockExecutorFactory<Self>,
-            Block = <Self::Primitives as NodePrimitives>::Block,
-        >,
-    > + 'static
-{
-}
-
-impl<E> EvmBounds for E where
-    E: ConfigureEvm<
-            BlockExecutorFactory: Clone + core::fmt::Debug + Send + Sync + Unpin,
-            BlockAssembler: BlockAssembler<
-                WorldChainBlockExecutorFactory<E>,
-                Block = <E::Primitives as NodePrimitives>::Block,
-            >,
-        > + 'static
-{
+    /// Reads and finalized execution state retained until the block becomes canonical.
+    pub record: CacheDB,
 }
 
 /// World Chain EVM configuration.
-pub struct WorldChainEvmConfig<E: EvmBounds = OpConfig> {
-    /// The underlying EVM configuration.
-    inner: E,
-    /// The [`WorldChainBlockExecutorFactory`] built from `inner`'s factory.
-    factory: WorldChainBlockExecutorFactory<E>,
+#[derive(Clone, Debug)]
+pub struct WorldChainEvmConfig {
+    inner: OpEvmConfig,
+    factory: WorldChainBlockExecutorFactory,
 }
 
-impl<E: EvmBounds> Clone for WorldChainEvmConfig<E> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-            factory: self.factory.clone(),
-        }
-    }
-}
-
-impl<E: EvmBounds> core::fmt::Debug for WorldChainEvmConfig<E> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("WorldChainEvmConfig")
-            .field("inner", &self.inner)
-            .field("factory", &self.factory)
-            .finish()
-    }
-}
-
-impl WorldChainEvmConfig<OpConfig> {
-    /// Creates a configuration with World Chain's fork schedule and the OP receipt builder.
-    ///
-    /// Witness capture is disabled; arm it with [`with_witness_sender`](Self::with_witness_sender).
+impl WorldChainEvmConfig {
+    /// Creates a configuration with World Chain's fork schedule and the OP block executor.
     pub fn optimism(chain_spec: Arc<WorldChainSpec>) -> Self {
-        let inner = OpConfig::optimism(chain_spec);
-        let factory = WorldChainBlockExecutorFactory::<OpConfig>::new(
-            inner.block_executor_factory().clone(),
-            None,
-        );
+        let inner = OpEvmConfig::optimism(chain_spec);
+        let factory = WorldChainBlockExecutorFactory {
+            inner: inner.block_executor_factory().clone(),
+            sender: None,
+        };
         Self { inner, factory }
     }
 
@@ -161,25 +103,60 @@ impl WorldChainEvmConfig<OpConfig> {
         self.inner.chain_spec()
     }
 
-    /// Arms (or disarms) witness capture.
-    ///
-    /// When `sender` is [`Some`], every executed block's [`BlockExecutionWitness`] is forwarded over the
-    /// channel; [`None`] leaves the config a pure passthrough.
+    /// Sets the recipient of captured block execution witnesses.
     pub fn with_witness_sender(mut self, sender: Option<Sender<BlockExecutionWitness>>) -> Self {
-        self.factory = WorldChainBlockExecutorFactory::<OpConfig>::new(
-            self.inner.block_executor_factory().clone(),
-            sender,
-        );
+        self.factory.sender = sender;
         self
+    }
+
+    /// Computes the next execution context with the supplied post-execution rules.
+    pub fn context_for_next_block_with_post_exec_mode(
+        &self,
+        parent: &SealedHeader,
+        attributes: OpNextBlockEnvAttributes,
+        mode: PostExecMode,
+    ) -> OpBlockExecutionCtx {
+        self.inner
+            .context_for_next_block_with_post_exec_mode(parent, attributes, mode)
     }
 }
 
-impl<E: EvmBounds> ConfigureEvm for WorldChainEvmConfig<E> {
-    type Primitives = E::Primitives;
-    type Error = E::Error;
-    type NextBlockEnvCtx = E::NextBlockEnvCtx;
-    type BlockExecutorFactory = WorldChainBlockExecutorFactory<E>;
-    type BlockAssembler = E::BlockAssembler;
+impl ConfigurePostExecEvm for WorldChainEvmConfig {
+    fn op_chain_spec(&self) -> &Arc<WorldChainSpec> {
+        self.chain_spec()
+    }
+
+    fn post_exec_executor_for_block<'a, DB: Database + 'a>(
+        &'a self,
+        db: DB,
+        block: &'a SealedBlock<OpBlock>,
+        mode: PostExecMode,
+    ) -> Result<OpBlockExecutor<'a>, Self::Error> {
+        self.inner.post_exec_executor_for_block(db, block, mode)
+    }
+
+    fn post_exec_builder_for_next_block<'a, DB: Database + 'a>(
+        &'a self,
+        db: DB,
+        parent: &'a SealedHeader,
+        attributes: OpNextBlockEnvAttributes,
+        mode: PostExecMode,
+    ) -> Result<
+        impl BlockBuilder<Primitives = OpPrimitives, Executor = OpBlockExecutor<'a>, EvmEnv = OpEvmEnv>
+        + 'a,
+        Self::Error,
+    > {
+        self.inner
+            .post_exec_builder_for_next_block(db, parent, attributes, mode)
+    }
+}
+
+impl ConfigureEvm for WorldChainEvmConfig {
+    type Primitives = OpPrimitives;
+    type Error = <OpEvmConfig as ConfigureEvm>::Error;
+    type NextBlockEnvCtx = OpNextBlockEnvAttributes;
+    type BlockExecutorFactory = WorldChainBlockExecutorFactory;
+    type BlockAssembler = OpBlockAssembler;
 
     fn block_executor_factory(&self) -> &Self::BlockExecutorFactory {
         &self.factory
@@ -189,16 +166,13 @@ impl<E: EvmBounds> ConfigureEvm for WorldChainEvmConfig<E> {
         self.inner.block_assembler()
     }
 
-    fn evm_env(
-        &self,
-        header: &<Self::Primitives as NodePrimitives>::BlockHeader,
-    ) -> Result<EvmEnvFor<Self>, Self::Error> {
+    fn evm_env(&self, header: &Header) -> Result<EvmEnvFor<Self>, Self::Error> {
         self.inner.evm_env(header)
     }
 
     fn next_evm_env(
         &self,
-        parent: &<Self::Primitives as NodePrimitives>::BlockHeader,
+        parent: &Header,
         attributes: &Self::NextBlockEnvCtx,
     ) -> Result<EvmEnvFor<Self>, Self::Error> {
         self.inner.next_evm_env(parent, attributes)
@@ -206,63 +180,35 @@ impl<E: EvmBounds> ConfigureEvm for WorldChainEvmConfig<E> {
 
     fn context_for_block<'a>(
         &self,
-        block: &'a SealedBlock<<Self::Primitives as NodePrimitives>::Block>,
-    ) -> Result<ExecutionCtxFor<'a, Self>, Self::Error> {
+        block: &'a SealedBlock<OpBlock>,
+    ) -> Result<ExecutionCtxFor<'a, Self>, Self::Error>
+    where
+        Self: 'a,
+    {
         self.inner.context_for_block(block)
     }
 
     fn context_for_next_block(
         &self,
-        parent: &SealedHeader<<Self::Primitives as NodePrimitives>::BlockHeader>,
+        parent: &SealedHeader,
         attributes: Self::NextBlockEnvCtx,
     ) -> Result<ExecutionCtxFor<'_, Self>, Self::Error> {
         self.inner.context_for_next_block(parent, attributes)
     }
-}
 
-impl<E: EvmBounds + ConfigurePostExecEvm> ConfigurePostExecEvm for WorldChainEvmConfig<E> {
-    fn post_exec_executor_for_block<'a, DB: Database>(
-        &'a self,
-        db: &'a mut State<DB>,
-        block: &'a SealedBlock<<Self::Primitives as NodePrimitives>::Block>,
-        post_exec_mode: PostExecMode,
-    ) -> Result<
-        impl BlockExecutor<
-            Transaction = <Self::Primitives as NodePrimitives>::SignedTx,
-            Receipt = <Self::Primitives as NodePrimitives>::Receipt,
-        > + PostExecExecutorExt
-        + 'a,
-        Self::Error,
-    > {
+    fn evm_with_precompile_cache<'a, DB: Database + 'a>(
+        &self,
+        db: DB,
+        env: EvmEnvFor<Self>,
+        cache: PrecompileCacheMap<SpecFor<Self>>,
+        metrics_enabled: bool,
+    ) -> EvmFor<'a, Self> {
         self.inner
-            .post_exec_executor_for_block(db, block, post_exec_mode)
-    }
-
-    fn post_exec_builder_for_next_block<'a, DB: Database + 'a>(
-        &'a self,
-        db: &'a mut State<DB>,
-        parent: &'a SealedHeader<<Self::Primitives as NodePrimitives>::BlockHeader>,
-        attributes: Self::NextBlockEnvCtx,
-        post_exec_mode: PostExecMode,
-    ) -> Result<
-        impl BlockBuilder<
-            Primitives = Self::Primitives,
-            Executor: PostExecExecutorExt
-                          + BlockExecutor<
-                Evm: Evm<DB: core::ops::DerefMut<Target = State<DB>>>,
-                Result: reth_optimism_evm::PreRefundGasUsed,
-            >,
-        > + 'a,
-        Self::Error,
-    > {
-        self.inner
-            .post_exec_builder_for_next_block(db, parent, attributes, post_exec_mode)
+            .evm_with_precompile_cache(db, env, cache, metrics_enabled)
     }
 }
 
-impl<E: EvmBounds + ConfigureEngineEvm<OpExecData>> ConfigureEngineEvm<OpExecData>
-    for WorldChainEvmConfig<E>
-{
+impl ConfigureEngineEvm<OpExecData> for WorldChainEvmConfig {
     fn evm_env_for_payload(&self, payload: &OpExecData) -> Result<EvmEnvFor<Self>, Self::Error> {
         self.inner.evm_env_for_payload(payload)
     }
@@ -283,8 +229,7 @@ impl<E: EvmBounds + ConfigureEngineEvm<OpExecData>> ConfigureEngineEvm<OpExecDat
 }
 
 pub trait BlockBuilderExt: BlockBuilder {
-    /// Completes block building and returns the [`BlockBuilderOutcome`] plus the accumulated
-    /// [`BundleState`].
+    /// Completes block building and returns the assembled block and accumulated state.
     fn finish_with_bundle(
         self,
         state_provider: impl StateProvider,
@@ -332,7 +277,7 @@ mod tests {
 
         assert!(Arc::ptr_eq(config.chain_spec(), &chain_spec));
         // The config exposes its own witness-capturing factory even when capture is disarmed.
-        let _factory: &WorldChainBlockExecutorFactory<OpConfig> = config.block_executor_factory();
+        let _factory: &WorldChainBlockExecutorFactory = config.block_executor_factory();
     }
 
     #[test]

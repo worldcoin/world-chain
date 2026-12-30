@@ -100,6 +100,22 @@ fn call_projection_matches_native_options_reverts_logs_and_gas() {
                         })
                         .unwrap();
                     assert_eq!(actual, expected);
+                    let wire = serde_json::to_value(&actual).unwrap();
+                    assert_eq!(wire["gasUsed"], serde_json::json!(actual.gas_used));
+                    assert!(wire.get("executionGasUsed").is_none());
+                    if spec == SpecId::AMSTERDAM {
+                        assert_eq!(
+                            wire["regularGasUsed"],
+                            serde_json::json!(actual.execution_gas_used.unwrap())
+                        );
+                        assert_eq!(
+                            wire["stateGasUsed"],
+                            serde_json::json!(actual.state_gas_used.unwrap())
+                        );
+                    } else {
+                        assert!(wire.get("regularGasUsed").is_none());
+                        assert!(wire.get("stateGasUsed").is_none());
+                    }
                 }
             }
         }
@@ -656,6 +672,7 @@ fn prestate_projection_matches_native_diff_code_storage_and_lifecycle() {
                     diff_mode: Some(diff),
                     disable_code: Some(!code),
                     disable_storage: Some(!storage),
+                    ..Default::default()
                 };
                 let expected = GethTraceBuilder::new(vec![])
                     .geth_prestate_traces(&native_state(state.clone()), &config, &provider)
@@ -858,9 +875,9 @@ fn synchronous_provider_is_not_preempted_but_post_read_cancellation_rejects() {
 
 #[test]
 fn native_op_evm_collected_data_matches_both_projection_families() {
+    use alloy_evm::{Evm, EvmFactory};
     use alloy_op_evm::{OpEvmFactory, OpTx};
     use op_revm::{OpSpecId, OpTransaction};
-    use reth_evm::{Evm, EvmFactory};
     use revm::context::{BlockEnv, CfgEnv, TxEnv};
     use revm_database::{CacheDB, EmptyDB};
     use revm_inspectors::tracing::{TracingInspector, TracingInspectorConfig};
@@ -887,7 +904,7 @@ fn native_op_evm_collected_data_matches_both_projection_families() {
     let mut cfg = CfgEnv::new_with_spec(OpSpecId::ISTHMUS);
     cfg.chain_id = 480;
     cfg.disable_nonce_check = true;
-    let env = reth_evm::EvmEnv::new(cfg, BlockEnv::default());
+    let env = alloy_evm::EvmEnv::new(cfg, BlockEnv::default());
     let mut evm = OpEvmFactory::<OpTx>::default().create_evm_with_inspector(
         &mut db,
         env,

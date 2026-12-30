@@ -9,7 +9,7 @@ devnet command='up' *args='':
     set -euo pipefail
     EXTRA_ARGS=()
     if [ "{{command}}" = "up" ]; then
-        cargo build -p world-chain
+        just build-world-chain-bin
         if [ "${BAL:-0}" = "1" ]; then
             EXTRA_ARGS+=(--bal-enabled)
         fi

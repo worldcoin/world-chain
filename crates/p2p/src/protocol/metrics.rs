@@ -22,6 +22,8 @@ pub struct FlashblocksP2PMetrics {
     /// Total number of stale epochs rejected by the event stream reducer.
     #[metric(rename = "event_stream.epochs_stale")]
     pub stale_event_stream_epochs_total: Counter,
+    /// Authenticated stale frames dropped before relay.
+    pub stale_flashblocks: Counter,
     /// Histogram of encoded flashblock message sizes in bytes.
     #[metric(rename = "size")]
     pub flashblock_size_bytes: Histogram,

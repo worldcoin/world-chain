@@ -1,11 +1,45 @@
 # Development Guide
 
+## Build and test
+
+Install Git with submodule support, Rust through rustup, and a C/C++ toolchain with Clang and libclang. Workspace tests also use `just`, Cargo Nextest, Protobuf, and Docker for container-backed fixtures.
+
+```sh
+just build-world-chain-bin
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+just test --profile ci --locked
+```
+
+The build recipe fetches the pinned public Optimism revision, initializes its pinned registry submodule, and applies the checked-in patch on a fresh checkout. The checkout lives under `.embedded-kona/`. Subsequent builds verify the source and patch. The Docker build prepares the same source inside the build context. Before running Cargo directly on a fresh checkout, use `./scripts/embedded-kona/prepare.sh`.
+
+Run `cargo nextest run --locked -p world-chain -E 'test(embedded_)'` for the embedded fleet and batcher checks. The workspace suite includes in-process Engine API coverage and container-backed devnet tests. Fork-backed RPC tests use their built-in skip unless `WORLDCHAIN_PROVIDER` points to a read-only World Chain archive RPC.
+
+See [run modes and configuration](support/embedded-kona-devnet.md) for follower and sequencer setup, and [the fleet runbook](support/embedded-kona-ha.md) for live admission and recovery.
+
+### Protocol and execution tests
+
+| Check | Local command |
+| --- | --- |
+| Flashblock publication, derived payload retry, and fleet admission models | `just test-quint-models` |
+| Serial execution versus parallel BAL validation with fixed and generated Flashblock partitions | `cargo nextest run --locked -p world-chain-tests -E 'test(fuzz::bal)'` |
+| Synthetic Flashblock ingress corpus and truncation replay | `cargo nextest run --locked -p world-chain-fuzz` |
+| Coverage-guided Flashblock ingress with AddressSanitizer | `just fuzz-flashblock-ingress /tmp/world-chain-fuzz-new 60` |
+
+Use the [pinned Quint toolchain](../specs/models/README.md) for model runs. The BAL property uses 32 generated cases and a fixed seed by default. Set `PROPTEST_CASES` and `PROPTEST_RNG_SEED` to explore more cases or replay a failure.
+
+The ingress runner requires `cargo-fuzz` 0.13.2 on the pinned Rust nightly and a new output directory. It uses synthetic signed frames to exercise lazy parsing and decoding after authentication. The input cap is 64 KiB for this target. The workspace P2P suite separately exercises its network frame bounds. To replay a saved crashing input, pass the file in place of the corpus directory to `cargo fuzz run --features libfuzzer flashblock_ingress`.
+
+After an intentional wire-format change, regenerate the synthetic seed files with `cargo run --locked -p world-chain-fuzz --bin write_flashblock_corpus -- fuzz/seeds/flashblock_ingress`. The workspace tests compare those files with the fixture generator.
+
+The Rust CI workflow checks the fixed models and workspace regressions on PRs. Its scheduled jobs run longer model simulations with a run-specific seed and fuzz ingress for five minutes on the default branch. The fuzz job retains its log and failing input when available. See [protocol recovery coverage](protocol-test-coverage.md) for the fault scenarios and qualification boundaries.
+
 ## Project Structure
 
 ```
 world-chain/
-├── crates/
 ├── bin/world-chain/                     # Node binary
+├── crates/
 │   ├── primitives/                   # Core types (flashblock payloads, BAL, P2P auth)
 │   ├── cli/                          # CLI args & node configuration
 │   ├── pbh/                          # Priority Bundle Handler (nullifiers, proofs)
@@ -22,6 +56,12 @@ world-chain/
 ├── specs/                           # Protocol Specifications
 └── scripts/                         # Extra scripts
 ```
+
+## Execution backend upgrades
+
+The integration branch uses `evm2` for block execution, Flashblock building, and BAL validation. The custom user-operation simulator still uses its RevM inspector. Use the previous execution build as the reference for differential replay. Compare state and receipt roots, deposits, fork transitions, PBH, Flashblock access lists, and execution RPC results before running throughput benchmarks.
+
+The transaction pool accepts up to 32 operations per PBH bundle across all aggregator groups. Submit larger batches as separate bundles. A local builder with zero configured verified blockspace rejects PBH bundles at pool admission.
 
 ### Local Builder Playground
 

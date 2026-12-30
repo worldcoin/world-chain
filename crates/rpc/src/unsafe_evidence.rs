@@ -329,11 +329,22 @@ mod tests {
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut module = RpcModule::new(());
         let count = requests.clone();
+        let fresh_hash = B256::repeat_byte(1);
         module
-            .register_async_method(GET_EVIDENCE, move |_, _, _| {
+            .register_async_method(GET_EVIDENCE, move |params, _, _| {
                 count.fetch_add(1, Ordering::SeqCst);
-                started_tx.send(()).expect("request observed");
-                std::future::pending::<RpcResult<Box<RawValue>>>()
+                let started_tx = started_tx.clone();
+                async move {
+                    let hash = params.one::<B256>()?;
+                    if hash == fresh_hash {
+                        return Ok(serde_json::value::to_raw_value(
+                            &json!({"version":1,"blockHash":hash}),
+                        )
+                        .expect("serializable fixture"));
+                    }
+                    started_tx.send(()).expect("request observed");
+                    std::future::pending::<RpcResult<Box<RawValue>>>().await
+                }
             })
             .expect("slow lookup");
         let (endpoint, server) = serve(module).await;
@@ -375,6 +386,17 @@ mod tests {
             r#"{"reason":"timeout"}"#
         );
         assert_eq!(requests.load(Ordering::SeqCst), 3);
+        assert_eq!(rpc.in_flight.available_permits(), 2);
+        rpc.deadline = DEADLINE;
+        let fresh = rpc
+            .get_unsafe_block_evidence(fresh_hash)
+            .await
+            .expect("fresh exact-hash request after cancellation and timeout");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(fresh.get()).unwrap(),
+            json!({"version":1,"blockHash":fresh_hash})
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
         assert_eq!(rpc.in_flight.available_permits(), 2);
         server.stop().expect("stop upstream");
     }

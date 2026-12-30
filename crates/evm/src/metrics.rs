@@ -13,6 +13,10 @@ pub trait FlashblockExecutionMetrics {
     fn record_stage_duration(&mut self, stage: PayloadBuildStage, duration: Duration);
 }
 
+impl FlashblockExecutionMetrics for () {
+    fn record_stage_duration(&mut self, _: PayloadBuildStage, _: Duration) {}
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PayloadBuildStage {
     Total,

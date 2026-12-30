@@ -186,7 +186,7 @@ test('Rust CI runs forks and Dependabot without AWS or a compiler wrapper', asyn
   assert(!workflow.includes('pull_request_target:'), 'fork builds must retain the unprivileged PR trigger');
 });
 
-test('native qualification dispatch is isolated without skipping ordinary Rust CI', async (t) => {
+test('native qualification and scheduled fuzzing are isolated from ordinary Rust CI', async (t) => {
   const workflow = fs.readFileSync('.github/workflows/rust-ci.yml', 'utf8');
   const job = (id) => workflow.split('  ' + id + ':\n')[1]?.split(/(?=^  [a-zA-Z0-9_-]+:\n)/m)[0];
   const native = job('native-amd64-qualification');
@@ -198,18 +198,33 @@ test('native qualification dispatch is isolated without skipping ordinary Rust C
   assert.match(native, /--target runtime[\s\S]+--build-arg PROFILE=maxperf --build-arg FEATURES=jemalloc/);
   assert(!native.includes('--push') && !native.includes('configure-aws-credentials'));
   assert(native.includes('init --log.file.max-files 0'), 'read-only init must explicitly disable file logs');
+  const fuzz = job('flashblock-ingress-fuzz');
+  assert(fuzz);
+  assert.match(fuzz, /    permissions:\n      contents: read\n    env:/);
+  assert(!fuzz.includes('id-token:') && !fuzz.includes('secrets.') && !fuzz.includes('environment:'));
+  assert.match(fuzz, /      WORLDCHAIN_PROVIDER: ""/);
+  assert.match(fuzz, /          persist-credentials: false/);
+  assert.match(fuzz, /scripts\/fuzz-flashblock-ingress\.sh/);
   const cases = [
     ...['push', 'pull_request', 'merge_group'].map((event_name) => ({ event_name, commit: '', qualification: false })),
     { event_name: 'workflow_dispatch', commit: '', qualification: false },
     { event_name: 'workflow_dispatch', commit: head, qualification: true },
+    { event_name: 'schedule', commit: '', qualification: false, fuzz: true },
+    { event_name: 'schedule', commit: '', qualification: false, repository: 'contributor/world-chain' },
   ];
-  for (const item of cases) await t.test(item.event_name + (item.commit ? ' with candidate' : ''), () => {
-    const scope = { github: { event_name: item.event_name }, inputs: { qualification_commit: item.commit } };
-    for (const id of ['native-amd64-qualification', 'cargo-tests', 'cargo-clippy', 'cargo-docs']) {
+  for (const item of cases) await t.test(item.event_name + (item.commit ? ' with candidate' : '') + (item.repository ? ' on a fork' : ''), () => {
+    const github = { event_name: item.event_name, repository: item.repository || 'worldcoin/world-chain' };
+    const scope = { github, inputs: { qualification_commit: item.commit } };
+    const enabled = {
+      'native-amd64-qualification': item.qualification,
+      'flashblock-ingress-fuzz': !!item.fuzz,
+      'quint-models': !item.qualification && (item.event_name !== 'schedule' || github.repository === 'worldcoin/world-chain'),
+    };
+    for (const id of ['native-amd64-qualification', 'flashblock-ingress-fuzz', 'cargo-tests', 'cargo-clippy', 'cargo-docs', 'quint-models']) {
       const condition = job(id)?.match(/^    if: (.+)$/m)?.[1];
       assert(condition, id);
       assert.equal(vm.runInNewContext(condition, scope),
-        id === 'native-amd64-qualification' ? item.qualification : !item.qualification, id);
+        enabled[id] ?? (!item.qualification && item.event_name !== 'schedule'), id);
     }
   });
 });

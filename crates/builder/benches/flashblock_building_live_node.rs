@@ -93,6 +93,7 @@ where
     Client: Clone,
 {
     FlashblocksPayloadBuilder {
+        basic_pbh_jobs: Default::default(),
         evm_config,
         pool,
         client,
@@ -164,7 +165,7 @@ fn bench_build_flashblock_case<F>(
                 };
 
                 let (outcome, access_list) = builder
-                    .try_build_with_precommit(args, None)
+                    .try_build_with_precommit(args, None, &Default::default())
                     .expect("flashblock build failed");
 
                 let payload = match outcome {

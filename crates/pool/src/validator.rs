@@ -1,13 +1,14 @@
 //! World Chain transaction pool types
 use super::{root::WorldChainRootValidator, tx::WorldChainPoolTransaction};
 use crate::{
-    bindings::{IPBHEntryPoint, IPBHEntryPoint::PBHPayload},
+    bindings::IPBHEntryPoint,
+    calldata::{decode_bundle, decode_payloads},
     error::WorldChainTransactionPoolError,
     tx::WorldChainPoolTransactionError,
 };
 use alloy_eips::BlockId;
 use alloy_primitives::Address;
-use alloy_sol_types::{SolCall, SolValue};
+use alloy_sol_types::SolCall;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use reth_evm::ConfigureEvm;
 use reth_optimism_forks::OpHardforks;
@@ -41,6 +42,9 @@ pub const PBH_NONCE_LIMIT_OFFSET: u32 = 160;
 /// Max u16
 pub const MAX_U16: U256 = U256::from_limbs([0xFFFF, 0, 0, 0]);
 
+// Bound proof work across all groups in one PBH transaction.
+const MAX_PBH_BUNDLE_OPERATIONS: usize = 32;
+
 /// Validator for World Chain transactions.
 #[derive(Debug, Clone)]
 pub struct WorldChainTransactionValidator<Client, Tx, Evm>
@@ -59,6 +63,7 @@ where
     pbh_entrypoint: Address,
     /// The address of the World ID PBH signature aggregator.
     pbh_signature_aggregator: Address,
+    pbh_admission_enabled: bool,
 }
 
 impl<Client, Tx, Evm> WorldChainTransactionValidator<Client, Tx, Evm>
@@ -111,7 +116,13 @@ where
             max_pbh_gas_limit: Arc::new(AtomicU64::new(max_pbh_gas_limit)),
             pbh_entrypoint,
             pbh_signature_aggregator,
+            pbh_admission_enabled: true,
         })
+    }
+
+    pub fn with_pbh_admission(mut self, enabled: bool) -> Self {
+        self.pbh_admission_enabled = enabled;
+        self
     }
 
     /// Get a reference to the inner transaction validator.
@@ -127,6 +138,10 @@ where
         origin: TransactionOrigin,
         tx: Tx,
     ) -> TransactionValidationOutcome<Tx> {
+        if !self.pbh_admission_enabled {
+            return WorldChainPoolTransactionError::from(PBHValidationError::NoVerifiedBlockspace)
+                .to_outcome(tx);
+        }
         // Ensure that the tx is a valid OP transaction and return early if invalid
         let mut tx_outcome = self.inner.validate_one(origin, tx.clone()).await;
         if !tx_outcome.is_valid() {
@@ -134,7 +149,7 @@ where
         }
 
         // Decode the calldata and check that all UserOp specify the PBH signature aggregator
-        let Ok(calldata) = IPBHEntryPoint::handleAggregatedOpsCall::abi_decode(tx.input()) else {
+        let Ok(calldata) = decode_bundle(tx.input()) else {
             return WorldChainPoolTransactionError::from(PBHValidationError::InvalidCalldata)
                 .to_outcome(tx);
         };
@@ -150,6 +165,14 @@ where
                 .to_outcome(tx);
         }
 
+        let operation_count: usize = calldata._0.iter().map(|group| group.userOps.len()).sum();
+        if operation_count > MAX_PBH_BUNDLE_OPERATIONS {
+            return WorldChainPoolTransactionError::from(
+                PBHValidationError::BundleOperationLimitExceeded(MAX_PBH_BUNDLE_OPERATIONS),
+            )
+            .to_outcome(tx);
+        }
+
         if !calldata
             ._0
             .iter()
@@ -161,16 +184,12 @@ where
             .to_outcome(tx);
         }
 
-        // Take one root snapshot for the entire transaction so every group shares it.
-        let valid_roots = self.root_validator.roots();
-
-        // Validate all proofs associated with each UserOp
-        let mut aggregated_payloads = vec![];
+        let mut operations = Vec::new();
         let mut seen_nullifier_hashes = HashSet::new();
 
         for aggregated_ops in calldata._0 {
             let buff = aggregated_ops.signature.as_ref();
-            let pbh_payloads = match <Vec<PBHPayload>>::abi_decode(buff) {
+            let pbh_payloads = match decode_payloads(buff) {
                 Ok(pbh_payloads) => pbh_payloads,
                 Err(_) => {
                     return WorldChainPoolTransactionError::from(
@@ -212,25 +231,32 @@ where
                 }
             }
 
-            let payloads: Vec<PbhPayload> = match payload_ops
-                .into_par_iter()
-                .map(|(payload, op)| {
-                    let signal = crate::eip4337::hash_user_op(&op);
-                    payload.validate(
-                        signal,
-                        &valid_roots,
-                        self.max_pbh_nonce.load(Ordering::Relaxed),
-                    )?;
-                    Ok::<PbhPayload, WorldChainPoolTransactionError>(payload)
-                })
-                .collect::<Result<Vec<PbhPayload>, WorldChainPoolTransactionError>>()
-            {
-                Ok(payloads) => payloads,
-                Err(err) => return err.to_outcome(tx),
-            };
-
-            aggregated_payloads.extend(payloads);
+            operations.extend(payload_ops);
         }
+
+        let valid_roots = match self
+            .root_validator
+            .valid_roots(operations.iter().map(|(payload, _)| payload.root))
+        {
+            Ok(valid_roots) => valid_roots,
+            Err(error) => return TransactionValidationOutcome::Error(*tx.hash(), Box::new(error)),
+        };
+        let aggregated_payloads = match operations
+            .into_par_iter()
+            .map(|(payload, op)| {
+                let signal = crate::eip4337::hash_user_op(&op);
+                payload.validate(
+                    signal,
+                    &valid_roots,
+                    self.max_pbh_nonce.load(Ordering::Relaxed),
+                )?;
+                Ok::<_, WorldChainPoolTransactionError>(payload)
+            })
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(payloads) => payloads,
+            Err(error) => return error.to_outcome(tx),
+        };
 
         if let TransactionValidationOutcome::Valid {
             transaction: ValidTransaction::Valid(tx),
@@ -290,7 +316,7 @@ where
         origin: TransactionOrigin,
         transaction: Self::Transaction,
     ) -> TransactionValidationOutcome<Self::Transaction> {
-        if transaction.to().unwrap_or_default() != self.pbh_entrypoint {
+        if self.pbh_entrypoint.is_zero() || transaction.to() != Some(self.pbh_entrypoint) {
             return self.inner.validate_one(origin, transaction.clone()).await;
         }
 
@@ -320,7 +346,6 @@ where
             }
         }
         self.inner.on_new_head_block(new_tip_block);
-        self.root_validator.on_new_block(new_tip_block);
     }
 }
 
@@ -388,7 +413,7 @@ pub mod tests {
             .no_cancun()
             .build(InMemoryBlobStore::default());
         let validator = OpTransactionValidator::new(validator).require_l1_data_gas_fee(false);
-        let root_validator = WorldChainRootValidator::new(client, DEV_WORLD_ID).unwrap();
+        let root_validator = WorldChainRootValidator::new(client, DEV_WORLD_ID);
         validator.client().add_account(
             PBH_DEV_ENTRYPOINT,
             ExtendedAccount::new(0, alloy_primitives::U256::ZERO).extend_storage(vec![
@@ -410,8 +435,13 @@ pub mod tests {
 
     async fn setup()
     -> Pool<TestValidator, WorldChainOrdering<WorldChainPooledTransaction>, InMemoryBlobStore> {
-        let validator = world_chain_validator();
+        setup_pool(world_chain_validator())
+    }
 
+    fn setup_pool(
+        validator: TestValidator,
+    ) -> Pool<TestValidator, WorldChainOrdering<WorldChainPooledTransaction>, InMemoryBlobStore>
+    {
         // Fund 10 test accounts
         for acc in 0..10 {
             let account_address = account(acc);
@@ -433,13 +463,17 @@ pub mod tests {
         );
 
         let header = Header {
+            number: 1,
             gas_limit: 20000000,
             ..Default::default()
         };
         let body = BlockBody::<OpTransactionSigned>::default();
         let block = SealedBlock::seal_slow(Block { header, body });
 
-        // Propogate the block to the root validator
+        validator
+            .inner()
+            .client()
+            .add_block(block.hash(), block.clone_block());
         validator.on_new_head_block(&block);
 
         let ordering = WorldChainOrdering::default();
@@ -465,6 +499,28 @@ pub mod tests {
         pool.add_external_transaction(tx.into())
             .await
             .expect("Failed to add transaction");
+    }
+
+    #[tokio::test]
+    async fn disabled_pbh_allows_zero_address_calls_and_contract_creation() {
+        let mut validator = world_chain_validator();
+        validator.pbh_entrypoint = Address::ZERO;
+        let pool = setup_pool(validator);
+        let call = eth_tx(0, eip1559().to(Address::ZERO).call()).await;
+        pool.add_external_transaction(call.into())
+            .await
+            .expect("normal transaction to zero address");
+        let create = eth_tx(
+            0,
+            eip1559()
+                .nonce(1)
+                .to(alloy_primitives::TxKind::Create)
+                .call(),
+        )
+        .await;
+        pool.add_external_transaction(create.into())
+            .await
+            .expect("contract creation transaction");
     }
 
     #[tokio::test]
@@ -543,6 +599,35 @@ pub mod tests {
         pool.add_external_transaction(tx.into())
             .await
             .expect("Failed to add multi-group PBH transaction");
+    }
+
+    #[tokio::test]
+    async fn bounds_pbh_proof_work_across_groups_before_decoding_proofs() {
+        use super::MAX_PBH_BUNDLE_OPERATIONS;
+
+        let pool = setup().await;
+        for (total, expected) in [
+            (MAX_PBH_BUNDLE_OPERATIONS, "Missing PBH Payload"),
+            (
+                MAX_PBH_BUNDLE_OPERATIONS + 1,
+                "PBH bundle exceeds the operation limit of 32",
+            ),
+        ] {
+            let mut bundle = pbh_bundle(vec![Default::default(); 1], vec![]);
+            bundle._0.push(
+                pbh_bundle(vec![Default::default(); total - 1], vec![])
+                    ._0
+                    .remove(0),
+            );
+            let tx = eip1559()
+                .to(PBH_DEV_ENTRYPOINT)
+                .gas_limit(1_000_000)
+                .input(bundle.abi_encode())
+                .call();
+            let tx = eth_tx(9, tx).await;
+            let error = pool.add_external_transaction(tx.into()).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     #[tokio::test]

@@ -16,7 +16,7 @@ use revm_primitives::{Address, B256, U256};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -97,6 +97,35 @@ async fn create_priority_transaction(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_pbh_bundle_is_rejected_if_local_verified_blockspace_is_zero() -> eyre::Result<()> {
+    use alloy_eips::eip2718::Decodable2718;
+
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .flashblocks(false)
+        .verified_blockspace_capacity(0)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    let bundle = raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, CHAIN_SPEC.chain_id()).await;
+    let bundle_hash = OpTxEnvelope::decode_2718_exact(&bundle)?.tx_hash();
+    let error = node.rpc.inject_tx(bundle).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("local builder has no verified blockspace")
+    );
+    assert!(!node.inner.pool().contains(&bundle_hash));
+
+    let (ordinary, ordinary_hash) = create_priority_transaction(0, 0, 0, 30_000, 10).await?;
+    assert_eq!(node.rpc.inject_tx(ordinary).await?, ordinary_hash);
+    let block = node.advance_block().await?;
+    node.assert_new_block(ordinary_hash, block.block().hash(), block.block().number)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_can_build_pbh_payload() -> eyre::Result<()> {
     reth_tracing::init_test_tracing();
     let (signers, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
@@ -127,6 +156,413 @@ async fn test_can_build_pbh_payload() -> eyre::Result<()> {
     let tip = pbh_tx_hashes[0];
     node.assert_new_block(tip, block_hash, block_number).await?;
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn derived_payloads_match_and_fence_reorgs_over_both_engine_transports() -> eyre::Result<()> {
+    use jsonrpsee::{core::client::ClientT, rpc_params};
+    use reth_e2e_test_utils::node::Finality;
+    use serde_json::Value;
+    use world_chain_test_utils::e2e_harness::setup::world_chain_payload_attributes;
+
+    reth_tracing::init_test_tracing();
+    for flashblocks in [false, true] {
+        let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+            .nodes(1)
+            .flashblocks(flashblocks)
+            .local_engine(true)
+            .build()
+            .setup::<WorldChainDefaultContext>()
+            .await?;
+        let test_node = &mut nodes[0];
+        let local = test_node.local_engine.as_ref().unwrap();
+        let http = test_node.node.auth_server_handle().http_client();
+        let node = &mut test_node.node;
+        node.set_finality(Finality::Keep);
+        let genesis = node.current_forkchoice_state()?.head_block_hash;
+
+        let old_head = node.advance_block().await?;
+        let alternative = node.build_payload_on(genesis).await?;
+        node.submit_payload(alternative.clone()).await?;
+        node.update_forkchoice(genesis, old_head.block().hash())
+            .await?;
+
+        let timestamp = old_head.block().timestamp() + 1;
+        let mut attributes = world_chain_payload_attributes(timestamp);
+        attributes.0.no_tx_pool = Some(true);
+        attributes.0.transactions = Some(vec![TX_SET_L1_BLOCK.clone()]);
+        let state = node.current_forkchoice_state()?;
+        let id = node
+            .engine
+            .forkchoice_updated_with_attributes(state, attributes)
+            .await?
+            .payload_id
+            .ok_or_else(|| eyre!("derived forkchoice should start a payload"))?;
+        let wire_id = force_op_payload_id_v3(id);
+
+        let through_http: Value = http
+            .request("engine_getPayloadV5", rpc_params![wire_id])
+            .await?;
+        let through_local: Value = local
+            .client()
+            .request("engine_getPayloadV5", (wire_id,))
+            .await?;
+        assert_eq!(through_local, through_http);
+        assert_eq!(
+            through_http["executionPayload"]["parentHash"]
+                .as_str()
+                .unwrap()
+                .parse::<B256>()?,
+            old_head.block().hash(),
+        );
+        let built_hash = through_http["executionPayload"]["blockHash"]
+            .as_str()
+            .unwrap()
+            .parse::<B256>()?;
+
+        assert_eq!(
+            node.payload.resolve_payload(id).await?.block().hash(),
+            built_hash
+        );
+
+        let replacement = node
+            .update_forkchoice(genesis, alternative.block().hash())
+            .await?;
+        assert_eq!(replacement.payload_status.status, PayloadStatusEnum::Valid);
+
+        let http_error = http
+            .request::<Value, _>("engine_getPayloadV5", rpc_params![wire_id])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(http_error, jsonrpsee::core::ClientError::Call(error) if error.code() == -38001)
+        );
+        let local_error = local
+            .client()
+            .request::<_, Value>("engine_getPayloadV5", (wire_id,))
+            .await
+            .unwrap_err();
+        assert_eq!(local_error.as_error_resp().unwrap().code, -38001);
+        assert!(node.payload.resolve_payload(id).await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_pbh_spends_only_nullifiers_from_executed_bundles() -> eyre::Result<()> {
+    use alloy_consensus::Transaction;
+    use alloy_eips::eip2718::Decodable2718;
+    use alloy_sol_types::{SolCall, SolValue};
+    use world_chain_test_utils::{
+        PBH_DEV_ENTRYPOINT,
+        bindings::IPBHEntryPoint::{PBHPayload, handleAggregatedOpsCall},
+    };
+    alloy_sol_types::sol! { function spendNullifierHashes(uint256[] _nullifierHashes); }
+
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .nodes(1)
+        .flashblocks(false)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    let chain_id = CHAIN_SPEC.chain_id();
+    let first = OpTxEnvelope::decode_2718(
+        &mut raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, chain_id)
+            .await
+            .as_ref(),
+    )?;
+    let second = OpTxEnvelope::decode_2718(
+        &mut raw_pbh_bundle_bytes(1, 0, 0, U256::ZERO, chain_id)
+            .await
+            .as_ref(),
+    )?;
+    let mut first_call = handleAggregatedOpsCall::abi_decode(first.input())?;
+    let mut second_call = handleAggregatedOpsCall::abi_decode(second.input())?;
+    let first_group = first_call
+        ._0
+        .pop()
+        .ok_or_else(|| eyre!("missing first bundle group"))?;
+    let mut second_group = second_call
+        ._0
+        .pop()
+        .ok_or_else(|| eyre!("missing second bundle group"))?;
+    let mut payloads = Vec::<PBHPayload>::abi_decode(&second_group.signature)?;
+    let fresh = payloads[0].nullifierHash;
+    let duplicate = Vec::<PBHPayload>::abi_decode(&first_group.signature)?
+        .pop()
+        .ok_or_else(|| eyre!("missing first operation proof"))?;
+    let original = duplicate.nullifierHash;
+    assert_ne!(fresh, original);
+    payloads.push(duplicate);
+    second_group.userOps.extend(first_group.userOps);
+    second_group.signature = payloads.abi_encode().into();
+    second_call._0.push(second_group);
+
+    let mut first_request = tx(
+        chain_id,
+        Some(first.input().clone()),
+        0,
+        PBH_DEV_ENTRYPOINT,
+        500_000,
+    );
+    first_request.max_priority_fee_per_gas = Some(2_000_000_000);
+    first_request.max_fee_per_gas = Some(100_000_000_000);
+    let first_wallet = EthereumWallet::from(signer(0));
+    let first = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        first_request,
+        &first_wallet,
+    )
+    .await?;
+    let mut second_request = tx(
+        chain_id,
+        Some(second_call.abi_encode().into()),
+        0,
+        PBH_DEV_ENTRYPOINT,
+        1_000_000,
+    );
+    second_request.max_priority_fee_per_gas = Some(1_000_000_000);
+    second_request.max_fee_per_gas = Some(100_000_000_000);
+    let second_wallet = EthereumWallet::from(signer(1));
+    let second = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        second_request,
+        &second_wallet,
+    )
+    .await?;
+
+    let first_hash = node.rpc.inject_tx(first.encoded_2718().into()).await?;
+    let skipped_hash = node.rpc.inject_tx(second.encoded_2718().into()).await?;
+    let payload = node.advance_block().await?;
+    let txs = &payload.block().body().transactions;
+    assert!(txs.iter().any(|tx| *tx.tx_hash() == first_hash));
+    assert!(!txs.iter().any(|tx| *tx.tx_hash() == skipped_hash));
+    let (spend_hash, spend) = txs
+        .iter()
+        .find_map(|tx| {
+            spendNullifierHashesCall::abi_decode(tx.input())
+                .ok()
+                .map(|call| (B256::from(*tx.tx_hash()), call))
+        })
+        .expect("builder generated its spend transaction");
+    assert_eq!(spend._nullifierHashes, vec![original]);
+    node.assert_new_block(spend_hash, payload.block().hash(), payload.block().number)
+        .await?;
+    use reth_provider::ReceiptProvider;
+    let receipt = node
+        .inner
+        .provider
+        .receipt_by_hash(spend_hash)?
+        .expect("included spend receipt");
+    assert!(alloy_consensus::TxReceipt::status(&receipt));
+    let accepted = node
+        .inner
+        .provider
+        .receipt_by_hash(first_hash)?
+        .expect("included PBH receipt");
+    assert!(alloy_consensus::TxReceipt::status(&accepted));
+    assert!(node.inner.provider.receipt_by_hash(skipped_hash)?.is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_reverted_pbh_bundles_are_excluded() -> eyre::Result<()> {
+    use alloy_consensus::{Transaction, TxReceipt};
+    use alloy_eips::eip2718::Decodable2718;
+    use reth_provider::ReceiptProvider;
+    use world_chain_chainspec::WorldChainSpecBuilder;
+    use world_chain_test_utils::PBH_DEV_ENTRYPOINT;
+
+    let reverting_contract = Address::repeat_byte(0x71);
+    let revert = alloy_primitives::bytes!("60006000fd");
+    let mut genesis = CHAIN_SPEC.genesis().clone();
+    let pbh = genesis
+        .alloc
+        .get_mut(&PBH_DEV_ENTRYPOINT)
+        .ok_or_else(|| eyre!("missing dev PBH entrypoint"))?;
+    // Keep PBH admission configured so both wrappers reach execution.
+    pbh.code = Some(revert.clone());
+    genesis.alloc.entry(reverting_contract).or_default().code = Some(revert);
+    let spec = WorldChainSpecBuilder::default()
+        .chain(CHAIN_SPEC.chain)
+        .genesis(genesis)
+        .karst_activated()
+        .build();
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .nodes(1)
+        .flashblocks(false)
+        .chain_spec(Arc::new(spec))
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    let chain_id = CHAIN_SPEC.chain_id();
+    let bundle = raw_pbh_bundle_bytes(0, 0, 0, U256::ZERO, chain_id).await;
+    let envelope = OpTxEnvelope::decode_2718_exact(&bundle)?;
+
+    let first = node.rpc.inject_tx(bundle.clone()).await?;
+    let wallet = EthereumWallet::from(signer(1));
+    let second = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        tx(
+            chain_id,
+            Some(envelope.input().clone()),
+            0,
+            PBH_DEV_ENTRYPOINT,
+            210_000,
+        ),
+        &wallet,
+    )
+    .await?;
+    let second = node.rpc.inject_tx(second.encoded_2718().into()).await?;
+    assert_ne!(first, second);
+
+    // Ordinary transactions can still be included with a failed receipt.
+    let ordinary = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        tx(chain_id, None, 0, reverting_contract, 210_000),
+        &EthereumWallet::from(signer(2)),
+    )
+    .await?;
+    let ordinary = node.rpc.inject_tx(ordinary.encoded_2718().into()).await?;
+    let payload = node.advance_block().await?;
+    node.assert_new_block(ordinary, payload.block().hash(), payload.block().number)
+        .await?;
+    let receipt = node
+        .inner
+        .provider
+        .receipt_by_hash(ordinary)?
+        .expect("included ordinary receipt");
+    assert!(!receipt.status());
+    for hash in [first, second] {
+        assert!(node.inner.provider.receipt_by_hash(hash)?.is_none());
+    }
+    assert_eq!(payload.block().body().transactions.len(), 1);
+
+    let (successor, successor_hash) = create_priority_transaction(0, 1, 0, 30_000, 1).await?;
+    assert_eq!(node.rpc.inject_tx(successor).await?, successor_hash);
+    let wallet = EthereumWallet::from(signer(0));
+    let mut replacement_request = tx(chain_id, None, 0, Address::ZERO, 30_000);
+    replacement_request.max_fee_per_gas = Some(envelope.max_fee_per_gas());
+    replacement_request.max_priority_fee_per_gas = envelope.max_priority_fee_per_gas();
+    let underpriced = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        replacement_request.clone(),
+        &wallet,
+    )
+    .await?;
+    let error = node
+        .rpc
+        .inject_tx(underpriced.encoded_2718().into())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("replacement transaction underpriced")
+    );
+    replacement_request.max_fee_per_gas = Some(envelope.max_fee_per_gas() * 2 + 1);
+    replacement_request.max_priority_fee_per_gas =
+        envelope.max_priority_fee_per_gas().map(|fee| fee * 2 + 1);
+    let replacement = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        replacement_request,
+        &wallet,
+    )
+    .await?;
+    let replacement_hash = *replacement.tx_hash();
+    assert_eq!(
+        node.rpc
+            .inject_tx(replacement.encoded_2718().into())
+            .await?,
+        replacement_hash
+    );
+    let recovered = node.advance_block().await?;
+    let transactions = &recovered.block().body().transactions;
+    assert_eq!(
+        transactions
+            .iter()
+            .map(|tx| *tx.tx_hash())
+            .collect::<Vec<_>>(),
+        [replacement_hash, successor_hash]
+    );
+    for hash in [replacement_hash, successor_hash] {
+        assert!(
+            node.inner
+                .provider
+                .receipt_by_hash(hash)?
+                .expect("included transaction")
+                .status()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_discarded_pbh_gas_does_not_reduce_the_inclusion_limit() -> eyre::Result<()> {
+    use alloy_consensus::{Transaction, TxReceipt};
+    use alloy_eips::eip2718::Decodable2718;
+    use reth_provider::ReceiptProvider;
+    use world_chain_chainspec::WorldChainSpecBuilder;
+    use world_chain_test_utils::{
+        PBH_DEV_ENTRYPOINT, e2e_harness::setup::world_chain_payload_attributes,
+    };
+
+    const BLOCK_GAS_LIMIT: u64 = 1_000_000;
+    let mut genesis = CHAIN_SPEC.genesis().clone();
+    genesis.gas_limit = BLOCK_GAS_LIMIT;
+    let pbh = genesis
+        .alloc
+        .get_mut(&PBH_DEV_ENTRYPOINT)
+        .ok_or_else(|| eyre!("missing dev PBH entrypoint"))?;
+    // The highest-tip wrapper reverts, and the control caller succeeds.
+    let mut code = vec![0x33, 0x73]; // CALLER, PUSH20
+    code.extend_from_slice(signer(0).address().as_slice());
+    code.extend_from_slice(&[0x14, 0x60, 0x1b, 0x57, 0x00, 0x5b, 0x60, 0, 0x60, 0, 0xfd]);
+    pbh.code = Some(code.into());
+    let spec = WorldChainSpecBuilder::default()
+        .chain(CHAIN_SPEC.chain)
+        .genesis(genesis)
+        .karst_activated()
+        .build();
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .nodes(1)
+        .flashblocks(false)
+        .chain_spec(Arc::new(spec))
+        .build()
+        .setup_with::<WorldChainDefaultContext, _>(|timestamp| {
+            let mut attrs = world_chain_payload_attributes(timestamp);
+            attrs.0.gas_limit = Some(BLOCK_GAS_LIMIT);
+            attrs
+        })
+        .await?;
+    let node = &mut nodes[0].node;
+    let chain_id = CHAIN_SPEC.chain_id();
+    let mut hashes = Vec::new();
+    for (account, gas_limit, tip) in [(0, 400_000, 2_000_000_000), (1, 350_000, 1_000_000_000)] {
+        let bundle = raw_pbh_bundle_bytes(account, 0, 0, U256::ZERO, chain_id).await;
+        let envelope = OpTxEnvelope::decode_2718_exact(&bundle)?;
+        let mut request = tx(
+            chain_id,
+            Some(envelope.input().clone()),
+            0,
+            PBH_DEV_ENTRYPOINT,
+            gas_limit,
+        );
+        request.max_priority_fee_per_gas = Some(tip);
+        let wallet = EthereumWallet::from(signer(account));
+        let signed =
+            <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(request, &wallet)
+                .await?;
+        hashes.push(node.rpc.inject_tx(signed.encoded_2718().into()).await?);
+    }
+
+    let payload = node.advance_block().await?;
+    assert_eq!(payload.block().gas_limit(), BLOCK_GAS_LIMIT);
+    assert!(node.inner.provider.receipt_by_hash(hashes[0])?.is_none());
+    assert!(
+        node.inner
+            .provider
+            .receipt_by_hash(hashes[1])?
+            .is_some_and(|receipt| receipt.status()),
+        "the valid PBH wrapper should retain its admission to the payload"
+    );
     Ok(())
 }
 
@@ -179,6 +615,271 @@ async fn test_transaction_pool_ordering() -> eyre::Result<()> {
     let tip = pbh_tx_hashes[0];
     node.assert_new_block(tip, block_hash, block_number).await?;
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_local_builder_gas_limit_applies_to_pool_admission() -> eyre::Result<()> {
+    use alloy_consensus::Transaction;
+    use alloy_eips::eip2718::Decodable2718;
+    use jsonrpsee::{core::client::ClientT, rpc_params};
+
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .builder_gas_limit(300_000)
+        .http_api("eth,miner".parse()?)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    let (large, large_hash) = create_priority_transaction(0, 0, 0, 600_000, 100).await?;
+    let (small, small_hash) = create_priority_transaction(1, 0, 0, 230_000, 1).await?;
+    let (above_budget, above_budget_hash) =
+        create_priority_transaction(2, 0, 0, 230_001, 100).await?;
+    assert!(node.rpc.inject_tx(large.clone()).await.is_err());
+    assert!(!node.inner.pool().contains(&large_hash));
+    assert!(node.rpc.inject_tx(above_budget).await.is_err());
+    assert!(!node.inner.pool().contains(&above_budget_hash));
+    assert_eq!(node.rpc.inject_tx(small).await?, small_hash);
+
+    let payload = node.advance_block().await?;
+    node.assert_new_block(small_hash, payload.block().hash(), payload.block().number)
+        .await?;
+
+    let rpc = node
+        .rpc_client()
+        .ok_or_else(|| eyre!("missing loopback RPC"))?;
+    let accepted: bool = rpc
+        .request(
+            "miner_setGasLimit",
+            rpc_params![alloy_primitives::U64::from(900_000)],
+        )
+        .await?;
+    assert!(accepted);
+    assert_eq!(node.rpc.inject_tx(large.clone()).await?, large_hash);
+    assert!(node.inner.pool().contains(&large_hash));
+
+    let (queued_large, queued_large_hash) =
+        create_priority_transaction(0, 2, 0, 600_000, 10).await?;
+    let (queued_fits, queued_fits_hash) = create_priority_transaction(0, 3, 0, 230_000, 10).await?;
+    assert_eq!(node.rpc.inject_tx(queued_large).await?, queued_large_hash);
+    assert_eq!(node.rpc.inject_tx(queued_fits).await?, queued_fits_hash);
+    let queued = node.inner.pool().queued_transactions();
+    assert!(
+        queued
+            .iter()
+            .any(|entry| *entry.hash() == queued_large_hash)
+    );
+    assert!(queued.iter().any(|entry| *entry.hash() == queued_fits_hash));
+
+    let chain_id = CHAIN_SPEC.chain_id();
+    let bundle = raw_pbh_bundle_bytes(4, 0, 0, U256::ZERO, chain_id).await;
+    let bundle = OpTxEnvelope::decode_2718_exact(&bundle)?;
+    let bundle = <TransactionRequest as NetworkTransactionBuilder<Ethereum>>::build(
+        tx(
+            chain_id,
+            Some(bundle.input().clone()),
+            0,
+            world_chain_test_utils::PBH_DEV_ENTRYPOINT,
+            600_000,
+        ),
+        &EthereumWallet::from(signer(4)),
+    )
+    .await?;
+    let bundle_hash = *bundle.tx_hash();
+    let bundle: Bytes = bundle.encoded_2718().into();
+    assert_eq!(node.rpc.inject_tx(bundle.clone()).await?, bundle_hash);
+
+    let accepted: bool = rpc
+        .request(
+            "miner_setGasLimit",
+            rpc_params![alloy_primitives::U64::from(300_000)],
+        )
+        .await?;
+    assert!(accepted);
+    assert!(!node.inner.pool().contains(&large_hash));
+    assert!(!node.inner.pool().contains(&queued_large_hash));
+    assert!(!node.inner.pool().contains(&bundle_hash));
+    assert!(node.inner.pool().contains(&queued_fits_hash));
+    assert!(node.rpc.inject_tx(large).await.is_err());
+    assert!(node.rpc.inject_tx(bundle).await.is_err());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_local_builder_gas_limit_keeps_transactions_for_the_next_block() -> eyre::Result<()> {
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .flashblocks(false)
+        .builder_gas_limit(160_000)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    let (first, first_hash) = create_priority_transaction(0, 0, 6_000, 90_000, 100).await?;
+    let (second, second_hash) = create_priority_transaction(1, 0, 6_000, 90_000, 10).await?;
+    assert_eq!(node.rpc.inject_tx(first).await?, first_hash);
+    assert_eq!(node.rpc.inject_tx(second).await?, second_hash);
+
+    let payload = node.advance_block().await?;
+    node.assert_new_block(first_hash, payload.block().hash(), payload.block().number)
+        .await?;
+    assert!(node.inner.pool().contains(&second_hash));
+
+    let payload = node.advance_block().await?;
+    node.assert_new_block(second_hash, payload.block().hash(), payload.block().number)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_local_builder_gas_limit_preserves_karst_transaction_cap() -> eyre::Result<()> {
+    use world_chain_chainspec::WorldChainSpecBuilder;
+
+    let gas = (1 << 24) + 1;
+    let (raw, hash) = create_priority_transaction(0, 0, 0, gas, 10).await?;
+    let mut genesis = CHAIN_SPEC.genesis().clone();
+    genesis
+        .alloc
+        .get_mut(&signer(0).address())
+        .ok_or_else(|| eyre!("missing fixture sender"))?
+        .balance = U256::from(2_000_000_000_000_000_000u128);
+    for karst in [false, true] {
+        let spec = WorldChainSpecBuilder::default()
+            .chain(CHAIN_SPEC.chain)
+            .genesis(genesis.clone());
+        let spec = if karst {
+            spec.karst_activated()
+        } else {
+            spec.jovian_activated()
+        };
+        let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+            .builder_gas_limit(20_000_000)
+            .rpc_tx_fee_cap(0)
+            .chain_spec(Arc::new(spec.build()))
+            .build()
+            .setup::<WorldChainDefaultContext>()
+            .await?;
+        let node = &mut nodes[0].node;
+        if karst {
+            assert!(node.rpc.inject_tx(raw.clone()).await.is_err());
+        } else {
+            assert_eq!(node.rpc.inject_tx(raw.clone()).await?, hash);
+        }
+        assert_eq!(node.inner.pool().contains(&hash), !karst);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_forwarding_pool_accepts_transactions_over_the_local_builder_limit() -> eyre::Result<()>
+{
+    let (raw, hash) = create_priority_transaction(0, 0, 0, 600_000, 100).await?;
+    let received = Arc::new(AtomicBool::new(false));
+    let mut rpc = jsonrpsee::RpcModule::new(received.clone());
+    rpc.register_method("eth_sendRawTransaction", move |_, received, _| {
+        received.store(true, Ordering::SeqCst);
+        Ok::<_, jsonrpsee::types::ErrorObjectOwned>(hash)
+    })?;
+    let server = jsonrpsee::server::ServerBuilder::default()
+        .build("127.0.0.1:0")
+        .await?;
+    let url = format!("http://{}", server.local_addr()?);
+    let mock = server.start(rpc);
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .builder_gas_limit(300_000)
+        .sequencer_url(url)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    assert_eq!(node.rpc.inject_tx(raw).await?, hash);
+    assert!(received.load(Ordering::SeqCst));
+    mock.stop()?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_pool_applies_operator_transaction_limits() -> eyre::Result<()> {
+    let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .tx_pool_args(reth_node_core::args::TxPoolArgs {
+            max_tx_input_bytes: 256,
+            max_tx_gas_limit: Some(300_000),
+            minimum_priority_fee: Some(10),
+            ..Default::default()
+        })
+        .rpc_tx_fee_cap(200_000 * 100_000_000_010u128)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let node = &mut nodes[0].node;
+    for (input, gas, tip, expected) in [
+        (256, 200_000, 10, "oversized data"),
+        (0, 300_001, 10, "exceeds max transaction gas limit"),
+        (0, 200_001, 10, "exceeds the configured cap"),
+        (0, 200_000, 9, "priority fee below minimum"),
+    ] {
+        let (raw, hash) = create_priority_transaction(0, 0, input, gas, tip).await?;
+        let error = node.rpc.inject_tx(raw).await.unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        assert!(!node.inner.pool().contains(&hash));
+    }
+    let (valid, hash) = create_priority_transaction(0, 0, 0, 200_000, 10).await?;
+    assert_eq!(node.rpc.inject_tx(valid).await?, hash);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_pool_revalidates_transactions_restored_at_startup() -> eyre::Result<()> {
+    use reth_transaction_pool::{TransactionOrigin, maintain::TxBackup};
+
+    let (fits, fits_hash) = create_priority_transaction(0, 0, 0, 230_000, 10).await?;
+    let (too_large, too_large_hash) = create_priority_transaction(1, 0, 0, 230_001, 10).await?;
+    let directory = tempfile::tempdir()?;
+    let enabled_path = directory.path().join("custom-backup");
+    let disabled_root = directory.path().join("disabled");
+    let disabled_datadir = disabled_root.join("0");
+    let disabled_path = disabled_datadir.join("txpool-transactions-backup.rlp");
+    let backup = serde_json::to_vec(&[
+        TxBackup {
+            rlp: fits,
+            origin: TransactionOrigin::Local,
+        },
+        TxBackup {
+            rlp: too_large,
+            origin: TransactionOrigin::Local,
+        },
+    ])?;
+    std::fs::write(&enabled_path, &backup)?;
+    std::fs::create_dir_all(&disabled_datadir)?;
+    std::fs::write(&disabled_path, &backup)?;
+
+    for (disabled, path) in [(false, enabled_path), (true, disabled_path)] {
+        let (_, mut nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+            .builder_gas_limit(300_000)
+            .maybe_data_dir(disabled.then_some(disabled_root.clone()))
+            .tx_pool_args(reth_node_core::args::TxPoolArgs {
+                disable_transactions_backup: disabled,
+                transactions_backup_path: (!disabled).then(|| path.clone()),
+                ..Default::default()
+            })
+            .build()
+            .setup::<WorldChainDefaultContext>()
+            .await?;
+        let node = &mut nodes[0].node;
+        if disabled {
+            // Progress with the task configured off and confirm its input was never consumed.
+            node.advance_block().await?;
+            assert!(path.exists());
+        } else {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while path.exists() {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?;
+        }
+        assert_eq!(node.inner.pool().contains(&fits_hash), !disabled);
+        assert!(!node.inner.pool().contains(&too_large_hash));
+    }
     Ok(())
 }
 
@@ -1007,6 +1708,51 @@ async fn test_op_api_supported_capabilities_call() -> eyre::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_debug_trace_call_prestate_keeps_code_hash_with_code_disabled() -> eyre::Result<()> {
+    use jsonrpsee::{core::client::ClientT, rpc_params};
+    use serde_json::{Value, json};
+
+    let (_, nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .flashblocks(false)
+        .http_api("debug".parse()?)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let rpc = nodes[0]
+        .node
+        .rpc_client()
+        .ok_or_else(|| eyre!("missing loopback RPC"))?;
+    let target = Address::with_last_byte(0x71);
+    let address = format!("{target:#x}");
+    let code = Bytes::from_static(&[0x00]);
+    let call = TransactionRequest::default()
+        .from(account(0))
+        .to(target)
+        .gas_limit(100_000);
+
+    for disable_code in [false, true] {
+        let options = json!({
+            "tracer": "prestateTracer",
+            "tracerConfig": { "disableCode": disable_code },
+            "stateOverrides": { (&address): { "code": &code } },
+        });
+        let prestate: Value = rpc
+            .request("debug_traceCall", rpc_params![&call, "latest", options])
+            .await?;
+        let account = &prestate[&address];
+        assert_eq!(
+            account["codeHash"],
+            json!(alloy_primitives::keccak256(&code))
+        );
+        assert_eq!(
+            account.get("code"),
+            (!disable_code).then(|| json!(code)).as_ref()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_eth_block_by_hash_pending() -> eyre::Result<()> {
     reth_tracing::init_test_tracing();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1323,6 +2069,24 @@ async fn test_selective_propagation_policy() -> eyre::Result<()> {
         "Transaction SHOULD propagate to Node 1 (whitelisted in Node 2's tx_peers)"
     );
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_either_network_flag_disables_transaction_gossip() -> eyre::Result<()> {
+    for (generic, rollup) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (_, nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+            .disable_tx_gossip(generic)
+            .disable_gossip(rollup)
+            .build()
+            .setup::<WorldChainDefaultContext>()
+            .await?;
+        assert_eq!(
+            nodes[0].node.inner.network.tx_gossip_disabled(),
+            generic || rollup,
+            "generic={generic} rollup={rollup}"
+        );
+    }
     Ok(())
 }
 
@@ -2485,7 +3249,7 @@ async fn test_get_block_by_number_pending() -> eyre::Result<()> {
 }
 
 #[tokio::test]
-async fn test_peer_reputation() -> eyre::Result<()> {
+async fn test_invalid_flashblock_authorization_closes_peer_session() -> eyre::Result<()> {
     let _tracing = init_tracing("warn,flashblocks=trace");
 
     let (_, nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
@@ -2519,34 +3283,15 @@ async fn test_peer_reputation() -> eyre::Result<()> {
     let p2p_msg = FlashblocksP2PMsg::Authorized(authorized_payload);
     let bytes = p2p_msg.encode();
 
-    let peers = network_1.get_all_peers().await?;
-    let peer_0 = &peers[0].remote_id;
-
-    let mut reputation_was_negative = false;
-    let mut peer_banned = false;
-    for _ in 0..100 {
-        p2p_0.send_serialized_to_all_peers(bytes.clone());
-        sleep(Duration::from_millis(10)).await;
-        let rep_0 = network_1.reputation_by_id(*peer_0).await?;
-        if let Some(rep) = rep_0
-            && rep < 0
-        {
-            reputation_was_negative = true;
+    assert_eq!(network_1.get_all_peers().await?.len(), 1);
+    p2p_0.send_serialized_to_all_peers(bytes);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !network_1.get_all_peers().await?.is_empty() {
+            sleep(Duration::from_millis(10)).await;
         }
-
-        if network_1.get_all_peers().await?.is_empty() {
-            peer_banned = true;
-            break;
-        }
-    }
-
-    assert!(
-        reputation_was_negative,
-        "Peer reputation should have become negative"
-    );
-    assert!(peer_banned, "Peer should have been banned");
-
-    Ok(())
+        Ok(())
+    })
+    .await?
 }
 
 #[ignore]

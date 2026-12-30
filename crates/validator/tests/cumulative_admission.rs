@@ -1,19 +1,17 @@
 use alloy_consensus::BlockHeader;
 use alloy_eips::Encodable2718;
-use alloy_op_evm::block::OpBlockExecutionError;
 use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_engine::PayloadId;
+use op_evm2::OpBlockExecutionError;
 use op_revm::constants::{
     DA_FOOTPRINT_GAS_SCALAR_OFFSET, DA_FOOTPRINT_GAS_SCALAR_SLOT, L1_BLOCK_CONTRACT,
 };
 use reth_evm::{
-    block::{BlockExecutionError, BlockValidationError},
-    execute::BlockBuilderOutcome,
+    BlockExecutionError, BlockValidationError, BundleState, execute::BlockBuilderOutcome,
 };
 use reth_optimism_node::OpBuiltPayload;
 use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
 use reth_primitives_traits::Recovered;
-use revm_database::BundleState;
 use world_chain_evm::execution::bal::{BalExecutorError, CommittedState};
 use world_chain_primitives::{
     access_list::FlashblockAccessListData, primitives::ExecutionPayloadFlashblockDeltaV1,
@@ -299,8 +297,8 @@ fn validate(
         access_list_data: Some(fixture.access_list_data.clone()),
     };
     let mut metrics = FlashblockValidationAttemptMetrics::default();
-    let mut evm_env = EVM_ENV.clone();
-    evm_env.block_env.gas_limit = block_gas_limit;
+    let mut evm_env = *EVM_ENV;
+    evm_env.block.gas_limit = U256::from(block_gas_limit);
     let ctx = ValidationCtx {
         parent: &SEALED_HEADER,
         attempt_metrics: &mut metrics,

@@ -1,0 +1,30 @@
+[package]
+name = "world-chain-fuzz"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[lints]
+workspace = true
+
+[features]
+libfuzzer = ["dep:libfuzzer-sys"]
+
+[dependencies]
+alloy-eip7928.workspace = true
+alloy-primitives.workspace = true
+alloy-rlp.workspace = true
+blake3.workspace = true
+libfuzzer-sys = { version = "=0.4.13", optional = true }
+world-chain-primitives.workspace = true
+
+[[bin]]
+name = "flashblock_ingress"
+path = "fuzz_targets/flashblock_ingress.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+bench = false

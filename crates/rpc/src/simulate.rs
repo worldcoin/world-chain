@@ -1,5 +1,6 @@
-use alloy_consensus::{Block, BlockBody, BlockHeader, Header};
-use alloy_op_evm::OpTx;
+use alloy_consensus::{BlockHeader, Header};
+use alloy_evm::{Evm as LegacyEvm, EvmFactory};
+use alloy_op_evm::{OpEvmFactory, OpTx, evm_env_for_op_block};
 use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_rpc_types::{BlockId, BlockNumberOrTag};
 use jsonrpsee::{
@@ -8,11 +9,9 @@ use jsonrpsee::{
 };
 use lru::LruCache;
 use op_revm::OpTransaction;
-use reth_evm::{ConfigureEvm, Evm as RethEvm, EvmFactory, block::BlockExecutorFactory};
-use reth_optimism_primitives::OpReceipt;
-use reth_primitives_traits::{FullSignedTx, NodePrimitives};
-use reth_provider::{BlockReaderIdExt, HeaderProvider, StateProvider, StateProviderFactory};
-use reth_revm::{State, database::StateProviderDatabase};
+use reth_provider::{
+    BlockReaderIdExt, ChainSpecProvider, HeaderProvider, StateProvider, StateProviderFactory,
+};
 use reth_rpc_eth_api::helpers::SpawnBlocking;
 use reth_tasks::pool::{BlockingTaskGuard, BlockingTaskPool};
 use revm::{
@@ -21,7 +20,10 @@ use revm::{
         CfgEnv, TxEnv,
         result::{ExecutionResult, Output},
     },
+    database::State,
+    database_interface::ErasedError,
     interpreter::{CallInputs, CallOutcome, InstructionResult},
+    state::{AccountInfo, Bytecode},
 };
 use revm_primitives::TxKind;
 use serde::{Deserialize, Serialize};
@@ -31,7 +33,7 @@ use std::{
     num::NonZeroUsize,
     sync::{Arc, Mutex},
 };
-use world_chain_evm::WorldChainEvmConfig;
+use world_chain_chainspec::WorldChainSpec;
 
 use crate::simulate_consts::*;
 
@@ -738,11 +740,60 @@ pub fn relax_cfg_for_simulation<Spec>(cfg_env: &mut CfgEnv<Spec>) {
     cfg_env.disable_nonce_check = true;
 }
 
+struct SimulationDatabase<'a>(&'a dyn StateProvider);
+
+impl Debug for SimulationDatabase<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SimulationDatabase").finish_non_exhaustive()
+    }
+}
+
+impl Database for SimulationDatabase<'_> {
+    type Error = ErasedError;
+
+    fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
+        Ok(self
+            .0
+            .basic_account(&address)
+            .map_err(ErasedError::new)?
+            .map(|account| AccountInfo {
+                balance: account.balance,
+                nonce: account.nonce,
+                code_hash: account.get_bytecode_hash(),
+                ..Default::default()
+            }))
+    }
+
+    fn code_by_hash(&mut self, hash: B256) -> Result<Bytecode, Self::Error> {
+        self.0
+            .bytecode_by_hash(&hash)
+            .map_err(ErasedError::new)?
+            .map(|code| Bytecode::new_raw_checked(code.original_bytes()).map_err(ErasedError::new))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    fn storage(&mut self, address: Address, slot: U256) -> Result<U256, Self::Error> {
+        Ok(self
+            .0
+            .storage(address, slot.into())
+            .map_err(ErasedError::new)?
+            .unwrap_or_default())
+    }
+
+    fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
+        Ok(self
+            .0
+            .block_hash(number)
+            .map_err(ErasedError::new)?
+            .unwrap_or_default())
+    }
+}
+
 /// Implementation of the `simulate_unsignedUserOp` RPC endpoint.
 #[derive(Debug, Clone)]
-pub struct Simulate<Client, EvmConfig = WorldChainEvmConfig> {
+pub struct Simulate<Client> {
     client: Client,
-    evm_config: EvmConfig,
     metadata_cache: MetadataCache,
     /// Shared with `eth_call` / `debug_*` so simulate inherits the same
     /// CPU-bound rayon pool and doesn't compete with general tokio work.
@@ -752,16 +803,10 @@ pub struct Simulate<Client, EvmConfig = WorldChainEvmConfig> {
     task_guard: BlockingTaskGuard,
 }
 
-impl<Client, EvmConfig> Simulate<Client, EvmConfig> {
-    pub fn new(
-        client: Client,
-        evm_config: EvmConfig,
-        task_pool: BlockingTaskPool,
-        task_guard: BlockingTaskGuard,
-    ) -> Self {
+impl<Client> Simulate<Client> {
+    pub fn new(client: Client, task_pool: BlockingTaskPool, task_guard: BlockingTaskGuard) -> Self {
         Self {
             client,
-            evm_config,
             metadata_cache: Arc::new(Mutex::new(LruCache::new(
                 NonZeroUsize::new(METADATA_CACHE_CAPACITY).expect("non-zero capacity"),
             ))),
@@ -773,14 +818,9 @@ impl<Client, EvmConfig> Simulate<Client, EvmConfig> {
     /// Wire the simulate API to the same blocking pool and concurrency guard
     /// the node uses for `eth_call` / `debug_trace*`, by pulling them off the
     /// already-installed eth API.
-    pub fn from_eth_api<E: SpawnBlocking>(
-        client: Client,
-        evm_config: EvmConfig,
-        eth_api: &E,
-    ) -> Self {
+    pub fn from_eth_api<E: SpawnBlocking>(client: Client, eth_api: &E) -> Self {
         Self::new(
             client,
-            evm_config,
             eth_api.tracing_task_pool().clone(),
             eth_api.tracing_task_guard().clone(),
         )
@@ -788,28 +828,16 @@ impl<Client, EvmConfig> Simulate<Client, EvmConfig> {
 }
 
 #[async_trait]
-impl<Client, EvmConfig, N, Tx> SimulateApiServer for Simulate<Client, EvmConfig>
+impl<Client> SimulateApiServer for Simulate<Client>
 where
     Client: BlockReaderIdExt
         + StateProviderFactory
+        + ChainSpecProvider<ChainSpec = WorldChainSpec>
         + HeaderProvider<Header = Header>
         + Clone
         + Send
         + Sync
         + 'static,
-    EvmConfig: ConfigureEvm<Primitives = N> + Clone + Send + Sync + Unpin + 'static,
-    <EvmConfig::BlockExecutorFactory as BlockExecutorFactory>::EvmFactory: EvmFactory<Tx = OpTx>,
-    N: NodePrimitives<
-            Receipt = OpReceipt,
-            SignedTx = Tx,
-            BlockHeader = Header,
-            BlockBody = BlockBody<Tx>,
-            Block = Block<Tx>,
-        > + Send
-        + Sync
-        + Unpin
-        + 'static,
-    Tx: FullSignedTx,
 {
     async fn simulate_unsigned_user_op(
         &self,
@@ -848,19 +876,12 @@ where
     }
 }
 
-impl<Client, EvmConfig, N, Tx> Simulate<Client, EvmConfig>
+impl<Client> Simulate<Client>
 where
-    Client: BlockReaderIdExt + StateProviderFactory + HeaderProvider<Header = Header>,
-    EvmConfig: ConfigureEvm<Primitives = N>,
-    <EvmConfig::BlockExecutorFactory as BlockExecutorFactory>::EvmFactory: EvmFactory<Tx = OpTx>,
-    N: NodePrimitives<
-            Receipt = OpReceipt,
-            SignedTx = Tx,
-            BlockHeader = Header,
-            BlockBody = BlockBody<Tx>,
-            Block = Block<Tx>,
-        >,
-    Tx: FullSignedTx,
+    Client: BlockReaderIdExt
+        + StateProviderFactory
+        + ChainSpecProvider<ChainSpec = WorldChainSpec>
+        + HeaderProvider<Header = Header>,
 {
     fn simulate_blocking(
         &self,
@@ -884,12 +905,9 @@ where
         let block_number = header.number();
         let block_id = BlockId::Hash(header.hash().into());
 
-        // 2. Build the EVM environment from the header (same as eth_call)
-        let mut evm_env = self
-            .evm_config
-            .evm_env(header.header())
-            .map_err(internal_err)?;
-
+        // Keep the existing REVM inspector for this RPC while the node execution backend migrates.
+        let chain = self.client.chain_spec();
+        let mut evm_env = evm_env_for_op_block(header.header(), chain.as_ref(), chain.chain.id());
         relax_cfg_for_simulation(&mut evm_env.cfg_env);
 
         // 3. Get state at the target block (same as eth_call)
@@ -900,7 +918,7 @@ where
 
         // 4. Build a revm State backed by the provider — no bundle tracking
         //    needed since we discard post-execution state (same as eth_call).
-        let db = StateProviderDatabase::new(state_provider.as_ref().into_evm_state_provider());
+        let db = SimulationDatabase(state_provider.as_ref());
         let mut state = State::builder().with_database(db).build();
 
         // 5. Create the Optimism-aware EVM with our simulation inspector.
@@ -908,7 +926,7 @@ where
         //    `evm_env` moves into the EVM, and `TxEnv::default()` hardcodes
         //    Some(1) which mismatches any non-mainnet chainspec.
         let chain_id = evm_env.cfg_env.chain_id;
-        let mut evm = self.evm_config.evm_factory().create_evm_with_inspector(
+        let mut evm = OpEvmFactory::<OpTx>::default().create_evm_with_inspector(
             &mut state,
             evm_env,
             SimulationInspector::default(),
@@ -955,7 +973,7 @@ where
 
         // 7. Execute
         let result_and_state =
-            RethEvm::transact(&mut evm, tx).map_err(|e| internal_err(format!("{e}")))?;
+            LegacyEvm::transact(&mut evm, tx).map_err(|e| internal_err(format!("{e}")))?;
 
         // 8. Pull captured logs and the gas/status for the response.
         let (status, gas_used, logs, halt_reason) = match &result_and_state.result {
@@ -1038,7 +1056,7 @@ where
 
         // 11. Resolve on-chain token metadata (name, symbol, decimals) — cached
         resolve_all_metadata(
-            &self.evm_config,
+            chain.as_ref(),
             header.header(),
             &mut state,
             &self.metadata_cache,
@@ -1603,34 +1621,19 @@ pub fn selector_to_name(selector: [u8; 4]) -> Option<&'static str> {
 ///
 /// Each token previously paid for 3 separate state-provider open + EVM build
 /// cycles; this batches all 3·N calls onto the same warm state cache.
-fn run_metadata_calls<EvmConfig, N, Tx, DB>(
-    evm_config: &EvmConfig,
+fn run_metadata_calls<DB: Database + Debug>(
+    chain: &WorldChainSpec,
     header: &Header,
     state: &mut State<DB>,
     tokens: &[(Address, AssetType)],
-) -> Vec<(Address, AssetInfo)>
-where
-    DB: Database + Debug,
-    EvmConfig: ConfigureEvm<Primitives = N>,
-    <EvmConfig::BlockExecutorFactory as BlockExecutorFactory>::EvmFactory: EvmFactory<Tx = OpTx>,
-    N: NodePrimitives<
-            Receipt = OpReceipt,
-            SignedTx = Tx,
-            BlockHeader = Header,
-            BlockBody = BlockBody<Tx>,
-            Block = Block<Tx>,
-        >,
-    Tx: FullSignedTx,
-{
-    let Ok(mut evm_env) = evm_config.evm_env(header) else {
-        return Vec::new();
-    };
+) -> Vec<(Address, AssetInfo)> {
+    let mut evm_env = evm_env_for_op_block(header, chain, chain.chain.id());
     relax_cfg_for_simulation(&mut evm_env.cfg_env);
 
     // Capture chain_id before `evm_env` moves into the EVM — `TxEnv::default()`
     // hardcodes Some(1), which would mismatch any non-mainnet chainspec.
     let chain_id = evm_env.cfg_env.chain_id;
-    let mut evm = evm_config.evm_factory().create_evm(state, evm_env);
+    let mut evm = OpEvmFactory::<OpTx>::default().create_evm(state, evm_env);
 
     let mut call_view = |to: Address, selector: &[u8; 4]| -> Option<Bytes> {
         let tx = OpTx(OpTransaction {
@@ -1646,7 +1649,7 @@ where
             },
             ..Default::default()
         });
-        match RethEvm::transact(&mut evm, tx).ok()?.result {
+        match LegacyEvm::transact(&mut evm, tx).ok()?.result {
             ExecutionResult::Success {
                 output: Output::Call(data),
                 ..
@@ -1714,27 +1717,15 @@ fn apply_cached_metadata(cached: &AssetInfo, asset: &mut AssetInfo) {
 }
 
 /// Resolve metadata for all unique token addresses, using a persistent cache.
-fn resolve_all_metadata<EvmConfig, N, Tx, DB>(
-    evm_config: &EvmConfig,
+fn resolve_all_metadata<DB: Database + Debug>(
+    chain: &WorldChainSpec,
     header: &Header,
     state: &mut State<DB>,
     cache: &MetadataCache,
     force_refresh: &HashSet<Address>,
     asset_changes: &mut [AssetChange],
     exposure_changes: &mut [ExposureChange],
-) where
-    DB: Database + Debug,
-    EvmConfig: ConfigureEvm<Primitives = N>,
-    <EvmConfig::BlockExecutorFactory as BlockExecutorFactory>::EvmFactory: EvmFactory<Tx = OpTx>,
-    N: NodePrimitives<
-            Receipt = OpReceipt,
-            SignedTx = Tx,
-            BlockHeader = Header,
-            BlockBody = BlockBody<Tx>,
-            Block = Block<Tx>,
-        >,
-    Tx: FullSignedTx,
-{
+) {
     // Collect unique addresses that need resolution (not in cache and not yet resolved).
     let mut to_resolve: Vec<(Address, AssetType)> = Vec::new();
 
@@ -1768,7 +1759,7 @@ fn resolve_all_metadata<EvmConfig, N, Tx, DB>(
     // intentionally not held during the EVM/disk work so concurrent requests
     // can read other entries in parallel.
     if !to_resolve.is_empty() {
-        let resolved = run_metadata_calls(evm_config, header, state, &to_resolve);
+        let resolved = run_metadata_calls(chain, header, state, &to_resolve);
         let mut cache_guard = cache.lock().unwrap();
         for (addr, _) in to_resolve
             .iter()

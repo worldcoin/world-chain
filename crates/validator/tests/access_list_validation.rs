@@ -173,6 +173,8 @@ fn flashblock_with_injected_balance() -> FlashblocksPayloadV1 {
 async fn accepts_valid_flashblock_sequences_with_and_without_access_lists() {
     for bal_enabled in [false, true] {
         let (coordinator, pending_tx, pending_rx) = test_coordinator();
+        let (events_tx, mut events_rx) = tokio::sync::broadcast::channel(16);
+        coordinator.register_payload_events(events_tx);
         let sequence = build_flashblock_sequence_fixture_eth_transfers(2, 1, bal_enabled);
         for flashblock in sequence {
             let expected_hash = flashblock.diff.block_hash;
@@ -195,6 +197,10 @@ async fn accepts_valid_flashblock_sequences_with_and_without_access_lists() {
                 expected_hash
             );
             assert!(pending_rx.borrow().is_some());
+            assert!(matches!(
+                events_rx.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
         }
     }
 }

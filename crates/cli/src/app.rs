@@ -58,6 +58,16 @@ fn configure_subcommand(cmd: clap::Command) -> clap::Command {
     cmd.mut_args(|arg| {
         if arg.get_id() == SNAP_V2_ARG || (node && arg.get_id() == STATE_MASKING_ARG) {
             arg.hide(true)
+        } else if node && arg.get_id() == "memory_block_buffer_target" {
+            arg.long_help(concat!(
+                "Configure how many of the most recent canonical blocks persistence leaves in memory.\n\n",
+                "When the in-memory chain exceeds `--engine.persistence-threshold`, the engine ",
+                "persists blocks up to the head minus this buffer. A reorg of the buffered blocks ",
+                "does not require a database unwind.\n\n",
+                "If omitted, this defaults to the lesser of the persistence threshold and the ",
+                "default buffer target. The configured value must not exceed the persistence ",
+                "threshold. Persistence backpressure is measured from this buffer.",
+            ))
         } else if node && arg.get_id() == "chain" && arg.get_default_values().is_empty() {
             arg.required_unless_present("dev")
         } else {
@@ -359,6 +369,42 @@ mod tests {
             assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
         }
         TestCli::try_parse_args_from(["world-chain", "node", "--dev"]).expect("dev chain");
+    }
+
+    #[test]
+    fn node_defaults_to_embedded_rollup() {
+        type TestCli = Cli<WorldChainSpecParser, crate::WorldChainNodeArgs>;
+        let base = ["world-chain", "node", "--chain", "dev"];
+        let command = |extra: &[&str]| {
+            let cli = TestCli::try_parse_args_from(base.into_iter().chain(extra.iter().copied()))
+                .expect("valid node arguments");
+            let Commands::Node(command) = cli.command else {
+                panic!("expected node command");
+            };
+            command.ext
+        };
+
+        let embedded = command(&[]);
+        assert!(!embedded.execution_only);
+        assert_eq!(
+            embedded.rollup_config,
+            std::path::Path::new("world-chain-rollup.json")
+        );
+
+        for flag in ["--rollup.config", "--experimental-kona"] {
+            let embedded = command(&[flag, "custom.json"]);
+            assert!(!embedded.execution_only);
+            assert_eq!(embedded.rollup_config, std::path::Path::new("custom.json"));
+        }
+
+        assert!(command(&["--execution-only"]).execution_only);
+        let err = TestCli::try_parse_args_from(base.into_iter().chain([
+            "--execution-only",
+            "--rollup.config",
+            "custom.json",
+        ]))
+        .expect_err("execution-only conflicts with a rollup configuration");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]

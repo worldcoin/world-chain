@@ -1076,6 +1076,7 @@ async fn start_world_chain_el(
     let p2p_secret_key = plan.p2p_secret_key.clone();
     let mut args = vec![
         "node".to_string(),
+        "--execution-only".to_string(),
         "--chain".to_string(),
         genesis_arg,
         "--datadir".to_string(),
@@ -1425,7 +1426,7 @@ fn op_node_bootnodes(plans: &[OpNodePlan], source_index: usize) -> Vec<String> {
 fn random_p2p_secret_key() -> String {
     loop {
         let bytes = rand::rng().random::<[u8; 32]>();
-        if SecretKey::from_byte_array(&bytes).is_ok() {
+        if SecretKey::from_secret_bytes(bytes).is_ok() {
             return hex::encode(bytes);
         }
     }
@@ -1437,7 +1438,7 @@ fn devnet_p2p_secret_key(secret_key_hex: &str) -> Result<SecretKey> {
     let bytes: [u8; 32] = bytes
         .try_into()
         .map_err(|bytes: Vec<u8>| eyre!("expected 32-byte p2p key, got {}", bytes.len()))?;
-    SecretKey::from_byte_array(&bytes).wrap_err("invalid devnet p2p private key")
+    SecretKey::from_secret_bytes(bytes).wrap_err("invalid devnet p2p private key")
 }
 
 fn devnet_enode(secret_key_hex: &str, port: u16) -> Result<String> {
@@ -2724,7 +2725,7 @@ fn world_chain_binary() -> Result<PathBuf> {
     }
 
     bail!(
-        "failed to find native world-chain binary; run `cargo build -p world-chain` or set WORLD_CHAIN_BIN"
+        "failed to find native world-chain binary; run `just build-world-chain-bin` or set WORLD_CHAIN_BIN"
     );
 }
 

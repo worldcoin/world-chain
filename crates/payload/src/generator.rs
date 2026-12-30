@@ -8,6 +8,7 @@ use alloy_primitives::B256;
 use reth_basic_payload_builder::{
     HeaderForPayload, PayloadBuilder, PayloadConfig, PayloadState, PayloadTaskGuard, PrecachedState,
 };
+use reth_evm::cached::CachedReads;
 use reth_optimism_node::OpBuiltPayload;
 use reth_optimism_payload_builder::OpPayloadAttrs;
 use reth_payload_builder::{BuildNewPayload, PayloadId, PayloadJobGenerator};
@@ -16,20 +17,19 @@ use reth_primitives_traits::NodePrimitives;
 use reth_provider::{
     BlockReaderIdExt, CanonStateNotification, ChainSpecProvider, StateProviderFactory,
 };
-use reth_revm::cached::CachedReads;
 use reth_tasks::Runtime;
-use tokio::runtime::Handle;
+use tokio::{
+    sync::Semaphore,
+    time::{Instant, timeout_at},
+};
 use tracing::{debug, warn};
 use world_chain_chainspec::WorldChainSpec;
 use world_chain_p2p::protocol::handler::FlashblocksHandle;
 use world_chain_primitives::{
-    access_list::FlashblockAccessList,
-    ed25519_dalek::SigningKey,
-    p2p::Authorization,
-    payload_id::{force_op_payload_id_v3, payload_id_with_version},
+    ed25519_dalek::SigningKey, p2p::Authorization, payload_id::force_op_payload_id_v3,
 };
 
-use crate::job::{CommittedPayloadState, FlashblocksPayloadJob};
+use crate::job::{CommittedPayloadState, ExecutedPrefix, FlashblocksPayloadJob};
 use world_chain_builder::{
     signing_deadline::SigningDeadlines, traits::payload_builder::FlashblockPayloadBuilder,
 };
@@ -50,8 +50,6 @@ pub struct FlashblocksPayloadJobGenerator<Client, Builder> {
     builder: Builder,
     /// Stored `cached_reads` for new payload jobs.
     pre_cached: Option<PrecachedState>,
-    /// The cached authorizations for payload ids.
-    authorizations: tokio::sync::watch::Receiver<Option<Authorization>>,
     /// An optional signing key used to override authorizations.
     override_authorizer_sk: Option<SigningKey>,
     /// Whether to publish payloads even when no authorization has been received.
@@ -62,6 +60,7 @@ pub struct FlashblocksPayloadJobGenerator<Client, Builder> {
     flashblocks_state: FlashblocksExecutionCoordinator,
     signing_deadlines: Option<SigningDeadlines>,
     grant_signer: Option<world_chain_signer::GrantSigner>,
+    fallback_build_slot: Arc<Semaphore>,
 }
 
 impl<Client, Builder> FlashblocksPayloadJobGenerator<Client, Builder> {
@@ -74,7 +73,6 @@ impl<Client, Builder> FlashblocksPayloadJobGenerator<Client, Builder> {
         config: FlashblocksJobGeneratorConfig,
         builder: Builder,
         p2p_handler: FlashblocksHandle,
-        auth_rx: tokio::sync::watch::Receiver<Option<Authorization>>,
         override_authorizer_sk: Option<SigningKey>,
         force_publish: bool,
         flashblocks_state: FlashblocksExecutionCoordinator,
@@ -87,9 +85,9 @@ impl<Client, Builder> FlashblocksPayloadJobGenerator<Client, Builder> {
             flashblocks_state,
             pre_cached: None,
             p2p_handler,
-            authorizations: auth_rx,
             signing_deadlines: None,
             grant_signer: None,
+            fallback_build_slot: Arc::new(Semaphore::new(1)),
             override_authorizer_sk,
             force_publish,
         }
@@ -185,6 +183,7 @@ where
         let config = PayloadConfig::new(Arc::new(parent_header.clone()), input.attributes, id);
 
         let timestamp = config.attributes.timestamp();
+        let abandoned = self.p2p_handler.is_abandoned_local_slot(timestamp);
         let until = self.job_deadline(timestamp);
         if let Some(deadlines) = &self.signing_deadlines {
             let lease = deadlines
@@ -202,51 +201,13 @@ where
 
         let payload_task_guard = PayloadTaskGuard::new(self.config.max_payload_tasks);
 
-        let maybe_pre_state = self.check_for_pre_state(id)?;
-
-        let payload_id = config.payload_id();
-        let mut authorization = self.authorizations.clone();
-
-        let pending = async move {
-            debug!(
-                target: "flashblocks::payload_builder",
-                payload_id = %payload_id,
-                "Waiting for authorization for payload",
-            );
-
-            // We wait for a change to avoid skipping on initialization
-            authorization
-                .changed()
-                .await
-                .map_err(PayloadBuilderError::other)?;
-
-            // Wait for either an authorization which matches our payload id or for a negative authorization
-            Result::<_, PayloadBuilderError>::Ok(
-                *authorization
-                    .wait_for(|a| match a {
-                        Some(auth) => {
-                            // TODO: FIXME: Change Payload ID to be derived from Engine API Message Version
-                            if auth.payload_id == payload_id_with_version(payload_id, 4)
-                                || auth.payload_id == payload_id_with_version(payload_id, 3)
-                            {
-                                true
-                            } else {
-                                warn!(
-                                    target: "flashblocks::payload_builder",
-                                    payload_id = %payload_id,
-                                    received_payload_id = %auth.payload_id,
-                                    "Received authorization for different payload, ignoring",
-                                );
-                                false
-                            }
-                        }
-                        None => true,
-                    })
-                    .await
-                    .map_err(PayloadBuilderError::other)?,
-            )
+        let maybe_pre_state = if abandoned {
+            None
+        } else {
+            executed_prefix(&self.flashblocks_state, id, parent_header.hash(), None)?
         };
 
+        let payload_id = config.payload_id();
         let remote_grant = self.grant_signer.is_some();
         let pending_grant = if let Some(signer) = &self.grant_signer
             && !config.attributes.no_tx_pool.unwrap_or(false)
@@ -274,14 +235,9 @@ where
         } else {
             None
         };
-        let authorization = if remote_grant {
-            None
-        } else if self.p2p_handler.can_publish() {
-            tokio::task::block_in_place(|| {
-                let handle = Handle::current();
-                handle.block_on(tokio::time::timeout_at(until, pending))
-            })
-            .map_err(PayloadBuilderError::other)??
+        let authorization = if !remote_grant && !abandoned && self.p2p_handler.can_publish() {
+            self.p2p_handler
+                .take_build_authorization(payload_id, timestamp)
         } else {
             None
         };
@@ -328,7 +284,7 @@ where
             None
         };
 
-        // Extract pre-built payload from the p2p handler and the latest flashblock index if available
+        // Use the last executed prefix as a starting point for local execution.
         let (pre_state, index, access_list) = maybe_pre_state
             .map(|(pre_state, index, access_list)| (Some(pre_state), index, access_list))
             .unwrap_or((None, 0, None));
@@ -339,13 +295,12 @@ where
             CommittedPayloadState::Empty
         };
 
-        let best_payload = if committed_payload.is_frozen() {
+        let best_payload = if let Some(payload) = committed_payload.clone_payload() {
             (
-                PayloadState::Frozen(committed_payload.clone_payload().unwrap()),
+                PayloadState::Best(payload),
                 committed_payload
                     .access_list()
-                    .cloned()
-                    .map(|a| a.access_list),
+                    .map(|data| data.access_list.clone()),
             )
         } else {
             (PayloadState::Missing, None)
@@ -353,6 +308,8 @@ where
 
         let mut job = FlashblocksPayloadJob {
             config,
+            pending_prefix: None,
+            prefix_wait_until: None,
             pending_grant,
             _publishing_lease: publishing_lease,
             pending_publication: None,
@@ -362,11 +319,14 @@ where
             committed_payload,
             flashblock_interval: self.config.interval,
             flashblock_deadline,
+            publication_due: false,
             recommit_interval,
             best_payload,
             pending_block: None,
             cached_reads,
             payload_task_guard,
+            reverted_pbh: Default::default(),
+            fallback_build_slot: self.fallback_build_slot.clone(),
             builder: self.builder.clone(),
             authorization,
             p2p_handler: self.p2p_handler.clone(),
@@ -409,62 +369,84 @@ where
     }
 }
 
-impl<Builder, Client> FlashblocksPayloadJobGenerator<Client, Builder>
-where
-    Builder: PayloadBuilder<BuiltPayload = OpBuiltPayload>,
-{
-    /// Check for any existing flashblock for the same payload id exists, and if so
-    /// reduces all existing flashblocks into a payload, returning the payload and the
-    /// next flashblock index to build on top of.
-    fn check_for_pre_state(
-        &self,
-        id: PayloadId,
-    ) -> Result<
-        Option<(Builder::BuiltPayload, u64, Option<FlashblockAccessList>)>,
-        PayloadBuilderError,
-    > {
-        let CoordinatorSnapshot {
-            latest_payload: payload,
-            flashblocks,
-        } = self.flashblocks_state.snapshot();
+fn executed_prefix(
+    coordinator: &FlashblocksExecutionCoordinator,
+    id: PayloadId,
+    parent: B256,
+    expected: Option<(u64, B256)>,
+) -> Result<Option<ExecutedPrefix>, PayloadBuilderError> {
+    let CoordinatorSnapshot {
+        latest_payload: payload,
+        flashblocks,
+    } = coordinator.snapshot();
 
-        let Some((latest, _)) = payload.filter(|latest| latest.0.id() == id) else {
-            return Ok(None);
-        };
+    let Some((latest, index)) = payload.filter(|(latest, index)| {
+        latest.id() == id
+            && latest.block().parent_hash == parent
+            && expected.is_none_or(|(expected_index, hash)| {
+                *index == expected_index && latest.block().hash() == hash
+            })
+    }) else {
+        return Ok(None);
+    };
 
-        let payload_hash = latest.block().hash();
-
-        // treat this as fatal as this should never hit.
-        let executed_pos = flashblocks
-            .flashblocks()
-            .iter()
-            .position(|fb| fb.diff().block_hash == payload_hash)
-            .ok_or_else(|| {
-                PayloadBuilderError::Other(
-                    eyre!("No flashblock matching payload hash {payload_hash}").into(),
-                )
-            })?;
-
-        let composed_flashblock = Flashblock::reduce(Flashblocks(
-            flashblocks.flashblocks()[..=executed_pos].to_vec(),
-        ))
-        .map_err(|e| {
-            PayloadBuilderError::Other(eyre!("Failed to reduce flashblocks: {}", e).into())
-        })?;
-
-        // If we have a pre-confirmed state, we can use it to build the payload
-        debug!(target: "flashblocks::payload_builder", payload_id = %id, "Using pre-confirmed state for payload");
-
-        Ok(Some((
-            latest,
-            composed_flashblock.flashblock().index + 1,
-            composed_flashblock
-                .diff()
-                .access_list_data
-                .as_ref()
-                .map(|d| d.access_list.clone()),
-        )))
+    let payload_hash = latest.block().hash();
+    let executed_pos = usize::try_from(index).map_err(PayloadBuilderError::other)?;
+    if flashblocks
+        .flashblocks()
+        .get(executed_pos)
+        .is_none_or(|frame| frame.diff().block_hash != payload_hash)
+    {
+        return Err(PayloadBuilderError::Other(
+            eyre!("No flashblock matching payload hash {payload_hash} at index {index}").into(),
+        ));
     }
+
+    let composed_flashblock = Flashblock::reduce(Flashblocks(
+        flashblocks.flashblocks()[..=executed_pos].to_vec(),
+    ))
+    .map_err(|e| PayloadBuilderError::Other(eyre!("Failed to reduce flashblocks: {}", e).into()))?;
+
+    // If we have a pre-confirmed state, we can use it to build the payload
+    debug!(target: "flashblocks::payload_builder", payload_id = %id, "Using pre-confirmed state for payload");
+
+    Ok(Some((
+        latest,
+        composed_flashblock.flashblock().index + 1,
+        composed_flashblock
+            .diff()
+            .access_list_data
+            .as_ref()
+            .map(|d| d.access_list.clone()),
+    )))
+}
+
+pub(crate) async fn await_executed_prefix(
+    coordinator: FlashblocksExecutionCoordinator,
+    p2p: FlashblocksHandle,
+    id: PayloadId,
+    timestamp: u64,
+    parent: B256,
+    until: Instant,
+) -> Result<Option<ExecutedPrefix>, PayloadBuilderError> {
+    let mut progress = coordinator.pending_block();
+    timeout_at(until, async {
+        loop {
+            let Some((index, hash)) = p2p.received_prefix_head(id, timestamp) else {
+                return Ok(None);
+            };
+            if let Some(prefix) = executed_prefix(&coordinator, id, parent, Some((index, hash)))?
+                && p2p.received_prefix_head(id, timestamp) == Some((index, hash))
+            {
+                return Ok(Some(prefix));
+            }
+            if progress.changed().await.is_err() {
+                return Err(PayloadBuilderError::ChannelClosed);
+            }
+        }
+    })
+    .await
+    .unwrap_or(Ok(None))
 }
 
 /// Settings for the [`FlashblockJobGenerator`]
@@ -530,4 +512,129 @@ fn duration_until(unix_timestamp_secs: u64) -> Duration {
         .unwrap_or_default();
     let timestamp = Duration::from_secs(unix_timestamp_secs);
     timestamp.saturating_sub(unix_now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use world_chain_primitives::{
+        p2p::AuthorizedPayload,
+        primitives::{ExecutionPayloadBaseV1, FlashblocksPayloadV1},
+    };
+
+    #[tokio::test]
+    async fn catchup_resumes_from_the_exact_executed_prefix_with_its_access_list() {
+        use world_chain_test_utils::builder::{
+            BenchProvider, CHAIN_SPEC, EVM_CONFIG, build_flashblock_sequence_fixture_eth_transfers,
+        };
+        use world_chain_validator::{
+            coordinator::process_flashblock,
+            flashblock_validation_metrics::FlashblockValidationMetrics,
+        };
+
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let p2p = FlashblocksHandle::new(key.verifying_key(), Some(key.clone()));
+        let (pending, _) = tokio::sync::watch::channel(None);
+        let coordinator = FlashblocksExecutionCoordinator::new(p2p.clone(), pending.clone());
+        let frames = build_flashblock_sequence_fixture_eth_transfers(2, 1, true);
+        let base = frames[0].base.as_ref().unwrap();
+        let parent = base.parent_hash;
+        let timestamp = base.timestamp;
+        let id = frames[0].payload_id;
+        let grant = Authorization::new(id, timestamp, &key, key.verifying_key());
+        p2p.start_publishing(grant).unwrap();
+        p2p.publish_new(AuthorizedPayload::new(&key, grant, frames[0].clone()))
+            .unwrap();
+        let expected = frames[1].diff.block_hash;
+
+        let mut catchup = std::pin::pin!(await_executed_prefix(
+            coordinator.clone(),
+            p2p.clone(),
+            id,
+            timestamp,
+            parent,
+            Instant::now() + Duration::from_secs(2),
+        ));
+        assert!(futures::poll!(&mut catchup).is_pending());
+        p2p.publish_new(AuthorizedPayload::new(&key, grant, frames[1].clone()))
+            .unwrap();
+        assert_eq!(p2p.received_prefix_head(id, timestamp), Some((1, expected)));
+
+        let provider = BenchProvider::new();
+        let metrics = Arc::new(FlashblockValidationMetrics::default());
+        let composed = Flashblock::reduce(Flashblocks(
+            frames
+                .iter()
+                .map(|frame| Flashblock {
+                    flashblock: frame.clone(),
+                })
+                .collect(),
+        ))
+        .unwrap();
+        let expected_access_list = &composed
+            .diff()
+            .access_list_data
+            .as_ref()
+            .unwrap()
+            .access_list;
+        for (index, frame) in frames.into_iter().enumerate() {
+            process_flashblock(
+                provider.clone(),
+                &EVM_CONFIG,
+                &coordinator,
+                CHAIN_SPEC.clone(),
+                frame,
+                pending.clone(),
+                metrics.clone(),
+            )
+            .unwrap();
+            if index == 0 {
+                assert!(futures::poll!(&mut catchup).is_pending());
+            }
+        }
+        let (payload, index, access_list) = catchup.await.unwrap().unwrap();
+        assert_eq!(payload.block().hash(), expected);
+        assert_eq!(index, 2);
+        assert_eq!(access_list.as_ref(), Some(expected_access_list));
+    }
+
+    #[tokio::test]
+    async fn an_unexecuted_received_prefix_does_not_extend_the_publication_wait() {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let p2p = FlashblocksHandle::new(key.verifying_key(), Some(key.clone()));
+        let (pending, _) = tokio::sync::watch::channel(None);
+        let coordinator = FlashblocksExecutionCoordinator::new(p2p.clone(), pending);
+        let id = PayloadId::new([1; 8]);
+        let parent = B256::repeat_byte(2);
+        let timestamp = 1;
+        let grant = Authorization::new(id, timestamp, &key, key.verifying_key());
+        p2p.start_publishing(grant).unwrap();
+        let mut frame = FlashblocksPayloadV1 {
+            payload_id: id,
+            base: Some(ExecutionPayloadBaseV1 {
+                parent_hash: parent,
+                timestamp,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        frame.diff.block_hash = B256::repeat_byte(3);
+        p2p.publish_new(AuthorizedPayload::new(&key, grant, frame))
+            .unwrap();
+        assert_eq!(
+            p2p.received_prefix_head(id, timestamp),
+            Some((0, B256::repeat_byte(3)))
+        );
+
+        let until = Instant::now() + Duration::from_millis(20);
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            await_executed_prefix(coordinator, p2p, id, timestamp, parent, until),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(Instant::now() >= until);
+        assert!(result.is_none());
+    }
 }

@@ -19,10 +19,10 @@ use world_chain_builder::{
 };
 use world_chain_chainspec::WorldChainSpec;
 use world_chain_p2p::protocol::handler::FlashblocksHandle;
-use world_chain_payload::generator::{
-    FlashblocksJobGeneratorConfig, FlashblocksPayloadJobGenerator,
+use world_chain_payload::{
+    derived_retry::{DerivedPayloadControls, DerivedPayloadGenerator},
+    generator::{FlashblocksJobGeneratorConfig, FlashblocksPayloadJobGenerator},
 };
-use world_chain_primitives::p2p::Authorization;
 use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
 
 /// Basic payload service builder that spawns a [`BasicPayloadJobGenerator`]
@@ -31,22 +31,21 @@ pub struct FlashblocksPayloadServiceBuilder<PB> {
     pb: PB,
     p2p_handler: Option<FlashblocksHandle>,
     flashblocks_state: Option<FlashblocksExecutionCoordinator>,
-    authorizations_rx: Option<tokio::sync::watch::Receiver<Option<Authorization>>>,
     override_authorizer_sk: Option<SigningKey>,
     force_publish: bool,
     interval: Duration,
     recommitment_interval: Duration,
     signing_deadlines: Option<SigningDeadlines>,
     grant_signer: Option<world_chain_signer::GrantSigner>,
+    derived_payloads: DerivedPayloadControls,
 }
 
 impl<PB> FlashblocksPayloadServiceBuilder<PB> {
     /// Create a new [`FlashblocksPayloadServiceBuilder`].
-    pub const fn new(
+    pub fn new(
         pb: PB,
         p2p_handler: Option<FlashblocksHandle>,
         flashblocks_state: Option<FlashblocksExecutionCoordinator>,
-        authorizations_rx: Option<tokio::sync::watch::Receiver<Option<Authorization>>>,
         override_authorizer_sk: Option<SigningKey>,
         force_publish: bool,
         interval: Duration,
@@ -56,13 +55,13 @@ impl<PB> FlashblocksPayloadServiceBuilder<PB> {
             pb,
             p2p_handler,
             flashblocks_state,
-            authorizations_rx,
             override_authorizer_sk,
             force_publish,
             interval,
             recommitment_interval,
             signing_deadlines: None,
             grant_signer: None,
+            derived_payloads: DerivedPayloadControls::default(),
         }
     }
 
@@ -73,6 +72,11 @@ impl<PB> FlashblocksPayloadServiceBuilder<PB> {
 
     pub fn with_grant_signer(mut self, signer: Option<world_chain_signer::GrantSigner>) -> Self {
         self.grant_signer = signer;
+        self
+    }
+
+    pub(crate) fn with_derived_payloads(mut self, controls: DerivedPayloadControls) -> Self {
+        self.derived_payloads = controls;
         self
     }
 }
@@ -114,11 +118,9 @@ where
             .deadline(conf.deadline)
             .max_payload_tasks(conf.max_payload_tasks);
 
-        if let (Some(p2p_handler), Some(authorizations_rx), Some(flashblocks_state)) = (
-            self.p2p_handler,
-            self.authorizations_rx,
-            self.flashblocks_state,
-        ) {
+        if let (Some(p2p_handler), Some(flashblocks_state)) =
+            (self.p2p_handler, self.flashblocks_state)
+        {
             // flashblocks enabled
             let payload_generator = FlashblocksPayloadJobGenerator::with_builder(
                 ctx.provider().clone(),
@@ -126,7 +128,6 @@ where
                 payload_job_config,
                 payload_builder,
                 p2p_handler,
-                authorizations_rx.clone(),
                 self.override_authorizer_sk,
                 self.force_publish,
                 flashblocks_state.clone(),
@@ -135,7 +136,12 @@ where
             .with_grant_signer(self.grant_signer);
 
             let (payload_service, payload_service_handle) = PayloadBuilderService::new(
-                payload_generator,
+                DerivedPayloadGenerator::new(
+                    payload_generator,
+                    conf.deadline,
+                    self.recommitment_interval,
+                    self.derived_payloads,
+                ),
                 ctx.provider().canonical_state_stream(),
             );
 
@@ -152,6 +158,7 @@ where
                 .interval(conf.interval)
                 .deadline(conf.deadline)
                 .max_payload_tasks(conf.max_payload_tasks);
+            let basic_pbh_jobs = payload_builder.basic_pbh_jobs();
 
             let payload_generator = BasicPayloadJobGenerator::with_builder(
                 ctx.provider().clone(),
@@ -163,9 +170,15 @@ where
                 payload_generator,
                 self.signing_deadlines,
                 conf.deadline,
+                basic_pbh_jobs,
             );
             let (payload_service, payload_service_handle) = PayloadBuilderService::new(
-                payload_generator,
+                DerivedPayloadGenerator::new(
+                    payload_generator,
+                    conf.deadline,
+                    conf.interval,
+                    self.derived_payloads,
+                ),
                 ctx.provider().canonical_state_stream(),
             );
 

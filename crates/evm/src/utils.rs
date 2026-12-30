@@ -1,13 +1,13 @@
 use alloy_eips::Encodable2718;
-use op_revm::estimate_tx_compressed_size;
-use reth_optimism_payload_builder::config::OpBuilderConfig;
-use revm_database::{
-    AccountStatus, BundleState, CacheState,
-    states::{
-        CacheAccount,
-        reverts::{AccountInfoRevert, Reverts},
+use evm2::{
+    block::{
+        BundleSource,
+        bundle_state::{AccountInfoRevert, BundleState, RevertToSlot, Reverts},
     },
+    evm::CacheDB,
 };
+use op_evm2::transaction::estimate_tx_compressed_size;
+use reth_optimism_payload_builder::config::OpBuilderConfig;
 use std::collections::{HashMap, hash_map::Entry};
 
 /// Flattens a multi-transition [`Reverts`] into a single transition, merging per-account data.
@@ -28,14 +28,15 @@ pub fn flatten_reverts(reverts: &Reverts) -> Reverts {
             Entry::Occupied(mut o) => {
                 let entry = o.get_mut();
 
-                // Always OR wipe_storage (if any transition wiped storage, the block-level revert
-                // must reflect it).
-                entry.wipe_storage |= acc_revert.wipe_storage;
-
-                // Merge storage: keep earliest revert-to value per slot.
+                // A slot first written after a wipe has no known value in the parent state.
                 for (slot, revert_to) in &acc_revert.storage {
-                    entry.storage.entry(*slot).or_insert(*revert_to);
+                    entry.storage.entry(*slot).or_insert(if entry.wipe_storage {
+                        RevertToSlot::Destroyed
+                    } else {
+                        *revert_to
+                    });
                 }
+                entry.wipe_storage |= acc_revert.wipe_storage;
 
                 // Merge account-info revert: keep earliest non-DoNothing.
                 if matches!(entry.account, AccountInfoRevert::DoNothing)
@@ -54,29 +55,11 @@ pub fn flatten_reverts(reverts: &Reverts) -> Reverts {
     Reverts::new(vec![flattened])
 }
 
-/// Converts a previously committed flashblock bundle into an execution cache prestate.
-///
-/// The new flashblock should produce its own fresh [`BundleState`]. Once execution finishes,
-/// compose that bundle with the committed one through [`BundleState::extend`].
-pub fn cache_prestate_from_bundle(bundle: &BundleState) -> CacheState {
-    CacheState {
-        accounts: bundle
-            .state
-            .iter()
-            .map(|(address, account)| {
-                let mut cached = CacheAccount::from(account);
-                // Destruction is already recorded in the committed bundle. Carrying it into a
-                // fresh fragment makes `extend` replace storage with that fragment's sparse writes.
-                // InMemoryChange still treats missing slots as zero; a new destruction is tracked
-                // normally by revm.
-                if cached.status == AccountStatus::DestroyedChanged {
-                    cached.status = AccountStatus::InMemoryChange;
-                }
-                (*address, cached)
-            })
-            .collect(),
-        contracts: bundle.contracts.clone(),
-    }
+/// Applies a previously committed Flashblock bundle as the fragment's starting state.
+pub fn cache_prestate_from_bundle<DB>(db: DB, bundle: &BundleState) -> CacheDB<DB> {
+    let mut db = CacheDB::new(db);
+    db.commit_source(&BundleSource(bundle));
+    db
 }
 
 /// Appends a newly executed flashblock bundle to the already committed bundle.
@@ -87,6 +70,16 @@ pub fn extend_flashblock_bundle(
     let mut bundle = committed_bundle.clone();
     bundle.extend(next_bundle);
     bundle.reverts = flatten_reverts(&bundle.reverts);
+    for (address, revert) in bundle.reverts.iter_mut().flatten() {
+        if revert.wipe_storage
+            && let Some(account) = bundle.state.get(address)
+        {
+            // A wiped parent slot with no final write is restored from the database.
+            revert.storage.retain(|slot, value| {
+                *value != RevertToSlot::Destroyed || account.storage.contains_key(slot)
+            });
+        }
+    }
     bundle
 }
 
@@ -111,18 +104,18 @@ pub fn estimated_da_size_bytes(tx: &impl Encodable2718) -> u64 {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{Address, U256};
-    use reth_trie_common::{HashedPostState, KeccakKeyHasher};
-    use revm::{
-        Database, DatabaseCommit,
-        database::{
-            AccountRevert, AccountStatus, RevertToSlot, State,
-            states::{
-                bundle_state::BundleRetention,
-                reverts::{AccountInfoRevert, Reverts},
+    use evm2::{
+        block::{
+            BlockState, TransactionChanges,
+            bundle_state::{
+                AccountInfoRevert, AccountRevert, AccountStatus, RevertToSlot, Reverts,
             },
         },
-        state::{Account, AccountInfo, EvmStorageSlot},
+        evm::{
+            AccountChangeRef, AccountInfo, DynDatabase, EmptyDB, StateChangeSink, StorageChange,
+        },
     };
+    use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 
     use crate::utils::{
         cache_prestate_from_bundle, effective_gas_limit, extend_flashblock_bundle, flatten_reverts,
@@ -133,84 +126,116 @@ mod tests {
     #[test]
     fn recreated_account_across_flashblocks_matches_serial_state() {
         let address = Address::with_last_byte(1);
-        let mut state = State::builder().with_bundle_update().build();
-        // Prefunding prevents revm from eliding the first creation and destruction as a no-op.
-        state.insert_account(
-            address,
-            AccountInfo {
-                balance: U256::from(1),
-                ..Default::default()
-            },
-        );
-
-        // EVM outputs for create-and-destroy, then recreation in another transaction.
-        let mut destroyed = Account::default();
-        destroyed.mark_touch();
-        destroyed.mark_selfdestruct();
-        state.commit([(address, destroyed.clone())].into_iter().collect());
-
-        let info = AccountInfo {
+        let original = AccountInfo {
+            balance: U256::from(1),
+            ..Default::default()
+        };
+        let recreated = AccountInfo {
             nonce: 1,
             ..Default::default()
         };
-        let mut recreated = Account::from(info.clone());
-        recreated.mark_touch();
-        recreated.mark_created();
-        recreated.storage.insert(
-            U256::ZERO,
-            EvmStorageSlot::new_changed(U256::ZERO, U256::from(1), Default::default()),
-        );
-        state.commit([(address, recreated)].into_iter().collect());
-        state.merge_transitions(BundleRetention::Reverts);
-        let committed = state.take_bundle();
+        let mut destroyed = TransactionChanges::default();
+        destroyed
+            .account(AccountChangeRef {
+                address,
+                original: Some(&original),
+                current: None,
+                created: false,
+                selfdestructed: true,
+            })
+            .unwrap();
+        let mut created = TransactionChanges::default();
+        created.storage_wipe(address).unwrap();
+        created
+            .storage(StorageChange {
+                address,
+                key: U256::ZERO,
+                original: U256::ZERO,
+                current: U256::from(1),
+            })
+            .unwrap();
+        created
+            .account(AccountChangeRef {
+                address,
+                original: None,
+                current: Some(&recreated),
+                created: true,
+                selfdestructed: false,
+            })
+            .unwrap();
+        let mut prefix = BlockState::new();
+        prefix.commit(&destroyed);
+        prefix.commit(&created);
+        let committed = prefix.into_bundle();
         assert_eq!(
             committed.state[&address].status,
             AccountStatus::DestroyedChanged
         );
 
-        // Neither update includes slot 0, so merging must preserve its committed value.
-        let mut sparse_write = Account::from(info.clone());
-        sparse_write.mark_touch();
-        sparse_write.storage.insert(
-            U256::from(1),
-            EvmStorageSlot::new_changed(U256::ZERO, U256::from(7), Default::default()),
+        let mut parent = evm2::evm::CacheDB::new(EmptyDB::default());
+        parent.insert_account_storage(&address, &U256::from(2), &U256::from(99));
+        let mut fragment_db = cache_prestate_from_bundle(parent, &committed);
+        assert_eq!(
+            fragment_db.get_storage(&address, &U256::from(2)).unwrap(),
+            U256::ZERO
         );
-        let mut balance_only = Account::from(info);
-        balance_only.mark_touch();
-        balance_only.info.balance = U256::from(2);
 
-        for update in [sparse_write, balance_only, destroyed] {
-            // A fresh destruction is the control case: it must still clear slot 0.
-            let is_destroyed = update.is_selfdestructed();
-            // Serial processing carries the whole bundle; a flashblock starts from its cache.
-            let mut serial = State::builder()
-                .with_bundle_prestate(committed.clone())
-                .with_bundle_update()
-                .build();
-            let mut fragment = State::builder()
-                .with_cached_prestate(cache_prestate_from_bundle(&committed))
-                .with_bundle_update()
-                .build();
-            for state in [&mut serial, &mut fragment] {
-                state.basic(address).unwrap();
-                // Missing storage must not fall through to the parent database.
-                assert_eq!(state.storage(address, U256::from(2)).unwrap(), U256::ZERO);
-                state.commit([(address, update.clone())].into_iter().collect());
-                state.merge_transitions(BundleRetention::Reverts);
-            }
-
-            let composed = extend_flashblock_bundle(&committed, fragment.take_bundle());
-            let mut expected = serial.take_bundle();
-            expected.reverts = flatten_reverts(&expected.reverts);
-            // Compare the retained slot, trie inputs, and rollback data with serial processing.
-            assert_eq!(
-                composed.storage(&address, U256::ZERO),
-                Some(if is_destroyed {
-                    U256::ZERO
-                } else {
-                    U256::from(1)
-                }),
-            );
+        let mut sparse_write = TransactionChanges::default();
+        sparse_write
+            .account(AccountChangeRef {
+                address,
+                original: Some(&recreated),
+                current: Some(&recreated),
+                created: false,
+                selfdestructed: false,
+            })
+            .unwrap();
+        sparse_write
+            .storage(StorageChange {
+                address,
+                key: U256::from(1),
+                original: U256::ZERO,
+                current: U256::from(7),
+            })
+            .unwrap();
+        let mut balance_only = TransactionChanges::default();
+        let paid = AccountInfo {
+            balance: U256::from(2),
+            ..recreated.clone()
+        };
+        balance_only
+            .account(AccountChangeRef {
+                address,
+                original: Some(&recreated),
+                current: Some(&paid),
+                created: false,
+                selfdestructed: false,
+            })
+            .unwrap();
+        let mut destroyed_again = TransactionChanges::default();
+        destroyed_again
+            .account(AccountChangeRef {
+                address,
+                original: Some(&recreated),
+                current: None,
+                created: false,
+                selfdestructed: true,
+            })
+            .unwrap();
+        for (update, expected_slot) in [
+            (sparse_write, U256::from(1)),
+            (balance_only, U256::from(1)),
+            (destroyed_again, U256::ZERO),
+        ] {
+            let mut fragment = BlockState::new();
+            fragment.commit(&update);
+            let composed = extend_flashblock_bundle(&committed, fragment.into_bundle());
+            let mut serial = BlockState::new();
+            serial.commit(&destroyed);
+            serial.commit(&created);
+            serial.commit(&update);
+            let expected = serial.into_bundle();
+            assert_eq!(composed.storage(&address, U256::ZERO), Some(expected_slot));
             assert_eq!(
                 HashedPostState::from_bundle_state::<KeccakKeyHasher>(composed.state.iter()),
                 HashedPostState::from_bundle_state::<KeccakKeyHasher>(expected.state.iter()),

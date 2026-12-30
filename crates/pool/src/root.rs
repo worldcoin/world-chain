@@ -1,291 +1,129 @@
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashSet;
 
-use alloy_consensus::{BlockHeader, Sealable};
-use alloy_primitives::{Address, U256};
-use parking_lot::RwLock;
-use reth_primitives_traits::{Block, SealedBlock};
-use reth_provider::{BlockReaderIdExt, StateProviderFactory};
-
+use alloy_consensus::BlockHeader;
+use alloy_primitives::{Address, B256, U256, keccak256};
+use reth_provider::{BlockReaderIdExt, ProviderError, StateProviderFactory};
 use semaphore_rs::Field;
 
-use super::error::WorldChainTransactionPoolError;
-
-/// The slot of the `_latestRoot` in the
-///
-/// [WorldID contract](https://github.com/worldcoin/world-id-state-bridge/blob/729d2346a3bb6bac003284bdcefc0cf12ece3f7d/src/abstract/WorldIDBridge.sol#L30)
+/// Solidity storage in the supported bridged World ID contract.
+const ROOT_HISTORY_EXPIRY_SLOT: U256 = U256::ZERO;
 pub const LATEST_ROOT_SLOT: U256 = U256::from_limbs([1, 0, 0, 0]);
-/// Root Expiration Period
-pub const ROOT_EXPIRATION_WINDOW: u64 = 60 * 60 * 24 * 7; // 1 Week
+const ROOT_HISTORY_SLOT: U256 = U256::from_limbs([2, 0, 0, 0]);
 
-/// A provider for managing and validating World Chain roots.
+fn root_history_key(root: Field) -> B256 {
+    let mut slot = [0; 64];
+    slot[..32].copy_from_slice(&root.to_be_bytes::<32>());
+    slot[32..].copy_from_slice(&ROOT_HISTORY_SLOT.to_be_bytes::<32>());
+    keccak256(slot)
+}
+
+/// Validates roots against a single canonical state snapshot for each PBH bundle.
 #[derive(Debug, Clone)]
-pub struct RootProvider<Client>
-where
-    Client: StateProviderFactory + BlockReaderIdExt,
-{
-    /// Address of the WorldID contract
-    world_id: Address,
-    /// The client used to aquire account state from the database.
+pub struct WorldChainRootValidator<Client> {
     client: Client,
-    /// A map of valid roots to the timestamp when they were last observed.
-    valid_roots: HashMap<Field, u64>,
-    /// The timestamp of the latest valid root.
-    latest_valid_timestamp: u64,
-}
-
-/// TODO: Think through reorg scenarios
-impl<Client> RootProvider<Client>
-where
-    Client: StateProviderFactory + BlockReaderIdExt,
-{
-    /// Creates a new [`RootProvider`] instance.
-    ///
-    /// # Arguments
-    ///
-    /// * `client` - The client used to aquire account state from the database.
-    pub fn new(client: Client, world_id: Address) -> Result<Self, WorldChainTransactionPoolError> {
-        let mut this = Self {
-            client,
-            world_id,
-            valid_roots: HashMap::new(),
-            latest_valid_timestamp: 0,
-        };
-
-        // If we have a state provider, we can try to load the latest root from the state.
-        if let Ok(latest) = this.client.last_block_number() {
-            let block = this.client.block(latest.into())?;
-            if let Some(block) = block
-                && let Ok(state) = this.client.state_by_block_hash(block.header().hash_slow())
-                && let Ok(Some(latest_root)) = state.storage(this.world_id, LATEST_ROOT_SLOT.into())
-            {
-                let timestamp = block.header().timestamp();
-                this.latest_valid_timestamp = timestamp;
-                this.valid_roots.insert(latest_root, timestamp);
-            }
-        }
-        Ok(this)
-    }
-
-    /// Commits any changes to the state.
-    ///
-    /// # Arguments
-    ///
-    /// * `block` - The new block to be committed.
-    fn on_new_block<B>(
-        &mut self,
-        block: &SealedBlock<B>,
-    ) -> Result<(), WorldChainTransactionPoolError>
-    where
-        B: reth_primitives_traits::Block,
-    {
-        let state = self
-            .client
-            .state_by_block_hash(block.hash())
-            .map_err(WorldChainTransactionPoolError::Provider)?;
-        let root = state
-            .storage(self.world_id, LATEST_ROOT_SLOT.into())
-            .map_err(WorldChainTransactionPoolError::Provider)?;
-        self.latest_valid_timestamp = block.timestamp();
-        if let Some(root) = root {
-            self.valid_roots.insert(root, block.timestamp());
-        }
-
-        self.prune_invalid();
-
-        Ok(())
-    }
-
-    /// Prunes all roots from the cache that are not within the expiration window.
-    fn prune_invalid(&mut self) {
-        if self.latest_valid_timestamp > ROOT_EXPIRATION_WINDOW {
-            let oldest_valid_timestamp = self.latest_valid_timestamp - ROOT_EXPIRATION_WINDOW;
-            self.valid_roots
-                .retain(|_, last_observed| *last_observed >= oldest_valid_timestamp);
-        };
-    }
-
-    /// Returns a vector of all valid roots.
-    ///
-    /// # Returns
-    ///
-    /// A `Vec<Field>` containing all valid roots.
-    fn roots(&self) -> Vec<Field> {
-        self.valid_roots.keys().copied().collect()
-    }
-
-    /// Returns whether a root is currently valid.
-    fn contains(&self, root: &Field) -> bool {
-        self.valid_roots.contains_key(root)
-    }
-}
-
-/// A validator for World Chain roots.
-#[derive(Debug, Clone)]
-pub struct WorldChainRootValidator<Client>
-where
-    Client: StateProviderFactory + BlockReaderIdExt,
-{
-    /// The [`RootProvider`] used for caching and managing roots.
-    cache: Arc<RwLock<RootProvider<Client>>>,
+    world_id: Address,
 }
 
 impl<Client> WorldChainRootValidator<Client>
 where
     Client: StateProviderFactory + BlockReaderIdExt,
 {
-    /// Creates a new [`WorldChainRootValidator`] instance.
-    ///
-    /// # Arguments
-    ///
-    /// * `client` - The client used for state and block operations.
-    pub fn new(client: Client, world_id: Address) -> Result<Self, WorldChainTransactionPoolError> {
-        let cache = RootProvider::new(client, world_id)?;
-
-        Ok(Self {
-            cache: Arc::new(RwLock::new(cache)),
-        })
+    pub const fn new(client: Client, world_id: Address) -> Self {
+        Self { client, world_id }
     }
 
-    /// Validates a given root.
-    ///
-    /// # Arguments
-    ///
-    /// * `root` - The root to be validated.
-    ///
-    /// # Returns
-    ///
-    /// A boolean indicating whether the root is valid.
-    pub fn validate_root(&self, root: Field) -> bool {
-        self.cache.read().contains(&root)
-    }
-
-    /// Commits a new block to the validator.
-    ///
-    /// # Arguments
-    ///
-    /// * `block` - The new block to be committed.
-    pub fn on_new_block<B>(&self, block: &SealedBlock<B>)
-    where
-        B: reth_primitives_traits::Block,
-    {
-        if let Err(e) = self.cache.write().on_new_block(block) {
-            tracing::error!("Failed to commit new block: {e}");
+    pub(crate) fn valid_roots(
+        &self,
+        roots: impl IntoIterator<Item = Field>,
+    ) -> Result<Vec<Field>, ProviderError> {
+        let hash = self.client.chain_info()?.best_hash;
+        let header = self
+            .client
+            .header(hash)?
+            .ok_or(ProviderError::BestBlockNotFound)?;
+        let state = self.client.state_by_block_hash(hash)?;
+        let latest_root = state.storage(self.world_id, LATEST_ROOT_SLOT.into())?;
+        let expiry = state
+            .storage(self.world_id, ROOT_HISTORY_EXPIRY_SLOT.into())?
+            .unwrap_or_default();
+        let now = U256::from(header.timestamp());
+        let mut valid = Vec::new();
+        // One storage lookup per distinct requested root. Canonical state handles restarts and reorgs.
+        for root in roots.into_iter().collect::<HashSet<_>>() {
+            if Some(root) == latest_root {
+                valid.push(root);
+            } else if let Some(timestamp) = state.storage(self.world_id, root_history_key(root))?
+                && !timestamp.is_zero()
+                && now.checked_sub(timestamp).is_some_and(|age| age <= expiry)
+            {
+                valid.push(root);
+            }
         }
-    }
-
-    pub fn roots(&self) -> Vec<Field> {
-        self.cache.read().roots()
+        Ok(valid)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::{Address, address};
+    use alloy_consensus::{Block, Header};
+    use alloy_primitives::address;
     use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
 
-    /// Devnet World ID for testing
-    const DEV_WORLD_ID: Address = address!("5FbDB2315678afecb367f032d93F642f64180aa3");
-
     use super::*;
-    use alloy_consensus::{Block as AlloyBlock, Header};
 
-    pub fn world_chain_root_validator() -> eyre::Result<WorldChainRootValidator<MockEthProvider>> {
-        let client = MockEthProvider::default();
-        let root_validator = WorldChainRootValidator::new(client, DEV_WORLD_ID)?;
-        Ok(root_validator)
-    }
-
-    fn add_block_with_root_with_timestamp(
-        validator: &WorldChainRootValidator<MockEthProvider>,
-        timestamp: u64,
-        root: Field,
-    ) {
-        let header = Header {
-            timestamp,
-            ..Default::default()
-        };
-
-        let block = AlloyBlock {
-            header,
-            ..Default::default()
-        };
-        validator.cache.read().client().add_account(
-            DEV_WORLD_ID,
-            ExtendedAccount::new(0, U256::ZERO)
-                .extend_storage(vec![(LATEST_ROOT_SLOT.into(), root)]),
-        );
-        validator
-            .cache
-            .read()
-            .client()
-            .add_block(block.hash_slow(), block.clone());
-        let block = SealedBlock::seal_slow(block);
-        validator.on_new_block(&block);
-    }
+    const WORLD_ID: Address = address!("5FbDB2315678afecb367f032d93F642f64180aa3");
+    const EXPIRY: u64 = 7 * 24 * 60 * 60;
 
     #[test]
-    fn test_validate_root() -> eyre::Result<()> {
-        let validator = world_chain_root_validator()?;
-        let root_1 = Field::from(1u64);
-        let timestamp = 1000000000;
-        add_block_with_root_with_timestamp(&validator, timestamp, root_1);
-        assert!(validator.validate_root(root_1));
-        let root_2 = Field::from(2u64);
-        add_block_with_root_with_timestamp(&validator, timestamp + 604800 + 1, root_2);
-        assert!(validator.validate_root(root_2));
-        assert!(!validator.validate_root(root_1));
-        let root_3 = Field::from(3u64);
-        add_block_with_root_with_timestamp(&validator, timestamp + 604800 + 604800, root_3);
-        assert!(validator.validate_root(root_3));
-        assert!(validator.validate_root(root_2));
-        assert!(!validator.validate_root(root_1));
-        Ok(())
-    }
-
-    #[test]
-    fn test_repeated_root_is_stored_once_and_refreshes_expiration() -> eyre::Result<()> {
-        let validator = world_chain_root_validator()?;
-        let root_1 = Field::from(1u64);
-        let root_2 = Field::from(2u64);
-        let timestamp = 1000000000;
-
-        add_block_with_root_with_timestamp(&validator, timestamp, root_1);
-        add_block_with_root_with_timestamp(&validator, timestamp + ROOT_EXPIRATION_WINDOW, root_1);
-
-        assert_eq!(validator.roots().len(), 1);
-
-        add_block_with_root_with_timestamp(
-            &validator,
-            timestamp + ROOT_EXPIRATION_WINDOW + 1,
-            root_2,
+    fn canonical_root_history_survives_restart_and_rejects_removed_or_expired_roots()
+    -> eyre::Result<()> {
+        let client: MockEthProvider = MockEthProvider::default();
+        let now = 1_000_000_000;
+        let latest = Field::from(1u64);
+        let recent = Field::from(2u64);
+        let expired = Field::from(3u64);
+        let future = Field::from(4u64);
+        let block = Block {
+            header: Header {
+                number: 1,
+                timestamp: now,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        client.add_block(block.header.hash_slow(), block);
+        let base_storage = vec![
+            (LATEST_ROOT_SLOT.into(), latest),
+            (ROOT_HISTORY_EXPIRY_SLOT.into(), U256::from(EXPIRY)),
+        ];
+        let mut storage = base_storage.clone();
+        storage.extend([
+            (root_history_key(recent), U256::from(now - EXPIRY)),
+            (root_history_key(expired), U256::from(now - EXPIRY - 1)),
+            (root_history_key(future), U256::from(now + 1)),
+        ]);
+        client.add_account(
+            WORLD_ID,
+            ExtendedAccount::new(0, U256::ZERO).extend_storage(storage),
         );
-
-        assert!(validator.validate_root(root_1));
-        assert!(validator.validate_root(root_2));
-        assert_eq!(validator.roots().len(), 2);
-
+        let running = WorldChainRootValidator::new(client.clone(), WORLD_ID);
+        let restarted = WorldChainRootValidator::new(client.clone(), WORLD_ID);
+        let roots = [latest, recent, recent, expired, future, U256::ZERO];
+        let expected = HashSet::from([latest, recent]);
+        for validator in [&running, &restarted] {
+            assert_eq!(
+                validator
+                    .valid_roots(roots)?
+                    .into_iter()
+                    .collect::<HashSet<_>>(),
+                expected
+            );
+        }
+        client.add_account(
+            WORLD_ID,
+            ExtendedAccount::new(0, U256::ZERO).extend_storage(base_storage),
+        );
+        assert_eq!(running.valid_roots(roots)?, vec![latest]);
         Ok(())
-    }
-
-    impl<Client> WorldChainRootValidator<Client>
-    where
-        Client: StateProviderFactory + BlockReaderIdExt,
-    {
-        pub fn set_client(&mut self, client: Client) {
-            self.cache.write().set_client(client);
-        }
-    }
-
-    impl<Client> RootProvider<Client>
-    where
-        Client: StateProviderFactory + BlockReaderIdExt,
-    {
-        pub fn set_client(&mut self, client: Client) {
-            self.client = client;
-        }
-
-        pub fn client(&self) -> &Client {
-            &self.client
-        }
     }
 }

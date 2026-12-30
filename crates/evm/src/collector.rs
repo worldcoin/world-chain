@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use alloy_consensus::BlockHeader;
 use crossbeam_channel::{Receiver, TryRecvError};
+use evm2::evm::CacheDB;
 use futures::StreamExt;
+use reth_evm::witness::ExecutionWitnessRecord;
 use reth_provider::CanonStateSubscriptions;
-use reth_revm::{State, witness::ExecutionWitnessRecord};
 use reth_tasks::TaskExecutor;
-use revm_database::EmptyDB;
 
 use crate::{BlockExecutionWitness, ExecutionWitnessHandle, ProviderBounds};
 
@@ -23,7 +23,7 @@ pub fn spawn_witness_collector<P>(
 
     tasks.spawn_critical_task("world-chain-witness-collector", async move {
         // Captured records awaiting their block becoming canonical, keyed by block number.
-        let mut queued: BTreeMap<u64, State<EmptyDB>> = BTreeMap::new();
+        let mut queued: BTreeMap<u64, CacheDB> = BTreeMap::new();
 
         while let Some(notification) = canon.next().await {
             // Drain the channel without blocking.

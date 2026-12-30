@@ -158,7 +158,7 @@ fn account_post_state(changes: &AccountChanges, pre: Option<Account>) -> Option<
         .code_changes()
         .iter()
         .max_by_key(|change| change.block_access_index.0)
-        .map(|change| keccak256(&change.new_code));
+        .map(|change| change.code_hash());
 
     Some(Account {
         balance: balance

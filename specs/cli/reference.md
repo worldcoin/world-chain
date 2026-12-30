@@ -123,6 +123,14 @@ Rollup:
           
           [default: 0]
 
+      --rollup.config <FILE>
+          Path to the embedded rollup configuration
+          
+          [default: world-chain-rollup.json]
+
+      --execution-only
+          Run only the execution client with an external rollup node
+
 Priority Blockspace for Humans:
       --pbh.verified-blockspace-capacity <VERIFIED_BLOCKSPACE_CAPACITY>
           Sets the max blockspace reserved for verified transactions. If there are not enough verified transactions to fill the capacity, the remaining blockspace will be filled with unverified transactions. This arg is a percentage of the total blockspace with the default set to 70 (ie 70%)
@@ -159,7 +167,7 @@ Block Builder:
           [env: BUILDER_SIGNER_CONFIG=]
 
       --builder.block-uncompressed-size-limit <BLOCK_UNCOMPRESSED_SIZE_LIMIT>
-          Maximum cumulative uncompressed (EIP-2718 encoded) block size in bytes
+          Maximum cumulative uncompressed transaction bytes used for block building. Defaults to 2 MiB if neither size flag is supplied. When both this and `--rollup.max-uncompressed-block-size` are set, the lower limit is used
           
           [env: BUILDER_BLOCK_UNCOMPRESSED_SIZE_LIMIT=]
 

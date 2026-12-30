@@ -39,27 +39,58 @@ pub mod tables {
     use alloy_primitives::BlockNumber;
     use reth_db_api::{
         TableSet,
-        table::TableInfo,
-        tables,
-        tables::{TableType, TableViewer},
+        table::{Table, TableInfo},
     };
-    use std::fmt;
 
-    tables! {
-        /// Stores accepted flashblocks by payload id and flashblock index.
-        ///
-        /// This intentionally uses a normal table rather than a dupsort table:
-        /// MDBX applies key-like size limits to duplicate values, while real
-        /// mainnet flashblock payloads can be much larger than that.
-        table FlashblocksByPayloadIdAndIndex {
-            type Key = StoredFlashblockKey;
-            type Value = StoredFlashblockPayload;
+    /// Stores accepted flashblocks by payload id and flashblock index.
+    ///
+    /// A normal table accommodates payloads that exceed MDBX's duplicate value size limit.
+    #[derive(Debug)]
+    pub struct FlashblocksByPayloadIdAndIndex;
+
+    impl Table for FlashblocksByPayloadIdAndIndex {
+        const NAME: &'static str = "FlashblocksByPayloadIdAndIndex";
+        const DUPSORT: bool = false;
+        type Key = StoredFlashblockKey;
+        type Value = StoredFlashblockPayload;
+    }
+
+    /// Maps a block number to the payload id observed on that block's base flashblock.
+    #[derive(Debug)]
+    pub struct BlockNumberToPayloadId;
+
+    impl Table for BlockNumberToPayloadId {
+        const NAME: &'static str = "BlockNumberToPayloadId";
+        const DUPSORT: bool = false;
+        type Key = BlockNumber;
+        type Value = StoredPayloadId;
+    }
+
+    #[derive(Debug)]
+    struct RecorderTable(&'static str);
+
+    impl TableInfo for RecorderTable {
+        fn name(&self) -> &'static str {
+            self.0
         }
 
-        /// Maps a block number to the payload id observed on that block's base flashblock.
-        table BlockNumberToPayloadId {
-            type Key = BlockNumber;
-            type Value = StoredPayloadId;
+        fn is_dupsort(&self) -> bool {
+            false
+        }
+    }
+
+    pub(super) struct Tables;
+
+    impl TableSet for Tables {
+        fn tables() -> Box<dyn Iterator<Item = Box<dyn TableInfo>>> {
+            Box::new(
+                [
+                    FlashblocksByPayloadIdAndIndex::NAME,
+                    BlockNumberToPayloadId::NAME,
+                ]
+                .into_iter()
+                .map(|name| Box::new(RecorderTable(name)) as Box<dyn TableInfo>),
+            )
         }
     }
 }

@@ -1,24 +1,41 @@
 use super::{
     error::FlashblocksP2PError,
-    handler::{FlashblocksHandle, FlashblocksP2PState, MAX_FRAME, Publisher, PublishingStatus},
+    handler::{
+        ActivePublisher, FlashblocksHandle, FlashblocksP2PState, MAX_FRAME, Publisher,
+        PublishingStatus,
+    },
 };
 use alloy_rlp::Encodable;
 use alloy_rpc_types_engine::PayloadId;
 use ed25519_dalek::SigningKey;
 use reth_ethereum::network::api::PeerId;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use world_chain_primitives::{
     p2p::{
         Authorization, Authorized, AuthorizedMsg, AuthorizedPayload, FlashblocksP2PMsg,
         StartPublish, StopPublish,
     },
+    payload_id::{force_op_payload_id_v3, payload_id_with_version},
     primitives::FlashblocksPayloadV1,
 };
 use world_chain_signer::SigningAdmission;
 
 /// Maximum wait for a previous publisher before allowing failover.
 const MAX_PUBLISH_WAIT_SEC: u64 = 2;
+const MAX_PENDING_AUTHORIZATIONS: usize = 64;
+
+fn publisher_blocks_handover(
+    publisher: &ActivePublisher,
+    requested_timestamp: u64,
+    payload_timestamp: u64,
+) -> bool {
+    if publisher.timestamp > requested_timestamp && payload_timestamp <= requested_timestamp {
+        // A future grant observation can outlive a rollback of the sequencer's slot.
+        return publisher.observed_at.elapsed() < Duration::from_secs(MAX_PUBLISH_WAIT_SEC);
+    }
+    requested_timestamp.saturating_sub(publisher.timestamp) < MAX_PUBLISH_WAIT_SEC
+}
 
 #[derive(Clone, Copy)]
 enum ControlMessage {
@@ -134,6 +151,50 @@ impl FlashblocksP2PState {
 }
 
 impl FlashblocksHandle {
+    /// Retains an exact build grant while the forkchoice request is in flight.
+    /// Dropping the returned value without starting a job makes the grant unavailable.
+    pub fn hold_build_authorization(
+        &self,
+        payload_id: PayloadId,
+        timestamp: u64,
+        authorization: Authorization,
+    ) -> Option<Arc<Authorization>> {
+        if authorization.timestamp != timestamp
+            || (authorization.payload_id != force_op_payload_id_v3(payload_id)
+                && authorization.payload_id != payload_id_with_version(payload_id, 4))
+        {
+            tracing::debug!(target: "flashblocks::payload_builder", %payload_id, "ignoring authorization for a different build");
+            return None;
+        }
+
+        let mut pending = self.pending_authorizations.lock();
+        pending.retain(|grant| grant.strong_count() > 0);
+        if pending.len() >= MAX_PENDING_AUTHORIZATIONS {
+            tracing::warn!(target: "flashblocks::payload_builder", %payload_id, "pending authorizations full; continuing without this grant");
+            return None;
+        }
+        let grant = Arc::new(authorization);
+        pending.push(Arc::downgrade(&grant));
+        Some(grant)
+    }
+
+    /// Takes an in-flight grant without delaying payload service admission.
+    pub fn take_build_authorization(
+        &self,
+        payload_id: PayloadId,
+        timestamp: u64,
+    ) -> Option<Authorization> {
+        let id = force_op_payload_id_v3(payload_id);
+        let mut pending = self.pending_authorizations.lock();
+        let (index, grant) = pending.iter().enumerate().find_map(|(index, grant)| {
+            let grant = grant.upgrade()?;
+            (force_op_payload_id_v3(grant.payload_id) == id && grant.timestamp == timestamp)
+                .then_some((index, grant))
+        })?;
+        pending.swap_remove(index);
+        Some(*grant)
+    }
+
     /// Reserves the job's generation before starting any remote grant I/O.
     pub fn request_grant_until(
         &self,
@@ -217,6 +278,11 @@ impl FlashblocksHandle {
         deadline: tokio::time::Instant,
     ) -> Result<(), FlashblocksP2PError> {
         if let Some(Publisher::Local(key)) = &self.publisher {
+            let authority = self.check_local_publication(pending.authorization);
+            if authority.is_err() && matches!(pending.message, ControlMessage::Stop) {
+                return Ok(());
+            }
+            authority?;
             let signed = pending.sign_local(key);
             return self.complete_control_message(pending, signed);
         }
@@ -426,6 +492,7 @@ impl FlashblocksHandle {
         new_authorization: Authorization,
         expected: Option<&CancellationToken>,
     ) -> Result<Option<PreparedPublishing>, FlashblocksP2PError> {
+        self.check_local_publication(new_authorization)?;
         let key = self.publisher_key()?;
         if new_authorization.builder_vk != key
             || new_authorization.verify(self.ctx.authorizer_vk).is_err()
@@ -435,7 +502,11 @@ impl FlashblocksHandle {
         }
 
         let mut state = self.state.lock();
-        if expected.is_some_and(|scope| *scope != state.pending_start || scope.is_cancelled()) {
+        if expected.is_some_and(|scope| *scope != state.pending_start || scope.is_cancelled())
+            || state
+                .abandoned_through
+                .is_some_and(|timestamp| new_authorization.timestamp <= timestamp)
+        {
             return Err(FlashblocksP2PError::StaleControlMessage);
         }
         if state
@@ -450,6 +521,7 @@ impl FlashblocksHandle {
             return Ok(None);
         }
         state.new_publishing_request();
+        let payload_timestamp = state.payload_timestamp;
         let mut send_start = false;
         state.publishing_status.send_modify(|status| match status {
             PublishingStatus::Publishing { authorization } => {
@@ -461,16 +533,14 @@ impl FlashblocksHandle {
                 authorization,
                 active_publishers,
             } => {
-                let most_recent_publisher = active_publishers
-                    .iter()
-                    .map(|(_, timestamp)| *timestamp)
-                    .max()
-                    .unwrap_or_default();
-                if new_authorization
-                    .timestamp
-                    .saturating_sub(most_recent_publisher)
-                    >= MAX_PUBLISH_WAIT_SEC
-                {
+                active_publishers.retain(|publisher| {
+                    publisher_blocks_handover(
+                        publisher,
+                        new_authorization.timestamp,
+                        payload_timestamp,
+                    )
+                });
+                if active_publishers.is_empty() {
                     tracing::warn!(
                         target: "flashblocks::p2p",
                         payload_id = %new_authorization.payload_id,
@@ -495,6 +565,39 @@ impl FlashblocksHandle {
             }),
             scope: state.pending_start.clone(),
         }))
+    }
+
+    /// Fences an abandoned local slot before it can be rebuilt with different transactions.
+    pub fn abandon_local_slot(&self, timestamp: u64) -> Result<(), FlashblocksP2PError> {
+        let scope = {
+            let mut state = self.state.lock();
+            state.abandoned_through =
+                Some(state.abandoned_through.unwrap_or_default().max(timestamp));
+            let status = state.publishing_status.borrow();
+            match *status {
+                PublishingStatus::Publishing { authorization }
+                | PublishingStatus::WaitingToPublish { authorization, .. }
+                    if authorization.timestamp <= timestamp =>
+                {
+                    Some(state.pending_start.clone())
+                }
+                _ => None,
+            }
+        };
+        if let Some(scope) = scope
+            && let Some(stop) = self.prepare_stop_for(Some(&scope))?
+        {
+            self.dispatch_control(stop, tokio::time::Instant::now() + Duration::from_secs(3))?;
+        }
+        Ok(())
+    }
+
+    /// Whether a local slot can only be rebuilt without Flashblocks.
+    pub fn is_abandoned_local_slot(&self, timestamp: u64) -> bool {
+        self.state
+            .lock()
+            .abandoned_through
+            .is_some_and(|through| timestamp <= through)
     }
 
     /// Revokes local clearance before signing the stop notification outside the state lock.
@@ -612,7 +715,7 @@ impl FlashblocksHandle {
                 } => {
                     stopped = Some(*ours);
                     *status = PublishingStatus::NotPublishing {
-                        active_publishers: vec![(
+                        active_publishers: vec![ActivePublisher::new(
                             authorization.builder_vk,
                             authorization.timestamp,
                         )],
@@ -631,14 +734,7 @@ impl FlashblocksHandle {
                 }
                 PublishingStatus::NotPublishing { active_publishers } => active_publishers,
             };
-            if let Some((_, timestamp)) = active_publishers
-                .iter_mut()
-                .find(|(publisher, _)| *publisher == authorization.builder_vk)
-            {
-                *timestamp = authorization.timestamp;
-            } else {
-                active_publishers.push((authorization.builder_vk, authorization.timestamp));
-            }
+            super::handler::note_active_publisher(active_publishers, authorization);
         });
         Ok(stopped.map(|auth| PendingControlMessage::new(&state, auth, ControlMessage::Stop)))
     }
@@ -678,13 +774,18 @@ impl FlashblocksHandle {
             self.ctx.metrics.publishing_control_stale.increment(1);
             return Err(FlashblocksP2PError::StaleControlMessage);
         }
-        state.send_to_all_peers(&bytes);
+        self.check_local_publication(pending.authorization)?;
+        state.send_to_all_peers(bytes);
         if matches!(pending.message, ControlMessage::Start) {
+            let payload_timestamp = state.payload_timestamp;
             state.publishing_status.send_modify(|status| {
                 if let PublishingStatus::NotPublishing { active_publishers } = status {
-                    active_publishers.retain(|(_, timestamp)| {
-                        pending.authorization.timestamp.saturating_sub(*timestamp)
-                            < MAX_PUBLISH_WAIT_SEC
+                    active_publishers.retain(|publisher| {
+                        publisher_blocks_handover(
+                            publisher,
+                            pending.authorization.timestamp,
+                            payload_timestamp,
+                        )
                     });
                     if active_publishers.is_empty() {
                         tracing::info!(

@@ -34,7 +34,6 @@ use reth_provider::{
     StateProviderBox, StateProviderFactory, StateReader, StateRootProvider, StorageRootProvider,
     TransactionVariant, TransactionsProvider,
 };
-use reth_revm::revm;
 use reth_stages_types::{StageCheckpoint, StageId};
 use reth_storage_errors::provider::ConsistentViewError;
 use reth_trie::{
@@ -709,10 +708,7 @@ impl StateProofProvider for MockEthProvider {
 }
 
 impl HashedPostStateProvider for MockEthProvider {
-    fn hashed_post_state(
-        &self,
-        _state: &revm::database::BundleState,
-    ) -> ProviderResult<HashedPostState> {
+    fn hashed_post_state(&self, _state: &reth_evm::BundleState) -> ProviderResult<HashedPostState> {
         Ok(HashedPostState::default())
     }
 }

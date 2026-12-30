@@ -8,7 +8,7 @@ pub mod config;
 pub use app::{Cli, CliApp};
 pub use chainspec::WorldChainSpecParser;
 pub use cli::{
-    BuilderArgs, FlashblocksArgs, PbhArgs, WitnessArgs, WorldChainArgs,
+    BuilderArgs, FlashblocksArgs, PbhArgs, WitnessArgs, WorldChainArgs, WorldChainNodeArgs,
     WorldChainRpcModuleValidator,
 };
 pub use config::{FlashblocksPayloadBuilderConfig, WorldChainNodeConfig};

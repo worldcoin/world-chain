@@ -1,11 +1,11 @@
 //! World Chain node add-ons.
 
+use crate::miner::WorldChainMinerApi;
 use crossbeam_channel::Receiver;
 use eyre::eyre::eyre;
 
 use alloy_consensus::Header;
 use reth_chainspec::{ChainSpecProvider, EthChainSpec};
-use reth_evm::{ConfigureEvm, EvmFactory, block::BlockExecutorFactory};
 use reth_node_api::{FullNodeComponents, NodeAddOns};
 use reth_node_builder::rpc::{
     BasicEngineValidatorBuilder, EngineApiBuilder, EngineValidatorAddOn, EngineValidatorBuilder,
@@ -22,7 +22,7 @@ use reth_optimism_rpc::{
     SequencerClient as OpSequencerClient,
     eth::ext::OpEthExtApi,
     historical::{HistoricalRpc, HistoricalRpcClient},
-    miner::{MinerApiExtServer, OpMinerExtApi},
+    miner::MinerApiExtServer,
     witness::{DebugExecutionWitnessApiServer, OpDebugWitnessApi},
 };
 use reth_provider::{
@@ -35,9 +35,7 @@ use reth_rpc_server_types::RethRpcModule;
 use reth_transaction_pool::TransactionPool;
 use tracing::{debug, info};
 use world_chain_chainspec::WorldChainSpec;
-use world_chain_evm::{
-    BlockExecutionWitness, ExecutionWitnessHandle, OpTx, spawn_witness_collector,
-};
+use world_chain_evm::{BlockExecutionWitness, ExecutionWitnessHandle, spawn_witness_collector};
 use world_chain_rpc::{
     AdminApiExtServer, DebugWitnessOracle, DebugWitnessOracleApiServer, EthApiExtServer,
     SequencerClient as WorldChainSequencerClient, Simulate, SimulateApiServer,
@@ -366,8 +364,6 @@ where
     EB: EngineApiBuilder<N>,
     EVB: EngineValidatorBuilder<N>,
     RpcMiddleware: RethRpcMiddleware,
-    <<N::Evm as ConfigureEvm>::BlockExecutorFactory as BlockExecutorFactory>::EvmFactory:
-        EvmFactory<Tx = OpTx>,
 {
     type Handle = RpcHandle<N, EthB::EthApi>;
 
@@ -476,7 +472,12 @@ where
             builder,
             evm_config.clone(),
         );
-        let miner_ext = OpMinerExtApi::new(da_config, gas_limit_config);
+        let miner_ext = WorldChainMinerApi::new(
+            da_config,
+            gas_limit_config,
+            sequencer_url.is_none().then(|| ctx.node.pool().clone()),
+            ctx.node.task_executor().clone(),
+        );
 
         let world_chain_sequencer_url = sequencer_url.clone();
         let sequencer_client = if let Some(url) = sequencer_url {
@@ -631,8 +632,7 @@ where
                 }
 
                 if simulate_enabled {
-                    let simulate_api =
-                        Simulate::from_eth_api(provider, evm_config, registry.eth_api());
+                    let simulate_api = Simulate::from_eth_api(provider, registry.eth_api());
                     modules.merge_http(simulate_api.into_rpc())?;
                 }
 
@@ -666,8 +666,6 @@ where
     EB: EngineApiBuilder<N>,
     EVB: EngineValidatorBuilder<N>,
     RpcMiddleware: RethRpcMiddleware,
-    <<N::Evm as ConfigureEvm>::BlockExecutorFactory as BlockExecutorFactory>::EvmFactory:
-        EvmFactory<Tx = OpTx>,
 {
     type EthApi = EthB::EthApi;
 

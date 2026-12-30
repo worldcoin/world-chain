@@ -1,31 +1,38 @@
 use std::{
     future::Future,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll, ready},
     time::Duration,
 };
 
+use crate::generator::await_executed_prefix;
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{B256, ruint::aliases::U256};
-use futures::FutureExt;
-use reth_basic_payload_builder::{
-    BuildArguments, BuildOutcome, HeaderForPayload, MissingPayloadBehaviour, PayloadBuilder,
-    PayloadConfig, PayloadState, PayloadTaskGuard, PendingPayload, ResolveBestPayload,
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Either, select},
 };
+use reth_basic_payload_builder::{
+    BuildArguments, BuildOutcome, HeaderForPayload, PayloadBuilder, PayloadConfig, PayloadState,
+    PayloadTaskGuard, PendingPayload, ResolveBestPayload,
+};
+use reth_evm::cached::CachedReads;
 use reth_execution_cache::SavedCache;
 use reth_optimism_payload_builder::{OpBuiltPayload, OpPayloadAttrs};
 use reth_payload_builder::{KeepPayloadJobAlive, PayloadBuilderLease, PayloadJob};
-use reth_payload_primitives::{BuiltPayload, PayloadBuilderError, PayloadKind};
+use reth_payload_primitives::{BuiltPayload, PayloadAttributes, PayloadBuilderError, PayloadKind};
 use reth_primitives_traits::BlockBody;
-use reth_revm::cached::CachedReads;
 use reth_tasks::{CancelOnDrop, Runtime};
 use reth_trie_parallel::state_root_task::PayloadStateRootHandle;
 use tokio::{
-    sync::oneshot,
-    time::{Interval, Sleep},
+    sync::{Semaphore, oneshot},
+    time::{Instant, Interval, Sleep, timeout_at},
 };
 use tracing::{debug, error, info, span, trace, warn};
-use world_chain_builder::traits::payload_builder::FlashblockPayloadBuilder;
+use world_chain_builder::traits::payload_builder::{
+    FlashblockPayloadBuilder, RevertedPbhTransactions,
+};
 use world_chain_p2p::protocol::{error::FlashblocksP2PError, handler::FlashblocksHandle};
 use world_chain_primitives::{
     access_list::{FlashblockAccessList, FlashblockAccessListData},
@@ -34,6 +41,11 @@ use world_chain_primitives::{
     primitives::FlashblocksPayloadV1,
 };
 use world_chain_validator::coordinator::FlashblocksExecutionCoordinator;
+
+const MAX_SEALING_GRACE: Duration = Duration::from_millis(200);
+
+pub(crate) type ExecutedPrefix = (OpBuiltPayload, u64, Option<FlashblockAccessList>);
+type PendingPrefix = BoxFuture<'static, Result<Option<ExecutedPrefix>, PayloadBuilderError>>;
 
 #[cfg(test)]
 mod tests;
@@ -227,6 +239,8 @@ pub(crate) struct PendingPublication {
 /// payloads will be built and this future will wait to be resolved: [`PayloadJob::resolve`] or
 /// terminated if the deadline is reached.
 pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
+    pub(crate) pending_prefix: Option<PendingPrefix>,
+    pub(crate) prefix_wait_until: Option<Instant>,
     pub(crate) pending_grant: Option<world_chain_p2p::protocol::PendingGrant>,
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) publishing_clearance:
@@ -248,6 +262,9 @@ pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
     pub(crate) pending_block: Option<FlashblocksPendingPayload<Builder::BuiltPayload>>,
     /// Restricts how many generator tasks can be executed at once.
     pub(crate) payload_task_guard: PayloadTaskGuard,
+    pub(crate) reverted_pbh: Arc<RevertedPbhTransactions>,
+    /// One independent fallback build slot shared by jobs for this node.
+    pub(crate) fallback_build_slot: Arc<Semaphore>,
     /// Caches all disk reads for the state the new payloads builds on
     ///
     /// This is used to avoid reading the same state over and over again when new attempts are
@@ -270,6 +287,8 @@ pub struct FlashblocksPayloadJob<Builder: PayloadBuilder> {
     pub(crate) deadline: Pin<Box<Sleep>>,
     /// The interval at which we should attempt to build new payloads
     pub(crate) flashblock_deadline: Pin<Box<Sleep>>,
+    /// Whether a new commitment can publish before the next timer tick.
+    pub(crate) publication_due: bool,
     /// The interval timer for spawning new build tasks
     pub(crate) flashblock_interval: Duration,
     /// The recommit interval duration
@@ -314,6 +333,55 @@ where
         self._publishing_lease.take();
     }
 
+    fn refresh_prefix_catchup(&mut self) -> bool {
+        if self.pending_prefix.is_some() {
+            return true;
+        }
+        if self.config.attributes.no_tx_pool.unwrap_or(false)
+            || (self.authorization.is_none() && self.pending_grant.is_none())
+        {
+            return false;
+        }
+        let id = self.config.payload_id();
+        let timestamp = self.config.attributes.timestamp();
+        let Some((index, hash)) = self.p2p_handler.received_prefix_head(id, timestamp) else {
+            return false;
+        };
+        if self.committed_payload.block_hash() == Some(hash)
+            && index.checked_add(1) == Some(self.block_index)
+        {
+            return false;
+        }
+
+        let now = Instant::now();
+        let until = *self
+            .prefix_wait_until
+            .get_or_insert((now + self.flashblock_interval).min(self.deadline.deadline()));
+        if now >= until {
+            return false;
+        }
+
+        self.pending_publication.take();
+        self.pending_prefix = Some(
+            await_executed_prefix(
+                self.flashblocks_state.clone(),
+                self.p2p_handler.clone(),
+                id,
+                timestamp,
+                self.config.parent_header.hash(),
+                until,
+            )
+            .boxed(),
+        );
+        true
+    }
+
+    fn handle_publication_failure(&mut self, error: FlashblocksP2PError) {
+        if error != FlashblocksP2PError::StaleControlMessage || !self.refresh_prefix_catchup() {
+            self.disable_publication(error);
+        }
+    }
+
     /// Spawns a new payload build task that builds on top of the current `best_payload`.
     ///
     /// This method creates a new build job using the current `best_payload` as the base,
@@ -334,6 +402,8 @@ where
         let state_root_handle = self.state_root_handle.take();
         let leases = self.leases.clone();
         let builder = self.builder.clone();
+        let reverted_pbh = self.reverted_pbh.clone();
+        reverted_pbh.set_prefix(committed_payload.block_hash());
 
         self.executor.spawn_blocking_task(Box::pin(async move {
             let _permit = guard.acquire().await;
@@ -354,8 +424,11 @@ where
             );
             // Send the access list before the outcome so it is observable as soon as the
             // outcome resolves. See [`FlashblocksPendingPayload`].
-            let outcome = match builder.try_build_with_precommit(args, committed_payload.payload())
-            {
+            let outcome = match builder.try_build_with_precommit(
+                args,
+                committed_payload.payload(),
+                &reverted_pbh,
+            ) {
                 Ok((outcome, access_list)) => {
                     if let Some(access_list) = access_list {
                         let _ = access_list_tx.send(access_list);
@@ -405,8 +478,11 @@ where
             self.flashblock_for(payload, access_list, prev),
             authorization,
         )?;
-        self.flashblocks_state
-            .publish_built_payload(authorized, payload.clone())
+        self.flashblocks_state.publish_built_payload(
+            authorized,
+            payload.clone(),
+            prev.as_ref().map(|p| p.block().hash()),
+        )
     }
 
     fn begin_remote_publication(
@@ -438,6 +514,7 @@ where
         payload: FlashblocksPayloadV1,
         authorization: Authorization,
     ) -> Result<AuthorizedPayload<FlashblocksPayloadV1>, FlashblocksP2PError> {
+        self.p2p_handler.check_local_publication(authorization)?;
         Ok(AuthorizedPayload::new(
             self.p2p_handler.builder_sk()?,
             authorization,
@@ -549,6 +626,30 @@ where
             return Poll::Ready(Ok(()));
         }
 
+        this.refresh_prefix_catchup();
+        if let Some(mut pending) = this.pending_prefix.take() {
+            match pending.poll_unpin(cx) {
+                Poll::Pending => this.pending_prefix = Some(pending),
+                Poll::Ready(Ok(Some((prefix, index, access_list)))) => {
+                    this.pending_block.take();
+                    this.cached_reads.take();
+                    this.committed_payload = CommittedPayloadState::from((
+                        PayloadState::Frozen(prefix.clone()),
+                        access_list.clone(),
+                    ));
+                    this.best_payload = (PayloadState::Best(prefix), access_list);
+                    this.block_index = index;
+                    this.spawn_build_job();
+                    this.recommit_interval.reset();
+                }
+                Poll::Ready(result) => {
+                    debug!(target: "flashblocks::payload_builder", error = ?result.err(),
+                        "Could not execute the received Flashblock prefix before publication");
+                    this.disable_publication(FlashblocksP2PError::StaleControlMessage);
+                }
+            }
+        }
+
         if let Some(mut pending) = this.pending_grant.take() {
             match pending.poll_unpin(cx) {
                 Poll::Pending => this.pending_grant = Some(pending),
@@ -586,6 +687,7 @@ where
                         Some(lease) => this.flashblocks_state.publish_built_payload_with_lease(
                             authorized,
                             pending.payload.clone(),
+                            this.committed_payload.block_hash(),
                             lease,
                         ),
                         None => Err(eyre::eyre::eyre!(
@@ -594,7 +696,8 @@ where
                     };
                     if let Err(error) = result {
                         if let Some(error) = error.downcast_ref::<FlashblocksP2PError>() {
-                            this.disable_publication(error.clone());
+                            this.handle_publication_failure(error.clone());
+                            cx.waker().wake_by_ref();
                         } else {
                             this._publishing_lease.take();
                             this.pending_block.take();
@@ -614,6 +717,7 @@ where
                         this.block_index += 1;
                         this.spawn_build_job();
                         this.recommit_interval.reset();
+                        this.publication_due = false;
                         this.flashblock_deadline
                             .as_mut()
                             .reset(tokio::time::Instant::now() + this.flashblock_interval);
@@ -655,64 +759,75 @@ where
             Poll::Pending => false,
         };
         let interval_ready = this.flashblock_deadline.as_mut().poll(cx).is_ready();
-        if this.pending_grant.is_none()
+        this.publication_due |= interval_ready;
+        let can_continue = this.pending_grant.is_none()
+            && this.pending_prefix.is_none()
             && clearance
-            && interval_ready
-            && !this.best_payload.0.is_frozen()
+            && !this.best_payload.0.is_frozen();
+        if can_continue
+            && this.publication_due
             && let (Some(payload), access_list) = (
                 this.best_payload.0.payload().cloned(),
                 this.best_payload.1.clone(),
             )
+            && this.committed_payload.block_hash() != Some(payload.block().hash())
         {
-            trace!(target: "flashblocks::payload_builder", current_value = %payload.fees(), "committing to best payload");
+            trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "publishing new best payload");
 
-            if this
-                .committed_payload
-                .payload()
-                .is_none_or(|p| p.block().hash() != payload.block().hash())
-            {
-                trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "best payload already committed, publishing payload");
-
-                if let Some(authorization) = &this.authorization {
-                    if this.p2p_handler.is_remote_publisher() {
-                        this.begin_remote_publication(
-                            payload.clone(),
-                            access_list.clone(),
-                            *authorization,
-                        );
+            if let Some(authorization) = &this.authorization {
+                if this.p2p_handler.is_remote_publisher() {
+                    this.begin_remote_publication(
+                        payload.clone(),
+                        access_list.clone(),
+                        *authorization,
+                    );
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                // publish the new payload to the p2p network
+                if let Err(err) = this.publish_payload(
+                    &payload,
+                    access_list.clone(),
+                    &this.committed_payload.payload().cloned(),
+                    *authorization,
+                ) {
+                    if let Some(error) = err.downcast_ref::<FlashblocksP2PError>() {
+                        this.handle_publication_failure(error.clone());
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
                     }
-                    // publish the new payload to the p2p network
-                    if let Err(err) = this.publish_payload(
-                        &payload,
-                        access_list.clone(),
-                        &this.committed_payload.payload().cloned(),
-                        *authorization,
-                    ) {
-                        error!(target: "flashblocks::payload_builder", %err, "failed to publish new payload to p2p network");
-                    } else {
-                        trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "published new best payload to p2p network");
-                    }
+                    error!(target: "flashblocks::payload_builder", %err, "failed to publish new payload to p2p network");
+                } else {
+                    trace!(target: "flashblocks::payload_builder", id=%this.config.payload_id(), "published new best payload to p2p network");
                 }
-
-                let prev_totals = this.committed_payload.payload().map(payload_totals);
-
-                // commit to the best payload
-                this.committed_payload =
-                    CommittedPayloadState::from((this.best_payload.0.clone(), access_list));
-                this.record_payload_metrics(&payload, prev_totals, this.block_index);
-
-                // increment the pre-confirmation index
-                this.block_index += 1;
             }
+
+            let prev_totals = this.committed_payload.payload().map(payload_totals);
+
+            // commit to the best payload
+            this.committed_payload =
+                CommittedPayloadState::from((this.best_payload.0.clone(), access_list));
+            this.record_payload_metrics(&payload, prev_totals, this.block_index);
+
+            // increment the pre-confirmation index
+            this.block_index += 1;
 
             this.spawn_build_job();
             this.recommit_interval.reset();
-
+            this.publication_due = false;
             this.flashblock_deadline
                 .as_mut()
-                .reset(tokio::time::Instant::now() + this.flashblock_interval);
+                .reset(Instant::now() + this.flashblock_interval);
+        } else if can_continue
+            && interval_ready
+            && this.pending_block.is_none()
+            && this.best_payload.0.payload().is_some()
+        {
+            this.spawn_build_job();
+            this.recommit_interval.reset();
+            this.flashblock_deadline
+                .as_mut()
+                .reset(Instant::now() + this.flashblock_interval);
         }
 
         // poll the pending block
@@ -730,6 +845,10 @@ where
                         {
                             this.cached_reads = Some(cached_reads);
                             this.best_payload = (PayloadState::Best(payload), access_list);
+                            // Publication has already been checked in this poll.
+                            if this.publication_due {
+                                cx.waker().wake_by_ref();
+                            }
                         }
                     }
                     BuildOutcome::Freeze(payload) => {
@@ -765,6 +884,13 @@ where
                     this.pending_block = Some(fut);
                 }
             }
+            if can_continue
+                && interval_ready
+                && this.pending_block.is_none()
+                && !this.best_payload.0.is_frozen()
+            {
+                cx.waker().wake_by_ref();
+            }
         }
 
         Poll::Pending
@@ -781,7 +907,7 @@ where
     Builder::BuiltPayload: Unpin + Clone,
 {
     type PayloadAttributes = Builder::Attributes;
-    type ResolvePayloadFuture = ResolveBestPayload<Self::BuiltPayload>;
+    type ResolvePayloadFuture = BoxFuture<'static, Result<Self::BuiltPayload, PayloadBuilderError>>;
     type BuiltPayload = Builder::BuiltPayload;
 
     fn best_payload(&self) -> Result<Self::BuiltPayload, PayloadBuilderError> {
@@ -810,7 +936,11 @@ where
     ) -> (Self::ResolvePayloadFuture, KeepPayloadJobAlive) {
         info!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), ?kind, "resolving payload job");
 
+        self.refresh_prefix_catchup();
         self.pending_grant.take();
+        let pending_prefix = self.pending_prefix.take();
+        let prefix_grace_end = (Instant::now() + self.flashblock_interval.min(MAX_SEALING_GRACE))
+            .min(self.deadline.deadline());
 
         let remote_execution = if self.p2p_handler.is_remote_publisher() {
             // Sealing needs the executed block, not an optional Flashblock signature.
@@ -831,7 +961,8 @@ where
                     None
                 }
             })
-            .or_else(|| self.committed_payload.clone_payload());
+            .or_else(|| self.committed_payload.clone_payload())
+            .or_else(|| self.best_payload.0.payload().cloned());
 
         if best_payload.is_none() && self.pending_block.is_none() {
             trace!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "no best payload yet and no active build job, spawning new build job");
@@ -839,74 +970,82 @@ where
             self.spawn_build_job();
         }
 
-        // If `no_tx_pool` is true, it means we're in the syncing phase, therefore it's fine to
-        // take the `pending_block` and inserts it into the `maybe_better` field.
-        // During syncing, it could happen that the CL sends the `getPayload` engine API request
-        // before the EL has completed the execution of the block, therefore it's important to take
-        // the `pending_block` so that EL can complete the execution and return the payload to the CL.
-        let mut maybe_better = if self.config.attributes.no_tx_pool.unwrap_or(false) {
-            self.pending_block.take().map(Into::into)
+        let deterministic = self.config.attributes.no_tx_pool.unwrap_or(false);
+        let pending = if deterministic || best_payload.is_none() {
+            self.pending_block.take()
         } else {
             None
         };
-
-        let mut empty_payload = None;
-
-        if best_payload.is_none() {
-            debug!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "no best payload yet to resolve, building empty payload");
-
-            let args = BuildArguments {
-                cached_reads: self.cached_reads.take().unwrap_or_default(),
-                config: self.config.clone(),
-                cancel: CancelOnDrop::default(),
-                best_payload: None,
-                execution_cache: self.execution_cache.clone(),
-                state_root_handle: None,
-            };
-
-            match self.builder.on_missing_payload(args) {
-                MissingPayloadBehaviour::AwaitInProgress => {
-                    debug!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "awaiting in progress payload build job");
-                    if maybe_better.is_none() {
-                        maybe_better = self.pending_block.take().map(Into::into);
-                    }
-                }
-                MissingPayloadBehaviour::RaceEmptyPayload => {
-                    debug!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "racing empty payload");
-
-                    // no payload built yet, so we need to return an empty payload
-                    let (tx, rx) = oneshot::channel();
-                    let config = self.config.clone();
-                    let builder = self.builder.clone();
-                    let leases = self.leases.clone();
-                    self.executor.spawn_blocking_task(Box::pin(async move {
-                        let res = builder.build_empty_payload(config);
-                        drop(leases);
-                        let _ = tx.send(res);
-                    }));
-
-                    empty_payload = Some(rx);
-                }
-                MissingPayloadBehaviour::RacePayload(job) => {
-                    debug!(target: "flashblocks::payload_builder", id=%self.config.payload_id(), "racing fallback payload");
-                    // race the in progress job with this job
-                    let (tx, rx) = oneshot::channel();
-                    let leases = self.leases.clone();
-                    self.executor.spawn_blocking_task(Box::pin(async move {
-                        let result = job();
-                        drop(leases);
-                        let _ = tx.send(result);
-                    }));
-                    empty_payload = Some(rx);
-                }
-            };
-        }
-
-        let fut = ResolveBestPayload {
+        let fallback = (best_payload.is_none() && !deterministic && kind == PayloadKind::Earliest)
+            .then(|| {
+                let grace_end = (tokio::time::Instant::now()
+                    + self.flashblock_interval.min(MAX_SEALING_GRACE))
+                .min(self.deadline.deadline());
+                (
+                    grace_end,
+                    pending.as_ref().map(|pending| pending._cancel.clone()),
+                    self.fallback_build_slot.clone(),
+                )
+            });
+        let mut primary = ResolveBestPayload {
             best_payload,
-            maybe_better,
-            empty_payload: empty_payload.filter(|_| kind != PayloadKind::WaitForPending),
+            maybe_better: pending.map(Into::into),
+            empty_payload: None,
         };
+        let config = self.config.clone();
+        let executor = self.executor.clone();
+        let builder = self.builder.clone();
+        let leases = self.leases.clone();
+        let fut = async move {
+            if let Some(pending_prefix) = pending_prefix {
+                match timeout_at(prefix_grace_end, pending_prefix).await {
+                    Ok(Ok(Some((prefix, _, _)))) => return Ok(prefix),
+                    Ok(Err(error)) => debug!(target: "flashblocks::payload_builder", %error, "prefix catch-up failed during payload resolution"),
+                    Ok(Ok(None)) | Err(_) => {}
+                }
+            }
+
+            let Some((grace_end, cancel, fallback_slot)) = fallback else {
+                return primary.await;
+            };
+            // Give fast builds time to include optional transactions before requesting a seal.
+            let primary_error = match tokio::time::timeout_at(grace_end, &mut primary).await {
+                Ok(Ok(payload)) => return Ok(payload),
+                Ok(Err(error)) => Some(error),
+                Err(_) => None,
+            };
+            if let Some(cancel) = &cancel {
+                cancel.request_finalization();
+            }
+            let Ok(permit) = fallback_slot.try_acquire_owned() else {
+                return match primary_error {
+                    Some(error) => Err(error),
+                    None => primary.await,
+                };
+            };
+            let (tx, fallback) = oneshot::channel();
+            executor.spawn_blocking_task(Box::pin(async move {
+                let _permit = permit;
+                let result = builder.build_empty_payload(config);
+                drop(leases);
+                let _ = tx.send(result);
+            }));
+            if let Some(error) = primary_error {
+                debug!(target: "flashblocks::payload_builder", %error, "waiting for fallback after primary payload failure");
+                return fallback.await?;
+            }
+            match select(primary, fallback).await {
+                Either::Left((Ok(payload), _)) | Either::Right((Ok(Ok(payload)), _)) => Ok(payload),
+                Either::Left((Err(error), fallback)) => {
+                    debug!(target: "flashblocks::payload_builder", %error, "waiting for fallback after primary payload failure");
+                    fallback.await?
+                }
+                Either::Right((result, primary)) => {
+                    warn!(target: "flashblocks::payload_builder", ?result, "fallback payload failed");
+                    primary.await
+                }
+            }
+        }.boxed();
 
         (fut, KeepPayloadJobAlive::No)
     }

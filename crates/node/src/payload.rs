@@ -87,6 +87,7 @@ where
             bal_enabled: self.builder_config.bal_enabled,
             ctx_builder: self.ctx_builder,
             metrics: Arc::new(PayloadBuildMetrics::default()),
+            basic_pbh_jobs: Default::default(),
         };
 
         Ok(payload_builder)

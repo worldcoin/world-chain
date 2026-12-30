@@ -1,10 +1,14 @@
 use crate::protocol::{
-    connection::{FlashblocksConnection, FlashblocksPeerState, ReceiveStatus, Score},
+    connection::{
+        FlashblocksConnection, FlashblocksPeerState, OutboundMessage, PeerDisconnect,
+        ReceiveStatus, Score,
+    },
     error::FlashblocksP2PError,
     event::{ChainEvent, WorldChainEvent, WorldChainEventsStream, world_chain_events_stream},
     metrics::FlashblocksP2PMetrics,
     recorder::{FlashblocksRecorder, FlashblocksRecorderConfig},
 };
+use alloy_primitives::{B256, bytes::Bytes};
 use alloy_rlp::BytesMut;
 use alloy_rpc_types_engine::PayloadId;
 use chrono::Utc;
@@ -67,6 +71,7 @@ const MAX_CONTROL_MSGS_PER_WINDOW: u32 = 10;
 const CONTROL_MSG_WINDOW: Duration = Duration::from_secs(30);
 /// Maximum time to wait for a peer to answer a `RequestFlashblocks` message.
 const RECEIVE_REQUEST_TIMEOUT_SECS: u64 = 2;
+const PEER_TRUST_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Trait bound for network handles that can be used with the flashblocks P2P protocol.
 ///
@@ -98,15 +103,13 @@ pub enum PublishingStatus {
     WaitingToPublish {
         /// The authorization token we will use once we start publishing.
         authorization: Authorization,
-        /// A map of active publishers (excluding ourselves) to their most recently published
-        /// or requested to publish block number.
-        active_publishers: Vec<(VerifyingKey, u64)>,
+        /// Peers with a recent authorization to publish.
+        active_publishers: Vec<ActivePublisher>,
     },
     /// We are not currently publishing flashblocks.
     NotPublishing {
-        /// A map of previous publishers to their most recently published
-        /// or requested to publish block number.
-        active_publishers: Vec<(VerifyingKey, u64)>,
+        /// Peers with a recent authorization to publish.
+        active_publishers: Vec<ActivePublisher>,
     },
 }
 
@@ -115,6 +118,46 @@ impl Default for PublishingStatus {
         Self::NotPublishing {
             active_publishers: Vec::new(),
         }
+    }
+}
+
+/// The freshest publishing grant observed for a remote builder.
+#[derive(Clone, Debug)]
+pub struct ActivePublisher {
+    /// The builder authorized to publish.
+    pub builder_vk: VerifyingKey,
+    /// The authorized slot timestamp.
+    pub timestamp: u64,
+    pub(super) observed_at: Instant,
+}
+
+impl ActivePublisher {
+    /// Records a grant received on the local monotonic clock.
+    pub fn new(builder_vk: VerifyingKey, timestamp: u64) -> Self {
+        Self {
+            builder_vk,
+            timestamp,
+            observed_at: Instant::now(),
+        }
+    }
+}
+
+pub(super) fn note_active_publisher(
+    active_publishers: &mut Vec<ActivePublisher>,
+    authorization: Authorization,
+) {
+    if let Some(publisher) = active_publishers
+        .iter_mut()
+        .find(|publisher| publisher.builder_vk == authorization.builder_vk)
+    {
+        if publisher.timestamp < authorization.timestamp {
+            *publisher = ActivePublisher::new(authorization.builder_vk, authorization.timestamp);
+        }
+    } else {
+        active_publishers.push(ActivePublisher::new(
+            authorization.builder_vk,
+            authorization.timestamp,
+        ));
     }
 }
 
@@ -137,6 +180,8 @@ pub struct ObservedPayload {
 /// central state management for the flashblocks P2P protocol handler.
 #[derive(Debug)]
 pub struct FlashblocksP2PState {
+    /// Blocks at or before this timestamp cannot publish after a local sequencer discards a slot.
+    pub(super) abandoned_through: Option<u64>,
     pub(super) publishing_error: watch::Sender<Option<FlashblocksP2PError>>,
     /// Invalidates unfinished start notifications when publishing intent changes.
     pub(super) pending_start: CancellationToken,
@@ -150,6 +195,8 @@ pub struct FlashblocksP2PState {
     pub payload_id: PayloadId,
     /// Timestamp of the most recent flashblocks payload.
     pub payload_timestamp: u64,
+    /// Timestamp of the local canonical tip, which can move backwards on reorg.
+    pub(super) canonical_timestamp: Option<u64>,
     /// Timestamp at which the most recent flashblock was received in ns since the unix epoch.
     pub flashblock_timestamp: i64,
     /// The index of the next flashblock to emit over the flashblocks stream.
@@ -170,6 +217,7 @@ impl Default for FlashblocksP2PState {
         let (publishing_status, _) = watch::channel(PublishingStatus::default());
 
         Self {
+            abandoned_through: None,
             publishing_error: watch::channel(None).0,
             pending_start: CancellationToken::new(),
             pending_stop: CancellationToken::new(),
@@ -177,6 +225,7 @@ impl Default for FlashblocksP2PState {
             publishing_status,
             payload_id: PayloadId::default(),
             payload_timestamp: 0,
+            canonical_timestamp: None,
             flashblock_timestamp: 0,
             flashblock_index: 0,
             flashblocks: Vec::new(),
@@ -264,10 +313,11 @@ impl FlashblocksP2PState {
     }
 
     /// Sends an already serialized message to all connected peers.
-    pub(crate) fn send_to_all_peers(&self, bytes: &BytesMut) {
-        for conn in self.peers.values() {
-            if let Some(tx) = &conn.outbound_tx {
-                tx.try_send(bytes.clone()).ok();
+    pub(crate) fn send_to_all_peers(&self, bytes: BytesMut) {
+        let bytes = bytes.freeze();
+        for (peer_id, conn) in &self.peers {
+            if !conn.try_send_control(bytes.clone()) {
+                conn.reset_connection(*peer_id, "publisher control could not be queued");
             }
         }
     }
@@ -278,38 +328,41 @@ impl FlashblocksP2PState {
         &mut self,
         payload_id: PayloadId,
         flashblock_index: u64,
-        bytes: &BytesMut,
+        base_epoch: Option<u64>,
+        bytes: &Bytes,
     ) {
-        for (peer_id, conn) in &self.peers {
-            if !conn.send_enabled
-                || self.peer_received_flashblock(*peer_id, payload_id, flashblock_index)
+        let mut observed = self.observed_payloads.iter_mut().find(|observed| {
+            observed.payload_id == payload_id && observed.flashblock_index == flashblock_index
+        });
+        for (peer_id, conn) in &mut self.peers {
+            if conn.reset.is_cancelled()
+                || !conn.send_enabled
+                || observed
+                    .as_ref()
+                    .is_some_and(|observed| observed.received_peers.contains(peer_id))
             {
                 continue;
             }
-            self.observed_payloads
-                .iter_mut()
-                .find(|observed_payload| {
-                    observed_payload.payload_id == payload_id
-                        && observed_payload.flashblock_index == flashblock_index
-                })
-                .map(|observed_payload| observed_payload.send_peers.insert(*peer_id));
-
-            if let Some(tx) = &conn.outbound_tx
-                && tx.try_send(bytes.clone()).is_ok()
-            {
+            if conn.try_send_frame(bytes) {
+                if let Some(observed) = observed.as_mut() {
+                    observed.send_peers.insert(*peer_id);
+                }
+                if let Some(epoch) = base_epoch {
+                    // This peer can suppress the echo without advancing its receive epoch.
+                    conn.note_forwarded_base(payload_id, epoch);
+                }
                 conn.metrics.record_outbound_bandwidth_bytes(bytes.len());
+            } else {
+                metrics::counter!("worldchain.flashblocks.p2p.outbound_frame_dropped").increment(1);
             }
         }
     }
 
     /// Sends a control message directly to a specific peer.
-    fn send_direct(&self, peer_id: PeerId, msg: FlashblocksP2PMsg) {
-        let bytes: &BytesMut = &msg.encode();
-        if let Some(conn) = self.peers.get(&peer_id)
-            && let Some(tx) = &conn.outbound_tx
-        {
-            tx.try_send(bytes.clone()).ok();
-        }
+    fn send_direct(&self, peer_id: PeerId, msg: FlashblocksP2PMsg) -> bool {
+        self.peers
+            .get(&peer_id)
+            .is_some_and(|conn| conn.try_send_control(msg.encode().freeze()))
     }
 
     /// Returns `true` if the peer has exceeded the control-message rate limit.
@@ -330,15 +383,23 @@ impl FlashblocksP2PState {
         self.peers
             .values()
             .filter(|peer_state| {
-                matches!(peer_state.receive_status, ReceiveStatus::Receiving { .. })
+                !peer_state.reset.is_cancelled()
+                    && matches!(peer_state.receive_status, ReceiveStatus::Receiving { .. })
             })
             .count()
     }
 
     fn receive_retry_cooldown_secs(ctx: &FlashblocksP2PCtx) -> u64 {
-        Duration::from_secs(ctx.fanout_args.rotation_interval)
-            .as_secs()
-            .max(1)
+        ctx.fanout_args
+            .rotation_interval
+            .max(CONTROL_MSG_WINDOW.as_secs())
+    }
+
+    fn can_request_peer(peer: &FlashblocksPeerState, now: u64, cooldown: u64) -> bool {
+        !peer.reset.is_cancelled()
+            && peer.receive_status == ReceiveStatus::NotReceiving
+            && (peer.receive_status_timestamp == 0
+                || now.saturating_sub(peer.receive_status_timestamp) >= cooldown)
     }
 
     fn clear_receive_state(peer_state: &mut FlashblocksPeerState, receive_status_timestamp: u64) {
@@ -352,10 +413,7 @@ impl FlashblocksP2PState {
         self.peers
             .iter()
             .filter_map(|(peer_id, peer_state)| {
-                if peer_state.receive_status == ReceiveStatus::NotReceiving
-                    && (peer_state.receive_status_timestamp == 0
-                        || peer_state.receive_status_timestamp + retry_cooldown <= now)
-                {
+                if Self::can_request_peer(peer_state, now, retry_cooldown) {
                     Some((*peer_id, peer_state.trusted))
                 } else {
                     None
@@ -365,38 +423,45 @@ impl FlashblocksP2PState {
     }
 
     fn begin_requesting_peer(&mut self, peer_id: PeerId) {
+        let queued = self.send_direct(peer_id, FlashblocksP2PMsg::RequestFlashblocks);
         let Some(peer_state) = self.connection_state_mut(&peer_id) else {
             return;
         };
-        let timestamp = Utc::now().timestamp() as u64;
-        peer_state.receive_status = ReceiveStatus::Requesting;
-        peer_state.receive_status_timestamp = timestamp;
+        let now = Utc::now().timestamp() as u64;
+        if queued {
+            peer_state.set_receive_control(ReceiveStatus::Requesting, now);
+        } else {
+            peer_state.receive_status_timestamp = now;
+        }
         tracing::trace!(
             target: "flashblocks::p2p",
             %peer_id,
-            "sending RequestFlashblocks to peer",
+            queued,
+            "attempted RequestFlashblocks",
         );
-        self.send_direct(peer_id, FlashblocksP2PMsg::RequestFlashblocks);
     }
 
     fn num_receive_or_requesting_peers(&self) -> usize {
         self.peers
             .values()
             .filter(|peer_state| {
-                matches!(
-                    peer_state.receive_status,
-                    ReceiveStatus::Receiving { .. } | ReceiveStatus::Requesting
-                )
+                !peer_state.reset.is_cancelled()
+                    && matches!(
+                        peer_state.receive_status,
+                        ReceiveStatus::Receiving { .. } | ReceiveStatus::Requesting
+                    )
             })
             .count()
     }
 
     pub fn maybe_request_receive_peers(&mut self, ctx: &FlashblocksP2PCtx) {
+        let now = Utc::now().timestamp() as u64;
+        let retry_cooldown = Self::receive_retry_cooldown_secs(ctx);
         // First, request any force-receive peers that are connected but not yet
         // receiving/requesting, regardless of the max_receive_peers limit.
         for force_peer in &ctx.fanout_args.force_receive_peers {
             if let Some(peer_state) = self.peers.get(force_peer)
-                && peer_state.receive_status == ReceiveStatus::NotReceiving
+                && Self::can_request_peer(peer_state, now, retry_cooldown)
             {
                 self.begin_requesting_peer(*force_peer);
             }
@@ -415,48 +480,77 @@ impl FlashblocksP2PState {
 
     fn expire_stale_receive_requests(&mut self, ctx: &FlashblocksP2PCtx) {
         let now = Utc::now().timestamp() as u64;
-        let mut cleared_any = false;
+        let retry_cooldown = Self::receive_retry_cooldown_secs(ctx);
 
         for (peer_id, peer_state) in &mut self.peers {
+            match peer_state.receive_status {
+                ReceiveStatus::Cancelling => {
+                    if !Self::try_cancel_receive(peer_state, now)
+                        && peer_state.receive_control_since.elapsed()
+                            >= Duration::from_secs(retry_cooldown)
+                    {
+                        peer_state
+                            .reset_connection(*peer_id, "receive cancellation could not be queued");
+                    }
+                }
+                ReceiveStatus::Draining
+                    if peer_state.receive_control_since.elapsed()
+                        >= Duration::from_secs(retry_cooldown) =>
+                {
+                    Self::clear_receive_state(peer_state, now.saturating_sub(retry_cooldown));
+                }
+                ReceiveStatus::TimedOut
+                    if peer_state.receive_control_since.elapsed()
+                        >= Duration::from_secs(retry_cooldown) =>
+                {
+                    peer_state.reset_connection(*peer_id, "subscription response did not arrive");
+                }
+                _ => {}
+            }
             if matches!(peer_state.receive_status, ReceiveStatus::Requesting)
-                && peer_state.receive_status_timestamp + RECEIVE_REQUEST_TIMEOUT_SECS <= now
+                && peer_state.receive_control_since.elapsed()
+                    >= Duration::from_secs(RECEIVE_REQUEST_TIMEOUT_SECS)
             {
                 tracing::trace!(
                     target: "flashblocks::p2p",
                     %peer_id,
-                    "receive request timed out, clearing peer",
+                    "receive request timed out, releasing receive slot",
                 );
-                Self::clear_receive_state(peer_state, now);
-                cleared_any = true;
+                peer_state.set_receive_control(ReceiveStatus::TimedOut, now);
             }
         }
 
-        if cleared_any {
-            self.maybe_request_receive_peers(ctx);
+        self.maybe_request_receive_peers(ctx);
+    }
+
+    fn try_cancel_receive(peer_state: &mut FlashblocksPeerState, now: u64) -> bool {
+        if !peer_state.try_send_control(FlashblocksP2PMsg::CancelFlashblocks.encode().freeze()) {
+            return false;
         }
+        peer_state.set_receive_control(ReceiveStatus::Draining, now);
+        true
     }
 
     fn worst_receive_peer(&self, ctx: &FlashblocksP2PCtx) -> Option<PeerId> {
         self.peers
             .iter()
             .filter_map(|(peer_id, peer_state)| {
-                if ctx.fanout_args.force_receive_peers.contains(peer_id) {
+                if peer_state.reset.is_cancelled()
+                    || ctx.fanout_args.force_receive_peers.contains(peer_id)
+                {
                     return None;
                 }
                 let ReceiveStatus::Receiving { score } = &peer_state.receive_status else {
                     return None;
                 };
-                Some((*peer_id, score.value()))
+                Some((
+                    *peer_id,
+                    peer_state.missing_base_epoch.is_some(),
+                    score.value(),
+                ))
             })
-            .max_by(
-                |(_, lhs_score), (_, rhs_score)| match (lhs_score, rhs_score) {
-                    (None, None) => std::cmp::Ordering::Equal,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (Some(lhs), Some(rhs)) => lhs.cmp(rhs),
-                },
-            )
-            .map(|(peer_id, _)| peer_id)
+            .max_by_key(|(_, missing_base, score)| (*missing_base, score.is_none(), *score))
+            .map(|(peer_id, _, _)| peer_id)
     }
 
     fn maybe_start_rotation(&mut self, ctx: &FlashblocksP2PCtx) {
@@ -485,15 +579,20 @@ impl FlashblocksP2PState {
 
         let evict_timestamp = Utc::now().timestamp() as u64;
         if let Some(evict_state) = self.connection_state_mut(&evict) {
-            Self::clear_receive_state(evict_state, evict_timestamp);
+            evict_state.draining_previous_receive = true;
+            evict_state.set_receive_control(ReceiveStatus::Cancelling, evict_timestamp);
+            Self::try_cancel_receive(evict_state, evict_timestamp);
         }
-        self.send_direct(evict, FlashblocksP2PMsg::CancelFlashblocks);
 
         self.begin_requesting_peer(candidate);
     }
 
     /// Returns `Err` if the peer should receive a reputation penalty.
-    fn handle_request(&mut self, ctx: &FlashblocksP2PCtx, peer_id: PeerId) -> Result<(), ()> {
+    fn handle_request(
+        &mut self,
+        ctx: &FlashblocksP2PCtx,
+        peer_id: PeerId,
+    ) -> Result<Option<Arc<CancellationToken>>, ()> {
         if self.check_control_rate_limit(&peer_id) {
             tracing::trace!(
                 target: "flashblocks::p2p",
@@ -504,10 +603,10 @@ impl FlashblocksP2PState {
         }
 
         let Some(peer_state) = self.connection_state(&peer_id) else {
-            return Ok(());
+            return Ok(None);
         };
 
-        if peer_state.send_enabled {
+        if peer_state.send_enabled || peer_state.send_request_pending {
             tracing::trace!(
                 target: "flashblocks::p2p",
                 %peer_id,
@@ -515,32 +614,78 @@ impl FlashblocksP2PState {
             );
             return Err(());
         }
-        let peer_is_trusted = peer_state.trusted;
-        let send_count = self.peers.values().filter(|s| s.send_enabled).count();
 
-        if !peer_is_trusted && send_count >= ctx.fanout_args.max_send_peers {
-            tracing::trace!(
-                target: "flashblocks::p2p",
-                %peer_id,
-                send_count,
-                max_send_peers = ctx.fanout_args.max_send_peers,
-                "rejecting RequestFlashblocks: send set full",
-            );
-            self.send_direct(peer_id, FlashblocksP2PMsg::RejectFlashblocks);
-            return Ok(());
+        if self.has_send_capacity(ctx) {
+            self.respond_to_send_request(peer_id, true);
+            return Ok(None);
         }
 
+        // Only current network membership may grant an exemption at capacity.
+        let Some(peer_state) = self.connection_state_mut(&peer_id) else {
+            return Ok(None);
+        };
+        peer_state.send_request_pending = true;
+        Ok(Some(peer_state.restart_trust_lookup()))
+    }
+
+    fn has_send_capacity(&self, ctx: &FlashblocksP2PCtx) -> bool {
+        self.peers
+            .values()
+            .filter(|s| s.send_enabled && !s.reset.is_cancelled())
+            .count()
+            < ctx.fanout_args.max_send_peers
+    }
+
+    fn respond_to_send_request(&mut self, peer_id: PeerId, accepted: bool) {
+        let Some(peer_state) = self.connection_state_mut(&peer_id) else {
+            return;
+        };
+        if peer_state.reset.is_cancelled() {
+            return;
+        }
+        let response = if accepted {
+            FlashblocksP2PMsg::AcceptFlashblocks
+        } else {
+            FlashblocksP2PMsg::RejectFlashblocks
+        };
+        let queued = peer_state.try_send_control(response.encode().freeze());
         tracing::trace!(
             target: "flashblocks::p2p",
             %peer_id,
-            trusted = peer_is_trusted,
-            send_count = send_count + 1,
-            "accepted RequestFlashblocks, adding peer to send set",
+            trusted = peer_state.trusted,
+            accepted,
+            queued,
+            "responded to RequestFlashblocks",
         );
-        let peer_state = self.connection_state_mut(&peer_id).expect("peer exists");
-        peer_state.send_enabled = true;
-        self.send_direct(peer_id, FlashblocksP2PMsg::AcceptFlashblocks);
-        Ok(())
+        peer_state.send_enabled = accepted && queued;
+        if !queued {
+            peer_state.reset_connection(peer_id, "subscription response could not be queued");
+        }
+    }
+
+    fn finish_peer_trust_lookup(
+        &mut self,
+        ctx: &FlashblocksP2PCtx,
+        peer_id: PeerId,
+        lookup: &Arc<CancellationToken>,
+        trusted: bool,
+    ) {
+        let Some(peer_state) = self.connection_state_mut(&peer_id) else {
+            return;
+        };
+        if lookup.is_cancelled()
+            || peer_state
+                .trust_lookup
+                .as_ref()
+                .is_none_or(|active| !Arc::ptr_eq(active, lookup))
+        {
+            return;
+        }
+        peer_state.set_trusted(peer_id, trusted);
+        peer_state.trust_lookup = None;
+        if std::mem::take(&mut peer_state.send_request_pending) {
+            self.respond_to_send_request(peer_id, trusted || self.has_send_capacity(ctx));
+        }
     }
 
     /// Returns `Err` if the peer should receive a reputation penalty.
@@ -560,9 +705,20 @@ impl FlashblocksP2PState {
                     %peer_id,
                     "peer accepted our receive request, now receiving flashblocks",
                 );
-                peer_state.receive_status = ReceiveStatus::Receiving {
-                    score: Score::new(ctx.fanout_args.score_samples),
-                };
+                peer_state.draining_previous_receive = false;
+                peer_state.set_receive_control(
+                    ReceiveStatus::Receiving {
+                        score: Score::new(ctx.fanout_args.score_samples),
+                    },
+                    peer_state.receive_status_timestamp,
+                );
+                Ok(())
+            }
+            ReceiveStatus::TimedOut => {
+                let now = Utc::now().timestamp() as u64;
+                peer_state.draining_previous_receive = true;
+                peer_state.set_receive_control(ReceiveStatus::Cancelling, now);
+                Self::try_cancel_receive(peer_state, now);
                 Ok(())
             }
             // Unsolicited accept — we never asked this peer.
@@ -589,7 +745,7 @@ impl FlashblocksP2PState {
         };
 
         match peer_state.receive_status {
-            ReceiveStatus::Requesting => {
+            ReceiveStatus::Requesting | ReceiveStatus::TimedOut => {
                 tracing::trace!(
                     target: "flashblocks::p2p",
                     %peer_id,
@@ -622,6 +778,12 @@ impl FlashblocksP2PState {
             return Ok(());
         };
 
+        if std::mem::take(&mut peer_state.send_request_pending) {
+            if let Some(lookup) = peer_state.trust_lookup.take() {
+                lookup.cancel();
+            }
+            return Ok(());
+        }
         if !peer_state.send_enabled {
             tracing::trace!(
                 target: "flashblocks::p2p",
@@ -679,11 +841,49 @@ pub struct FlashblocksHandle {
     pub ctx: FlashblocksP2PCtx,
     /// Builder signing key used to sign outgoing authorized P2P messages.
     pub(crate) publisher: Option<Publisher>,
+    pub(crate) publication_fence: Option<LocalPublicationFence>,
     /// One active control and one cancellable handover while old I/O drains.
     pub(super) control_admission: Arc<tokio::sync::Semaphore>,
+    pub(super) pending_authorizations: Arc<Mutex<Vec<std::sync::Weak<Authorization>>>>,
     /// Thread-safe mutable state of the flashblocks protocol.
     /// Protected by a mutex to allow concurrent access from multiple connections.
     pub state: Arc<Mutex<FlashblocksP2PState>>,
+}
+
+/// Supplies the currently admitted local publishing epoch.
+pub trait PublicationAuthority: std::fmt::Debug + Send + Sync {
+    fn publication_epoch(&self) -> Option<u64>;
+}
+
+/// Binds in-process grants to the epoch that issued them without changing signed P2P bytes.
+#[derive(Clone, Debug)]
+pub struct LocalPublicationFence {
+    authority: Arc<dyn PublicationAuthority>,
+    grant: Arc<Mutex<Option<(PayloadId, u64, u64)>>>,
+}
+
+impl LocalPublicationFence {
+    pub fn new(authority: Arc<dyn PublicationAuthority>) -> Self {
+        Self {
+            authority,
+            grant: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn bind_grant(&self, id: PayloadId, timestamp: u64) -> bool {
+        let Some(epoch) = self.authority.publication_epoch() else {
+            return false;
+        };
+        *self.grant.lock() = Some((id, timestamp, epoch));
+        true
+    }
+
+    fn permits(&self, authorization: Authorization) -> bool {
+        let Some(epoch) = self.authority.publication_epoch() else {
+            return false;
+        };
+        *self.grant.lock() == Some((authorization.payload_id, authorization.timestamp, epoch))
+    }
 }
 
 impl FlashblocksHandle {
@@ -734,7 +934,9 @@ impl FlashblocksHandle {
         let handle = Self {
             ctx,
             publisher,
+            publication_fence: None,
             control_admission: Arc::new(tokio::sync::Semaphore::new(2)),
+            pending_authorizations: Arc::default(),
             state,
         };
         let moved_handle = handle.clone();
@@ -750,7 +952,6 @@ impl FlashblocksHandle {
                 rotation_interval.tick().await;
                 let mut state = moved_handle.state.lock();
                 state.expire_stale_receive_requests(&moved_handle.ctx);
-                state.maybe_request_receive_peers(&moved_handle.ctx);
                 state.maybe_start_rotation(&moved_handle.ctx);
             }
         });
@@ -758,21 +959,47 @@ impl FlashblocksHandle {
         handle
     }
 
+    pub fn with_local_publication_fence(mut self, fence: Option<LocalPublicationFence>) -> Self {
+        self.publication_fence = fence;
+        self
+    }
+
+    pub fn check_local_publication(
+        &self,
+        authorization: Authorization,
+    ) -> Result<(), FlashblocksP2PError> {
+        if self
+            .publication_fence
+            .as_ref()
+            .is_some_and(|fence| !fence.permits(authorization))
+        {
+            return Err(FlashblocksP2PError::NotClearedToPublish);
+        }
+        Ok(())
+    }
+
     pub(crate) fn on_peer_connected<N: FlashblocksP2PNetworkHandle>(
         &self,
         network: N,
         peer_id: PeerId,
-        outbound_tx: mpsc::Sender<BytesMut>,
-    ) {
+        outbound_tx: mpsc::Sender<OutboundMessage>,
+    ) -> Arc<CancellationToken> {
+        let mut conn_state = FlashblocksPeerState::new(peer_id);
+        let reset = conn_state.reset.clone();
         // Ignore self-connections (can occur when discovery hairpins through the NLB).
         if peer_id == network.local_node_record().id {
-            return;
+            reset.cancel();
+            return reset;
         }
 
+        let lookup = conn_state.restart_trust_lookup();
         {
             let mut state = self.state.lock();
-            let mut conn_state = FlashblocksPeerState::new(peer_id);
             conn_state.outbound_tx = Some(outbound_tx);
+            let network = network.clone();
+            conn_state.disconnect = Some(PeerDisconnect(Arc::new(move |peer| {
+                network.disconnect_peer(peer);
+            })));
             let replaced = state.peers.insert(peer_id, conn_state);
 
             tracing::trace!(
@@ -782,84 +1009,80 @@ impl FlashblocksHandle {
                 "flashblocks peer connected",
             );
 
-            if replaced.is_none() {
+            if let Some(replaced) = replaced {
+                replaced.reset.cancel();
+            } else {
                 self.ctx.metrics.increment_connected_peers();
             }
 
             state.maybe_request_receive_peers(&self.ctx);
         }
 
+        self.refresh_peer_trust(network, peer_id, lookup);
+        reset
+    }
+
+    fn refresh_peer_trust<N: FlashblocksP2PNetworkHandle>(
+        &self,
+        network: N,
+        peer_id: PeerId,
+        lookup_token: Arc<CancellationToken>,
+    ) {
         let handle = self.clone();
         tokio::spawn(async move {
             const MAX_RETRIES: u32 = 5;
-            const RETRY_DELAY: Duration = Duration::from_secs(1);
+            const RETRY_DELAY: Duration = Duration::from_millis(100);
 
-            let mut trusted = false;
-            for attempt in 1..=MAX_RETRIES {
-                match network.get_peer_by_id(peer_id).await {
-                    Ok(Some(peer_info)) => {
-                        // we consider trusted both trusted peers inserted in the startup command
-                        // and peers inserted through the `admin_addTrustedPeer` JSON RPC
-                        trusted = peer_info.kind.is_trusted() || peer_info.kind.is_static();
-                        break;
-                    }
-                    Ok(None) if attempt < MAX_RETRIES => {
-                        tracing::trace!(
-                            target: "flashblocks::p2p",
-                            %peer_id,
-                            attempt,
-                            "peer info not found; retrying",
-                        );
+            let lookup = async {
+                for attempt in 1..=MAX_RETRIES {
+                    if attempt > 1 {
                         tokio::time::sleep(RETRY_DELAY).await;
                     }
-                    Ok(None) => {
-                        tracing::trace!(
-                            target: "flashblocks::p2p",
-                            %peer_id,
-                            "peer info not found after {MAX_RETRIES} attempts; defaulting to untrusted",
-                        );
-                        return;
-                    }
-                    Err(error) if attempt < MAX_RETRIES => {
-                        tracing::trace!(
-                            target: "flashblocks::p2p",
-                            %peer_id,
-                            %error,
-                            attempt,
-                            "failed to load peer info; retrying",
-                        );
-                        tokio::time::sleep(RETRY_DELAY).await;
-                    }
-                    Err(error) => {
-                        tracing::trace!(
-                            target: "flashblocks::p2p",
-                            %peer_id,
-                            %error,
-                            "failed to load peer info after {MAX_RETRIES} attempts; defaulting to untrusted",
-                        );
-                        return;
+                    match network.get_peer_by_id(peer_id).await {
+                        Ok(Some(peer_info)) => {
+                            return peer_info.kind.is_trusted() || peer_info.kind.is_static();
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::trace!(target: "flashblocks::p2p", %peer_id, %error, attempt, "peer classification lookup failed");
+                        }
                     }
                 }
-            }
-
-            let mut state = handle.state.lock();
-            if let Some(conn) = state.connection_state_mut(&peer_id) {
-                conn.set_trusted(peer_id, trusted);
-                tracing::trace!(
-                    target: "flashblocks::p2p",
-                    %peer_id,
-                    trusted,
-                    "peer trust classification resolved",
-                );
-            }
+                false
+            };
+            let trusted = tokio::select! {
+                biased;
+                () = lookup_token.cancelled() => return,
+                result = tokio::time::timeout(PEER_TRUST_LOOKUP_TIMEOUT, lookup) => {
+                    result.unwrap_or(false)
+                }
+            };
+            handle.state.lock().finish_peer_trust_lookup(
+                &handle.ctx,
+                peer_id,
+                &lookup_token,
+                trusted,
+            );
         });
     }
 
-    pub(crate) fn on_peer_disconnected(&self, peer_id: PeerId) {
+    pub(crate) fn on_peer_disconnected(
+        &self,
+        peer_id: PeerId,
+        connection: &Arc<CancellationToken>,
+    ) {
         let mut state = self.state.lock();
+        if state
+            .peers
+            .get(&peer_id)
+            .is_none_or(|peer| !Arc::ptr_eq(&peer.reset, connection))
+        {
+            return;
+        }
         let removed = state.peers.remove(&peer_id);
 
         if let Some(conn_state) = &removed {
+            conn_state.reset.cancel();
             tracing::trace!(
                 target: "flashblocks::p2p",
                 %peer_id,
@@ -875,9 +1098,27 @@ impl FlashblocksHandle {
     }
 
     /// Returns `Err` if the peer should receive a reputation penalty.
-    pub(crate) fn handle_request_message(&self, peer_id: PeerId) -> Result<(), ()> {
-        let mut state = self.state.lock();
-        state.handle_request(&self.ctx, peer_id)
+    pub(crate) fn handle_request_message<N: FlashblocksP2PNetworkHandle>(
+        &self,
+        network: N,
+        peer_id: PeerId,
+        connection: &Arc<CancellationToken>,
+    ) -> Result<(), ()> {
+        let refresh = {
+            let mut state = self.state.lock();
+            if connection.is_cancelled()
+                || state
+                    .connection_state(&peer_id)
+                    .is_none_or(|peer| !Arc::ptr_eq(&peer.reset, connection))
+            {
+                return Ok(());
+            }
+            state.handle_request(&self.ctx, peer_id)?
+        };
+        if let Some(lookup) = refresh {
+            self.refresh_peer_trust(network, peer_id, lookup);
+        }
+        Ok(())
     }
 
     /// Returns `Err` if the peer should receive a reputation penalty.
@@ -925,18 +1166,20 @@ impl FlashblocksHandle {
             .ok()
             .flatten()
             .map(|h| {
+                self.state.lock().canonical_timestamp = Some(h.timestamp());
                 ChainEvent::Canon(alloy_eips::BlockNumHash {
                     number: h.number(),
                     hash: h.hash(),
                 })
             });
 
+        let state = self.state.clone();
         let canon = futures::stream::iter(initial_tip)
-            .chain(
-                provider
-                    .canonical_state_stream()
-                    .map(|n| ChainEvent::Canon(n.tip().num_hash())),
-            )
+            .chain(provider.canonical_state_stream().map(move |notification| {
+                let tip = notification.tip();
+                state.lock().canonical_timestamp = Some(tip.timestamp());
+                ChainEvent::Canon(tip.num_hash())
+            }))
             .boxed();
 
         world_chain_events_stream(
@@ -1121,7 +1364,10 @@ impl FlashblocksHandle {
         authorized_payload: AuthorizedPayload<FlashblocksPayloadV1>,
         commit: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
-        self.publish_guarded(authorized_payload, None, commit)
+        self.publish_guarded(authorized_payload, None, |_, _| {
+            commit()?;
+            Ok(None)
+        })
     }
 
     pub fn publish_new_with_lease<E: From<FlashblocksP2PError>>(
@@ -1130,14 +1376,83 @@ impl FlashblocksHandle {
         lease: &super::PublishingLease,
         commit: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
-        self.publish_guarded(authorized_payload, Some(lease), commit)
+        self.publish_guarded(authorized_payload, Some(lease), |_, _| {
+            commit()?;
+            Ok(None)
+        })
+    }
+
+    /// Returns the highest accepted Flashblock index and hash for this payload.
+    pub fn received_prefix_head(&self, id: PayloadId, timestamp: u64) -> Option<(u64, B256)> {
+        Self::received_head(&self.state.lock(), id, timestamp)
+    }
+
+    fn received_head(
+        state: &FlashblocksP2PState,
+        id: PayloadId,
+        timestamp: u64,
+    ) -> Option<(u64, B256)> {
+        if state.payload_id != id || state.payload_timestamp != timestamp {
+            return None;
+        }
+        state
+            .flashblocks
+            .iter()
+            .rev()
+            .flatten()
+            .next()
+            .map(|frame| (frame.index, frame.diff.block_hash))
+    }
+
+    /// Publish only when the executed predecessor is still the latest accepted wire frame.
+    pub fn publish_after_received_prefix(
+        &self,
+        authorized_payload: AuthorizedPayload<FlashblocksPayloadV1>,
+        lease: Option<&super::PublishingLease>,
+        previous: Option<B256>,
+    ) -> Result<(), FlashblocksP2PError> {
+        let timestamp = authorized_payload.authorized.authorization.timestamp;
+        let id = authorized_payload.msg().payload_id;
+        let index = authorized_payload.msg().index;
+        self.publish_guarded(authorized_payload, lease, |state, authorized| {
+            if state.payload_timestamp > timestamp
+                || (state.payload_timestamp == timestamp && state.payload_id != id)
+                || index > MAX_FLASHBLOCK_INDEX as u64
+            {
+                return Err(FlashblocksP2PError::StaleControlMessage);
+            }
+            let prefix_matches = match (previous, Self::received_head(state, id, timestamp)) {
+                (Some(previous), Some((last, hash))) => {
+                    previous == hash && last.checked_add(1) == Some(index)
+                }
+                (None, None) => index == 0,
+                _ => false,
+            };
+            if !prefix_matches {
+                return Err(FlashblocksP2PError::StaleControlMessage);
+            }
+
+            let bytes = FlashblocksP2PMsg::Authorized(authorized.authorized.clone()).encode();
+            if bytes.len() > MAX_FRAME {
+                return Err(FlashblocksP2PError::FrameTooLarge);
+            }
+            if lease.is_some_and(|lease| tokio::time::Instant::now() >= lease.deadline) {
+                return Err(FlashblocksP2PError::Signing(
+                    world_chain_signer::Error::Deadline,
+                ));
+            }
+            Ok(Some(bytes))
+        })
     }
 
     fn publish_guarded<E: From<FlashblocksP2PError>>(
         &self,
         authorized_payload: AuthorizedPayload<FlashblocksPayloadV1>,
         scope: Option<&super::PublishingLease>,
-        commit: impl FnOnce() -> Result<(), E>,
+        prepare: impl FnOnce(
+            &FlashblocksP2PState,
+            &AuthorizedPayload<FlashblocksPayloadV1>,
+        ) -> Result<Option<BytesMut>, E>,
     ) -> Result<(), E> {
         let mut state = self.state.lock();
         let PublishingStatus::Publishing { authorization } = *state.publishing_status.borrow()
@@ -1145,6 +1460,12 @@ impl FlashblocksHandle {
             return Err(FlashblocksP2PError::NotClearedToPublish.into());
         };
 
+        if state
+            .abandoned_through
+            .is_some_and(|timestamp| authorization.timestamp <= timestamp)
+        {
+            return Err(FlashblocksP2PError::NotClearedToPublish.into());
+        }
         if authorization != authorized_payload.authorized.authorization {
             return Err(FlashblocksP2PError::ExpiredAuthorization.into());
         }
@@ -1169,14 +1490,16 @@ impl FlashblocksHandle {
         if scope.is_some_and(|lease| tokio::time::Instant::now() >= lease.deadline) {
             return Err(FlashblocksP2PError::Signing(world_chain_signer::Error::Deadline).into());
         }
-        commit()?;
-        self.ctx.publish(&mut state, authorized_payload);
+        self.check_local_publication(authorization)?;
+        let wire = prepare(&state, &authorized_payload)?;
+        self.check_local_publication(authorization)?;
+        self.ctx.publish_frame(&mut state, authorized_payload, wire);
         Ok(())
     }
 
     /// Sends an already serialized protocol message to all currently connected peers.
     pub fn send_serialized_to_all_peers(&self, bytes: BytesMut) {
-        self.state.lock().send_to_all_peers(&bytes);
+        self.state.lock().send_to_all_peers(bytes);
     }
 
     /// Returns the current publishing status of this node.
@@ -1366,12 +1689,10 @@ impl FlashblocksP2PCtx {
                 "queueing flashblock",
             );
 
+            let bytes = bytes.freeze();
             let len = bytes.len();
             if let Some(store) = &self.evidence {
-                store.capture(
-                    payload.into(),
-                    alloy_primitives::Bytes::copy_from_slice(&bytes),
-                );
+                store.capture(payload.into(), alloy_primitives::Bytes::from(bytes.clone()));
             }
             if len > MAX_FRAME / 2 {
                 tracing::warn!(
@@ -1388,7 +1709,14 @@ impl FlashblocksP2PCtx {
             self.metrics
                 .record_flashblock_tx_count(payload.diff.transactions.len());
 
-            state.send_flashblock_to_send_set(payload.payload_id, payload.index, &bytes);
+            let base_epoch =
+                (payload.index == 0 && payload.base.is_some()).then_some(authorization.timestamp);
+            state.send_flashblock_to_send_set(
+                payload.payload_id,
+                payload.index,
+                base_epoch,
+                &bytes,
+            );
 
             let now = Utc::now()
                 .timestamp_nanos_opt()
@@ -1485,7 +1813,7 @@ impl<N: FlashblocksP2PNetworkHandle> ConnectionHandler for FlashblocksP2PProtoco
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
     use enr::{Enr, secp256k1::SecretKey};
@@ -1507,11 +1835,13 @@ mod tests {
     use world_chain_primitives::p2p::Authorized;
 
     #[derive(Clone, Debug, Default)]
-    struct MockNetwork {
+    pub(in crate::protocol) struct MockNetwork {
         noop: NoopNetwork,
         peer_lookup_responses: Arc<Mutex<VecDeque<Option<PeerInfo>>>>,
         lookup_calls: Arc<AtomicUsize>,
+        lookup_delay: Duration,
         disconnected_peers: Arc<Mutex<Vec<PeerId>>>,
+        pub(in crate::protocol) reputation_changes: Arc<Mutex<Vec<(PeerId, ReputationChangeKind)>>>,
     }
 
     impl MockNetwork {
@@ -1567,6 +1897,9 @@ mod tests {
 
         async fn get_peer_by_id(&self, _peer_id: PeerId) -> Result<Option<PeerInfo>, NetworkError> {
             self.lookup_calls.fetch_add(1, Ordering::SeqCst);
+            if !self.lookup_delay.is_zero() {
+                tokio::time::sleep(self.lookup_delay).await;
+            }
             Ok(self.peer_lookup_responses.lock().pop_front().flatten())
         }
 
@@ -1604,7 +1937,9 @@ mod tests {
         ) {
         }
 
-        fn reputation_change(&self, _peer_id: PeerId, _kind: ReputationChangeKind) {}
+        fn reputation_change(&self, peer_id: PeerId, kind: ReputationChangeKind) {
+            self.reputation_changes.lock().push((peer_id, kind));
+        }
 
         async fn reputation_by_id(
             &self,
@@ -1641,7 +1976,7 @@ mod tests {
     /// Creates a peer state with a per-peer outbound channel for message assertions.
     fn test_peer_state_with_channel(
         trusted: bool,
-    ) -> (FlashblocksPeerState, mpsc::Receiver<BytesMut>) {
+    ) -> (FlashblocksPeerState, mpsc::Receiver<OutboundMessage>) {
         let (tx, rx) = mpsc::channel(100);
         let peer_id = PeerId::random();
         let mut state = FlashblocksPeerState::new(peer_id);
@@ -1651,9 +1986,9 @@ mod tests {
     }
 
     /// Receives and decodes a direct control message from a per-peer channel.
-    fn recv_direct(rx: &mut mpsc::Receiver<BytesMut>) -> FlashblocksP2PMsg {
+    fn recv_direct(rx: &mut mpsc::Receiver<OutboundMessage>) -> FlashblocksP2PMsg {
         let bytes = rx.try_recv().expect("expected a direct message");
-        FlashblocksP2PMsg::decode(&mut &bytes[..]).expect("valid message")
+        FlashblocksP2PMsg::decode(&mut bytes.as_ref()).expect("valid message")
     }
 
     fn peer_state(fanout: &FlashblocksP2PState, peer_id: PeerId) -> &FlashblocksPeerState {
@@ -1773,6 +2108,183 @@ mod tests {
                 .expect("peer exists")
                 .trusted
         );
+    }
+
+    #[tokio::test]
+    async fn full_send_set_respects_live_trust_changes_without_reconnecting() {
+        let peer = PeerId::random();
+        let mut args = test_fanout_args();
+        args.max_receive_peers = 0;
+        args.max_send_peers = 1;
+        let authorizer = SigningKey::from_bytes(&[7; 32]);
+        let handle = FlashblocksHandle::with_fanout_args(authorizer.verifying_key(), None, args);
+        let mut active = test_peer_state(false);
+        active.send_enabled = true;
+        handle.state.lock().peers.insert(PeerId::random(), active);
+
+        let network = MockNetwork::with_peer_lookup_responses(vec![
+            Some(test_peer_info(peer, false)),
+            Some(test_peer_info(peer, true)),
+            Some(test_peer_info(peer, false)),
+        ]);
+        let (tx, mut rx) = mpsc::channel(10);
+        let connection = handle.on_peer_connected(network.clone(), peer, tx);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while peer_state(&handle.state.lock(), peer)
+                .trust_lookup
+                .is_some()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        for expected in [
+            FlashblocksP2PMsg::AcceptFlashblocks,
+            FlashblocksP2PMsg::RejectFlashblocks,
+        ] {
+            assert!(
+                handle
+                    .handle_request_message(network.clone(), peer, &connection)
+                    .is_ok()
+            );
+            let message = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                FlashblocksP2PMsg::decode(&mut message.as_ref()).unwrap(),
+                expected
+            );
+            if expected == FlashblocksP2PMsg::AcceptFlashblocks {
+                handle.handle_cancel_message(peer).unwrap();
+            }
+        }
+        assert!(!connection.is_cancelled());
+        assert!(!peer_state(&handle.state.lock(), peer).trusted);
+        assert!(network.disconnected_peers().is_empty());
+        assert_eq!(network.lookup_calls(), 3);
+    }
+
+    #[tokio::test]
+    async fn stalled_trust_lookup_falls_back_before_the_receive_deadline() {
+        let peer = PeerId::random();
+        let mut args = test_fanout_args();
+        args.max_receive_peers = 0;
+        args.max_send_peers = 0;
+        let authorizer = SigningKey::from_bytes(&[7; 32]);
+        let handle = FlashblocksHandle::with_fanout_args(authorizer.verifying_key(), None, args);
+        let network = MockNetwork {
+            lookup_delay: Duration::from_secs(RECEIVE_REQUEST_TIMEOUT_SECS + 1),
+            ..MockNetwork::with_peer_lookup_responses(vec![Some(test_peer_info(peer, true))])
+        };
+        let (tx, mut rx) = mpsc::channel(10);
+        let connection = handle.on_peer_connected(network.clone(), peer, tx);
+        assert!(
+            handle
+                .handle_request_message(network.clone(), peer, &connection)
+                .is_ok()
+        );
+        let message =
+            tokio::time::timeout(Duration::from_secs(RECEIVE_REQUEST_TIMEOUT_SECS), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            FlashblocksP2PMsg::decode(&mut message.as_ref()).unwrap(),
+            FlashblocksP2PMsg::RejectFlashblocks
+        );
+        assert!(!connection.is_cancelled());
+        assert_eq!(network.lookup_calls(), 1);
+        let state = handle.state.lock();
+        let peer = peer_state(&state, peer);
+        assert!(peer.trust_lookup.is_none() && !peer.send_request_pending && !peer.send_enabled);
+    }
+
+    #[tokio::test]
+    async fn relay_restart_restores_trusted_feed_at_capacity() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../primitives/testdata/flashblock-evidence-v1.json"
+        ))
+        .unwrap();
+        let evidence: world_chain_primitives::evidence::FlashblockEvidence =
+            serde_json::from_value(fixture["evidence"].clone()).unwrap();
+        let public_follower = PeerId::random();
+        let trusted_follower = PeerId::random();
+        let extra_follower = PeerId::random();
+        let authorizer = SigningKey::from_bytes(&[7; 32]);
+        let mut args = test_fanout_args();
+        args.max_receive_peers = 0;
+        args.max_send_peers = 1;
+        let mut first_connection = None;
+
+        for _ in 0..2 {
+            let relay =
+                FlashblocksHandle::with_fanout_args(authorizer.verifying_key(), None, args.clone());
+            let mut subscriptions = Vec::new();
+            for (peer, trusted) in [
+                (public_follower, false),
+                (trusted_follower, true),
+                (extra_follower, false),
+            ] {
+                let network = MockNetwork {
+                    lookup_delay: Duration::from_millis(25),
+                    ..MockNetwork::with_peer_lookup_responses(vec![Some(test_peer_info(
+                        peer, trusted,
+                    ))])
+                };
+                let (tx, mut rx) = mpsc::channel(10);
+                let connection = relay.on_peer_connected(network.clone(), peer, tx);
+                if peer == trusted_follower {
+                    if let Some(first) = &first_connection {
+                        assert!(
+                            relay
+                                .handle_request_message(network.clone(), peer, first)
+                                .is_ok()
+                        );
+                        assert!(rx.try_recv().is_err());
+                    } else {
+                        first_connection = Some(connection.clone());
+                    }
+                }
+                relay
+                    .handle_request_message(network.clone(), peer, &connection)
+                    .unwrap();
+                let response = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let expected = if peer == extra_follower {
+                    FlashblocksP2PMsg::RejectFlashblocks
+                } else {
+                    FlashblocksP2PMsg::AcceptFlashblocks
+                };
+                assert_eq!(
+                    FlashblocksP2PMsg::decode(&mut response.as_ref()).unwrap(),
+                    expected
+                );
+                subscriptions.push((peer, connection, rx));
+            }
+
+            let mut frame = &evidence.wire[1..];
+            let parts = Authorized::parse(&mut frame).unwrap();
+            parts.verify(relay.ctx.authorizer_vk).unwrap();
+            relay.ctx.publish_frame(
+                &mut relay.state.lock(),
+                parts.into_authorized().unwrap().into_unchecked(),
+                Some(BytesMut::from(evidence.wire.as_ref())),
+            );
+            for (peer, connection, mut rx) in subscriptions {
+                if peer == extra_follower {
+                    assert!(rx.try_recv().is_err());
+                } else {
+                    let frame = rx.try_recv().unwrap();
+                    assert_eq!(frame.as_ref(), evidence.wire.as_ref());
+                }
+                relay.on_peer_disconnected(peer, &connection);
+            }
+        }
     }
 
     #[test]
@@ -1899,7 +2411,12 @@ mod tests {
         fanout.peers.insert(victim, victim_state);
         fanout.peers.insert(trusted_requester, requester_state);
 
-        assert!(fanout.handle_request(&ctx, trusted_requester).is_ok());
+        let connection = fanout
+            .handle_request(&ctx, trusted_requester)
+            .unwrap()
+            .unwrap();
+        assert!(requester_rx.try_recv().is_err());
+        fanout.finish_peer_trust_lookup(&ctx, trusted_requester, &connection, true);
 
         assert!(peer_state(&fanout, victim).send_enabled);
         assert!(peer_state(&fanout, trusted_requester).send_enabled);
@@ -1908,6 +2425,169 @@ mod tests {
             recv_direct(&mut requester_rx),
             FlashblocksP2PMsg::AcceptFlashblocks
         );
+    }
+
+    #[test]
+    fn full_send_set_admits_only_verified_trusted_peer_after_lookup() {
+        let mut args = test_fanout_args();
+        args.max_send_peers = 1;
+        let ctx = test_ctx(args);
+        let mut fanout = FlashblocksP2PState::default();
+        let mut active = test_peer_state(false);
+        active.send_enabled = true;
+        fanout.peers.insert(PeerId::random(), active);
+
+        for (trusted, expected) in [
+            (true, FlashblocksP2PMsg::AcceptFlashblocks),
+            (false, FlashblocksP2PMsg::RejectFlashblocks),
+        ] {
+            let peer_id = PeerId::random();
+            let (mut peer, mut rx) = test_peer_state_with_channel(false);
+            let startup_lookup = peer.restart_trust_lookup();
+            fanout.peers.insert(peer_id, peer);
+
+            let lookup = fanout.handle_request(&ctx, peer_id).unwrap().unwrap();
+            assert!(startup_lookup.is_cancelled());
+            assert!(fanout.handle_request(&ctx, peer_id).is_err());
+            assert!(rx.try_recv().is_err());
+            fanout.finish_peer_trust_lookup(&ctx, peer_id, &startup_lookup, true);
+            fanout.finish_peer_trust_lookup(&ctx, peer_id, &Arc::default(), true);
+            assert!(rx.try_recv().is_err());
+            fanout.finish_peer_trust_lookup(&ctx, peer_id, &lookup, trusted);
+            assert_eq!(recv_direct(&mut rx), expected);
+            let state = peer_state(&fanout, peer_id);
+            assert_eq!(state.send_enabled, trusted);
+            assert!(!state.send_request_pending);
+        }
+    }
+
+    #[test]
+    fn cancelled_trust_lookup_cannot_admit_a_later_request() {
+        let mut args = test_fanout_args();
+        args.max_send_peers = 0;
+        let ctx = test_ctx(args);
+        let mut fanout = FlashblocksP2PState::default();
+        let peer = PeerId::random();
+        let (state, mut rx) = test_peer_state_with_channel(false);
+        fanout.peers.insert(peer, state);
+
+        let cancelled = fanout.handle_request(&ctx, peer).unwrap().unwrap();
+        fanout.handle_cancel(peer).unwrap();
+        assert!(cancelled.is_cancelled());
+
+        let current = fanout.handle_request(&ctx, peer).unwrap().unwrap();
+        fanout.finish_peer_trust_lookup(&ctx, peer, &cancelled, true);
+        assert!(rx.try_recv().is_err());
+        assert!(!peer_state(&fanout, peer).trusted);
+        fanout.finish_peer_trust_lookup(&ctx, peer, &current, false);
+        assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::RejectFlashblocks);
+        assert!(!peer_state(&fanout, peer).send_enabled);
+        assert!(!peer_state(&fanout, peer).reset.is_cancelled());
+    }
+
+    #[test]
+    fn rotation_retries_cancel_after_queue_pressure() {
+        let mut args = test_fanout_args();
+        args.max_receive_peers = 1;
+        let ctx = test_ctx(args);
+        let mut fanout = FlashblocksP2PState::default();
+        let current = PeerId::random();
+        let replacement = PeerId::random();
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut old = test_peer_state(false);
+        old.outbound_tx = Some(tx);
+        old.receive_status = ReceiveStatus::Receiving {
+            score: Score::new(4),
+        };
+        assert!(old.try_send_control(FlashblocksP2PMsg::AcceptFlashblocks.encode().freeze()));
+        let (new, mut new_rx) = test_peer_state_with_channel(false);
+        fanout.peers.insert(current, old);
+        fanout.peers.insert(replacement, new);
+
+        fanout.maybe_start_rotation(&ctx);
+        assert_eq!(
+            peer_state(&fanout, current).receive_status,
+            ReceiveStatus::Cancelling
+        );
+        assert_eq!(
+            recv_direct(&mut new_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
+        assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::AcceptFlashblocks);
+        fanout.expire_stale_receive_requests(&ctx);
+        assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::CancelFlashblocks);
+        assert_eq!(
+            peer_state(&fanout, current).receive_status,
+            ReceiveStatus::Draining
+        );
+        assert!(!peer_state(&fanout, current).reset.is_cancelled());
+
+        let old = fanout.peers.get_mut(&current).unwrap();
+        old.receive_control_since -= CONTROL_MSG_WINDOW;
+        fanout.expire_stale_receive_requests(&ctx);
+        assert!(peer_state(&fanout, current).draining_previous_receive);
+        fanout.begin_requesting_peer(current);
+        assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::RequestFlashblocks);
+        assert!(peer_state(&fanout, current).draining_previous_receive);
+        fanout.handle_accept(&ctx, current).unwrap();
+        assert!(!peer_state(&fanout, current).draining_previous_receive);
+    }
+
+    #[test]
+    fn saturated_subscription_response_resets_connection_without_enabling_send() {
+        for max_send_peers in [0, 1] {
+            let mut args = test_fanout_args();
+            args.max_send_peers = max_send_peers;
+            let ctx = test_ctx(args);
+            let mut fanout = FlashblocksP2PState::default();
+            let peer = PeerId::random();
+            let (tx, mut rx) = mpsc::channel(1);
+            let mut state = test_peer_state(false);
+            state.outbound_tx = Some(tx);
+            let network = MockNetwork::default();
+            let observed = network.clone();
+            state.disconnect = Some(PeerDisconnect(Arc::new(move |peer| {
+                network.disconnect_peer(peer)
+            })));
+            assert!(state.try_send_control(FlashblocksP2PMsg::CancelFlashblocks.encode().freeze()));
+            fanout.peers.insert(peer, state);
+
+            if let Some(connection) = fanout.handle_request(&ctx, peer).unwrap() {
+                fanout.finish_peer_trust_lookup(&ctx, peer, &connection, false);
+            }
+            assert!(peer_state(&fanout, peer).reset.is_cancelled());
+            assert_eq!(observed.disconnected_peers(), vec![peer]);
+            assert!(!peer_state(&fanout, peer).send_enabled);
+            assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::CancelFlashblocks);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn relay_shares_wire_bytes_and_bounds_only_the_slow_peer() {
+        let mut fanout = FlashblocksP2PState::default();
+        let a = PeerId::random();
+        let b = PeerId::random();
+        let (mut slow, mut slow_rx) = test_peer_state_with_channel(false);
+        let (mut healthy, mut healthy_rx) = test_peer_state_with_channel(false);
+        slow.send_enabled = true;
+        healthy.send_enabled = true;
+        fanout.peers.insert(a, slow);
+        fanout.peers.insert(b, healthy);
+        let frame = Bytes::from(vec![0x42; MAX_FRAME]);
+        for index in 0..3 {
+            fanout.send_flashblock_to_send_set(PayloadId::new([1; 8]), index, None, &frame);
+            let received = healthy_rx.try_recv().unwrap();
+            assert_eq!(received.as_ref().as_ptr(), frame.as_ptr());
+        }
+        let first = slow_rx.try_recv().unwrap();
+        let second = slow_rx.try_recv().unwrap();
+        assert_eq!(first.as_ref().as_ptr(), frame.as_ptr());
+        assert_eq!(second.as_ref().as_ptr(), frame.as_ptr());
+        assert!(slow_rx.try_recv().is_err());
+        drop((first, second));
+        fanout.send_flashblock_to_send_set(PayloadId::new([1; 8]), 3, None, &frame);
+        assert!(slow_rx.try_recv().is_ok());
     }
 
     #[test]
@@ -1933,7 +2613,7 @@ mod tests {
 
         assert_eq!(
             peer_state(&fanout, current_peer).receive_status,
-            ReceiveStatus::NotReceiving
+            ReceiveStatus::Draining
         );
         assert_eq!(
             peer_state(&fanout, candidate_peer).receive_status,
@@ -1994,7 +2674,7 @@ mod tests {
         ));
         assert_eq!(
             peer_state(&fanout, slow_peer).receive_status,
-            ReceiveStatus::NotReceiving
+            ReceiveStatus::Draining
         );
         assert_eq!(
             peer_state(&fanout, candidate_peer).receive_status,
@@ -2091,7 +2771,7 @@ mod tests {
             .connection_state_mut(&peer)
             .expect("peer exists")
             .receive_status_timestamp =
-            Utc::now().timestamp() as u64 - ctx.fanout_args.rotation_interval.max(1);
+            Utc::now().timestamp() as u64 - FlashblocksP2PState::receive_retry_cooldown_secs(&ctx);
 
         fanout.maybe_request_receive_peers(&ctx);
         assert_eq!(
@@ -2101,7 +2781,7 @@ mod tests {
     }
 
     #[test]
-    fn timed_out_request_is_cleared_and_replaced() {
+    fn timed_out_request_releases_slot_and_cancels_late_accept() {
         let stale_peer = PeerId::random();
         let replacement_peer = PeerId::random();
         let mut fanout_args = test_fanout_args();
@@ -2112,8 +2792,7 @@ mod tests {
         // Manually put stale_peer in Requesting state (simulating a prior request).
         let (mut stale_state, mut stale_rx) = test_peer_state_with_channel(false);
         stale_state.receive_status = ReceiveStatus::Requesting;
-        stale_state.receive_status_timestamp =
-            Utc::now().timestamp() as u64 - RECEIVE_REQUEST_TIMEOUT_SECS;
+        stale_state.receive_control_since -= Duration::from_secs(RECEIVE_REQUEST_TIMEOUT_SECS);
         let (replacement_state, mut replacement_rx) = test_peer_state_with_channel(false);
         fanout.peers.insert(stale_peer, stale_state);
         fanout.peers.insert(replacement_peer, replacement_state);
@@ -2122,7 +2801,7 @@ mod tests {
 
         assert_eq!(
             peer_state(&fanout, stale_peer).receive_status,
-            ReceiveStatus::NotReceiving
+            ReceiveStatus::TimedOut
         );
         assert_eq!(
             peer_state(&fanout, replacement_peer).receive_status,
@@ -2133,6 +2812,265 @@ mod tests {
             FlashblocksP2PMsg::RequestFlashblocks
         );
         assert!(stale_rx.try_recv().is_err());
+        assert!(fanout.handle_accept(&ctx, stale_peer).is_ok());
+        assert_eq!(
+            recv_direct(&mut stale_rx),
+            FlashblocksP2PMsg::CancelFlashblocks
+        );
+        assert_eq!(
+            peer_state(&fanout, stale_peer).receive_status,
+            ReceiveStatus::Draining
+        );
+        assert!(fanout.handle_accept(&ctx, stale_peer).is_err());
+        assert!(fanout.handle_accept(&ctx, replacement_peer).is_ok());
+        assert_eq!(fanout.num_receive_peers(), 1);
+    }
+
+    #[test]
+    fn timed_out_response_does_not_retry_until_resolved() {
+        let peer = PeerId::random();
+        let ctx = test_ctx(test_fanout_args());
+        let mut fanout = FlashblocksP2PState::default();
+        let (mut state, mut rx) = test_peer_state_with_channel(false);
+        state.receive_status = ReceiveStatus::TimedOut;
+        fanout.peers.insert(peer, state);
+
+        fanout.maybe_request_receive_peers(&ctx);
+        assert!(rx.try_recv().is_err());
+
+        assert!(fanout.handle_reject(&ctx, peer).is_ok());
+        assert_eq!(
+            peer_state(&fanout, peer).receive_status,
+            ReceiveStatus::NotReceiving
+        );
+        assert!(fanout.handle_reject(&ctx, peer).is_err());
+    }
+
+    #[test]
+    fn unanswered_request_resets_the_session_before_retrying_the_peer() {
+        let peer = PeerId::random();
+        let mut args = test_fanout_args();
+        args.max_receive_peers = 1;
+        args.force_receive_peers.push(peer);
+        let ctx = test_ctx(args);
+        let mut fanout = FlashblocksP2PState::default();
+        let (mut original, mut original_rx) = test_peer_state_with_channel(false);
+        let network = MockNetwork::default();
+        let disconnect = network.clone();
+        original.disconnect = Some(PeerDisconnect(Arc::new(move |id| {
+            disconnect.disconnect_peer(id)
+        })));
+        fanout.peers.insert(peer, original);
+
+        fanout.maybe_request_receive_peers(&ctx);
+        assert_eq!(
+            recv_direct(&mut original_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
+        fanout.peers.get_mut(&peer).unwrap().receive_control_since -=
+            Duration::from_secs(RECEIVE_REQUEST_TIMEOUT_SECS);
+        fanout.expire_stale_receive_requests(&ctx);
+        assert_eq!(
+            peer_state(&fanout, peer).receive_status,
+            ReceiveStatus::TimedOut
+        );
+        assert!(original_rx.try_recv().is_err());
+        assert!(network.disconnected_peers().is_empty());
+
+        fanout.peers.get_mut(&peer).unwrap().receive_control_since -=
+            Duration::from_secs(FlashblocksP2PState::receive_retry_cooldown_secs(&ctx));
+        fanout.expire_stale_receive_requests(&ctx);
+        fanout.expire_stale_receive_requests(&ctx);
+        assert!(peer_state(&fanout, peer).reset.is_cancelled());
+        assert_eq!(network.disconnected_peers(), vec![peer]);
+        assert!(original_rx.try_recv().is_err());
+
+        let (replacement, mut replacement_rx) = test_peer_state_with_channel(false);
+        fanout.peers.insert(peer, replacement);
+        fanout.maybe_request_receive_peers(&ctx);
+        assert_eq!(
+            recv_direct(&mut replacement_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
+    }
+
+    #[test]
+    fn late_accept_retries_cancel_when_outbound_queue_is_full() {
+        let peer = PeerId::random();
+        let ctx = test_ctx(test_fanout_args());
+        let mut fanout = FlashblocksP2PState::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(OutboundMessage::control(
+            FlashblocksP2PMsg::RequestFlashblocks.encode().freeze(),
+        ))
+        .expect("queue request");
+        let mut state = test_peer_state(false);
+        state.outbound_tx = Some(tx);
+        state.receive_status = ReceiveStatus::TimedOut;
+        fanout.peers.insert(peer, state);
+
+        assert!(fanout.handle_accept(&ctx, peer).is_ok());
+        assert_eq!(
+            peer_state(&fanout, peer).receive_status,
+            ReceiveStatus::Cancelling
+        );
+        assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::RequestFlashblocks);
+        fanout.expire_stale_receive_requests(&ctx);
+        assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::CancelFlashblocks);
+        assert_eq!(
+            peer_state(&fanout, peer).receive_status,
+            ReceiveStatus::Draining
+        );
+    }
+
+    #[test]
+    fn rotation_prefers_an_incomplete_feed_over_a_slower_complete_feed() {
+        let ctx = test_ctx(test_fanout_args());
+        let mut fanout = FlashblocksP2PState::default();
+        let incomplete = PeerId::random();
+        let complete = PeerId::random();
+        for (peer, latency) in [(incomplete, 1), (complete, 100)] {
+            let mut state = test_peer_state(false);
+            let mut score = Score::new(4);
+            score.record(latency);
+            state.set_receive_control(ReceiveStatus::Receiving { score }, 0);
+            state.note_receive_epoch(PayloadId::new([1; 8]), 10, false);
+            fanout.peers.insert(peer, state);
+        }
+
+        fanout.peers.get_mut(&complete).unwrap().note_receive_epoch(
+            PayloadId::new([1; 8]),
+            10,
+            true,
+        );
+        for state in fanout.peers.values_mut() {
+            state.note_receive_epoch(PayloadId::new([1; 8]), 12, false);
+        }
+        assert_eq!(fanout.worst_receive_peer(&ctx), Some(incomplete));
+        fanout
+            .peers
+            .get_mut(&incomplete)
+            .unwrap()
+            .note_receive_epoch(PayloadId::new([1; 8]), 10, true);
+        assert_eq!(fanout.worst_receive_peer(&ctx), Some(complete));
+    }
+
+    #[test]
+    fn bidirectional_feed_is_credited_for_a_base_we_forwarded() {
+        let ctx = test_ctx(test_fanout_args());
+        let mut fanout = FlashblocksP2PState::default();
+        let receiving = PeerId::random();
+        let bidirectional = PeerId::random();
+        let (mut both, mut outbound) = test_peer_state_with_channel(false);
+        both.send_enabled = true;
+        for (peer, mut state, latency) in [
+            (receiving, test_peer_state(false), 1),
+            (bidirectional, both, 100),
+        ] {
+            let mut score = Score::new(4);
+            score.record(latency);
+            state.set_receive_control(ReceiveStatus::Receiving { score }, 0);
+            state.note_receive_epoch(PayloadId::new([1; 8]), 10, false);
+            fanout.peers.insert(peer, state);
+        }
+
+        let frame = Bytes::from_static(&[0x42]);
+        fanout.send_flashblock_to_send_set(PayloadId::new([1; 8]), 0, Some(10), &frame);
+        assert_eq!(outbound.try_recv().unwrap().as_ref(), frame.as_ref());
+        for state in fanout.peers.values_mut() {
+            state.note_receive_epoch(PayloadId::new([1; 8]), 12, false);
+        }
+        assert_eq!(fanout.worst_receive_peer(&ctx), Some(receiving));
+    }
+
+    #[test]
+    fn locally_forwarded_base_has_credit_without_an_observation() {
+        let mut fanout = FlashblocksP2PState::default();
+        let peer = PeerId::random();
+        let (mut state, mut outbound) = test_peer_state_with_channel(false);
+        state.send_enabled = true;
+        fanout.peers.insert(peer, state);
+
+        let id = PayloadId::new([1; 8]);
+        fanout.send_flashblock_to_send_set(id, 0, Some(12), &Bytes::from_static(&[0x42]));
+        assert!(outbound.try_recv().is_ok());
+        assert!(fanout.observed_payloads.is_empty());
+
+        let state = fanout.peers.get_mut(&peer).unwrap();
+        let receiving = ReceiveStatus::Receiving {
+            score: Score::new(4),
+        };
+        state.set_receive_control(receiving.clone(), 0);
+        state.note_receive_epoch(id, 12, false);
+        state.note_receive_epoch(id, 14, false);
+        assert_eq!(state.missing_base_epoch, None);
+
+        state.set_receive_control(receiving, 0);
+        let different_payload = PayloadId::new([2; 8]);
+        state.note_receive_epoch(different_payload, 12, false);
+        state.note_receive_epoch(id, 14, false);
+        assert_eq!(state.missing_base_epoch, Some((12, different_payload)));
+    }
+
+    #[test]
+    fn forwarding_a_newer_base_does_not_finish_the_peers_current_epoch() {
+        let mut fanout = FlashblocksP2PState::default();
+        let peer = PeerId::random();
+        let (mut state, mut outbound) = test_peer_state_with_channel(false);
+        state.send_enabled = true;
+        state.set_receive_control(
+            ReceiveStatus::Receiving {
+                score: Score::new(4),
+            },
+            0,
+        );
+        state.note_receive_epoch(PayloadId::new([1; 8]), 10, false);
+        fanout.peers.insert(peer, state);
+
+        let id = PayloadId::new([1; 8]);
+        fanout.observed_payloads.push_back(ObservedPayload {
+            payload_id: id,
+            timestamp: 12,
+            flashblock_index: 0,
+            received_peers: HashSet::new(),
+            send_peers: HashSet::new(),
+        });
+        fanout.send_flashblock_to_send_set(id, 0, Some(12), &Bytes::from_static(&[0x42]));
+        assert!(outbound.try_recv().is_ok());
+        assert!(fanout.observed_payloads[0].send_peers.contains(&peer));
+        fanout.observed_payloads.pop_front().unwrap();
+        assert_eq!(peer_state(&fanout, peer).missing_base_epoch, None);
+
+        let state = fanout.peers.get_mut(&peer).unwrap();
+        state.note_receive_epoch(id, 10, true);
+        state.note_receive_epoch(id, 12, false);
+        state.note_receive_epoch(id, 14, false);
+        assert_eq!(state.missing_base_epoch, None);
+    }
+
+    #[test]
+    fn renewed_receive_subscription_drops_completeness_from_the_previous_one() {
+        let ctx = test_ctx(test_fanout_args());
+        let mut fanout = FlashblocksP2PState::default();
+        let peer = PeerId::random();
+        let mut state = test_peer_state(false);
+        state.set_receive_control(
+            ReceiveStatus::Receiving {
+                score: Score::new(4),
+            },
+            0,
+        );
+        state.note_receive_epoch(PayloadId::new([1; 8]), 10, false);
+        state.note_receive_epoch(PayloadId::new([1; 8]), 12, false);
+        assert_eq!(state.missing_base_epoch, Some((10, PayloadId::new([1; 8]))));
+        state.set_receive_control(ReceiveStatus::Requesting, 15);
+        fanout.peers.insert(peer, state);
+
+        assert!(fanout.handle_accept(&ctx, peer).is_ok());
+        let state = fanout.peers.get_mut(&peer).unwrap();
+        assert_eq!(state.missing_base_epoch, None);
+        state.note_receive_epoch(PayloadId::new([1; 8]), 18, true);
+        assert_eq!(state.missing_base_epoch, None);
     }
 
     #[test]
@@ -2159,7 +3097,7 @@ mod tests {
 
         assert_eq!(
             peer_state(&fanout, silent_peer).receive_status,
-            ReceiveStatus::NotReceiving
+            ReceiveStatus::Draining
         );
         assert_eq!(
             peer_state(&fanout, replacement_peer).receive_status,
@@ -2260,8 +3198,8 @@ mod tests {
 
         let mut steady_state = test_peer_state(false);
         let mut rotating_state = test_peer_state(false);
-        let candidate_state = test_peer_state(true);
-        let replacement_state = test_peer_state(true);
+        let (candidate_state, mut candidate_rx) = test_peer_state_with_channel(true);
+        let (replacement_state, mut replacement_rx) = test_peer_state_with_channel(true);
 
         let mut steady_score = Score::new(score_samples);
         steady_score.record(10);
@@ -2281,6 +3219,10 @@ mod tests {
         fanout.maybe_start_rotation(&ctx);
 
         // Accept the candidate so it transitions to Receiving.
+        assert_eq!(
+            recv_direct(&mut candidate_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
         assert!(fanout.handle_accept(&ctx, candidate_peer).is_ok());
 
         let authorizer = SigningKey::from_bytes(&[7; 32]);
@@ -2310,11 +3252,19 @@ mod tests {
 
         assert_eq!(
             peer_state(&fanout, candidate_peer).receive_status,
-            ReceiveStatus::NotReceiving
+            ReceiveStatus::Draining
         );
         assert_eq!(
             peer_state(&fanout, replacement_peer).receive_status,
             ReceiveStatus::Requesting
+        );
+        assert_eq!(
+            recv_direct(&mut candidate_rx),
+            FlashblocksP2PMsg::CancelFlashblocks
+        );
+        assert_eq!(
+            recv_direct(&mut replacement_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
         );
     }
 
@@ -2430,10 +3380,58 @@ mod tests {
         fanout.peers.insert(peer, state);
 
         for _ in 0..MAX_CONTROL_MSGS_PER_WINDOW {
-            assert!(fanout.handle_request(&ctx, peer).is_ok());
+            let connection = fanout.handle_request(&ctx, peer).unwrap().unwrap();
+            fanout.finish_peer_trust_lookup(&ctx, peer, &connection, false);
             assert_eq!(recv_direct(&mut rx), FlashblocksP2PMsg::RejectFlashblocks);
         }
         assert!(fanout.handle_request(&ctx, peer).is_err());
+    }
+
+    #[test]
+    fn pinned_receive_peer_observes_cooldown_after_rejection() {
+        let pinned = PeerId::random();
+        let fallback = PeerId::random();
+        let mut args = test_fanout_args();
+        args.rotation_interval = 1;
+        args.max_receive_peers = 2;
+        args.force_receive_peers = vec![pinned];
+        let ctx = test_ctx(args);
+        let (pinned_state, mut pinned_rx) = test_peer_state_with_channel(false);
+        let (fallback_state, mut fallback_rx) = test_peer_state_with_channel(false);
+        let mut fanout = FlashblocksP2PState::default();
+        fanout.peers.insert(pinned, pinned_state);
+        fanout.peers.insert(fallback, fallback_state);
+
+        fanout.maybe_request_receive_peers(&ctx);
+        assert_eq!(
+            recv_direct(&mut pinned_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
+        assert_eq!(
+            recv_direct(&mut fallback_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
+        assert!(fanout.handle_reject(&ctx, pinned).is_ok());
+        assert!(
+            pinned_rx.try_recv().is_err(),
+            "reject must not cause an immediate retry"
+        );
+
+        let pinned_state = fanout.connection_state_mut(&pinned).expect("pinned peer");
+        pinned_state.receive_status_timestamp -= 2;
+        fanout.maybe_request_receive_peers(&ctx);
+        assert!(
+            pinned_rx.try_recv().is_err(),
+            "short rotation must not shorten retry backoff"
+        );
+
+        let pinned_state = fanout.connection_state_mut(&pinned).expect("pinned peer");
+        pinned_state.receive_status_timestamp -= CONTROL_MSG_WINDOW.as_secs();
+        fanout.maybe_request_receive_peers(&ctx);
+        assert_eq!(
+            recv_direct(&mut pinned_rx),
+            FlashblocksP2PMsg::RequestFlashblocks
+        );
     }
 
     #[test]
@@ -2497,7 +3495,7 @@ mod tests {
         ));
         assert_eq!(
             peer_state(&fanout, regular_peer).receive_status,
-            ReceiveStatus::NotReceiving
+            ReceiveStatus::Cancelling
         );
         assert_eq!(
             peer_state(&fanout, candidate_peer).receive_status,

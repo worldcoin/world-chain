@@ -10,6 +10,7 @@ use alloy_eips::{eip2718::Encodable2718, eip7685::EMPTY_REQUESTS_HASH};
 use alloy_genesis::{Genesis, GenesisAccount};
 use alloy_network::{Ethereum, EthereumWallet, NetworkTransactionBuilder};
 use alloy_primitives::{Address, B64, Sealed, hex};
+use alloy_provider::RootProvider;
 use alloy_rpc_types::TransactionRequest;
 use alloy_rpc_types_engine::{
     CancunPayloadFields, ExecutionPayloadV1, ExecutionPayloadV2, ExecutionPayloadV3,
@@ -38,7 +39,7 @@ use reth_node_builder::{
     NodeHandle,
     rpc::{EngineValidatorAddOn, RethRpcAddOns},
 };
-use reth_node_core::args::{PayloadBuilderArgs, RpcServerArgs};
+use reth_node_core::args::{PayloadBuilderArgs, RpcServerArgs, TxPoolArgs};
 use reth_optimism_forks::OpHardfork;
 use reth_optimism_node::OpPayloadAttributes;
 use reth_optimism_payload_builder::OpPayloadAttrs;
@@ -48,14 +49,17 @@ use reth_tasks::{Runtime, TaskExecutor};
 use revm_primitives::{B256, Bytes, TxKind, U256};
 use std::{
     collections::BTreeMap,
-    net::TcpListener,
     ops::Range,
+    path::PathBuf,
     sync::{Arc, LazyLock},
     time::Duration,
 };
 use tracing::{info, span};
 use world_chain_chainspec::{WorldChainSpec, WorldChainSpecBuilder};
-use world_chain_node::node::{WorldChainNode, WorldChainNodeContext, WorldChainNodePrimitiveTypes};
+use world_chain_node::{
+    engine_transport::LocalEngine,
+    node::{WorldChainNode, WorldChainNodeContext, WorldChainNodePrimitiveTypes},
+};
 use world_chain_primitives::{
     flashblocks::Flashblock, p2p::Authorization, payload_id::force_op_payload_id_v3,
 };
@@ -150,6 +154,7 @@ where
     pub node: WorldChainNodeTestContext<T>,
     pub ext_context: WorldChainNodeExtContext<T>,
     pub beacon_engine_handle: ConsensusEngineHandle<<WorldChainNode<T> as NodeTypes>::Payload>,
+    pub local_engine: Option<RootProvider>,
 }
 
 type WorldChainNodeExtContext<T> = <T as WorldChainNodeContext<
@@ -176,12 +181,16 @@ pub struct WorldChainTestBuilder {
     nodes: u8,
     #[builder(default)]
     flashblocks: bool,
+    #[builder(default)]
+    local_engine: bool,
     #[builder(default = true)]
     access_list: bool,
     #[builder(default)]
     tx_peers: bool,
     #[builder(default)]
     disable_gossip: bool,
+    #[builder(default)]
+    disable_tx_gossip: bool,
     /// Enables the `admin` RPC namespace on the HTTP server (off by default).
     #[builder(default)]
     admin_rpc: bool,
@@ -200,8 +209,14 @@ pub struct WorldChainTestBuilder {
     flashblock_evidence: bool,
     #[builder(default)]
     flashblock_receipt_proofs: bool,
+    verified_blockspace_capacity: Option<u8>,
     unsafe_block_evidence_url: Option<String>,
     block_uncompressed_size_limit: Option<u64>,
+    builder_gas_limit: Option<u64>,
+    data_dir: Option<PathBuf>,
+    tx_pool_args: Option<TxPoolArgs>,
+    rpc_tx_fee_cap: Option<u128>,
+    sequencer_url: Option<String>,
     #[builder(default = Arc::new(CHAIN_SPEC.clone()))]
     chain_spec: Arc<WorldChainSpec>,
 }
@@ -354,7 +369,9 @@ where
         nodes: num_nodes,
         tx_peers: enable_tx_peers,
         disable_gossip,
+        disable_tx_gossip,
         flashblocks: flashblocks_enabled,
+        local_engine,
         access_list,
         admin_rpc,
         http_api,
@@ -363,8 +380,14 @@ where
         preconfirmed_logs,
         flashblock_evidence,
         flashblock_receipt_proofs,
+        verified_blockspace_capacity,
         unsafe_block_evidence_url,
         block_uncompressed_size_limit,
+        builder_gas_limit,
+        data_dir,
+        tx_pool_args,
+        rpc_tx_fee_cap,
+        sequencer_url,
         chain_spec,
     } = config;
     unsafe {
@@ -380,6 +403,10 @@ where
         .with_http();
     if ws_rpc {
         rpc_args = rpc_args.with_ws().with_ws_unused_port();
+        if !shared_rpc_port {
+            // Different loopback addresses keep the listeners separate while both bind port zero.
+            rpc_args.ws_addr = std::net::Ipv6Addr::LOCALHOST.into();
+        }
     }
     if admin_rpc {
         // Expose all standard namespaces (incl. `admin`) so the
@@ -388,6 +415,9 @@ where
     }
     if let Some(http_api) = http_api {
         rpc_args = rpc_args.with_http_api(http_api);
+    }
+    if let Some(fee_cap) = rpc_tx_fee_cap {
+        rpc_args.rpc_tx_fee_cap = fee_cap;
     }
 
     let mut node_config: NodeConfig<WorldChainSpec> = NodeConfig::new(chain_spec.clone())
@@ -401,6 +431,9 @@ where
             ..Default::default()
         })
         .with_unused_ports();
+    if let Some(tx_pool_args) = tx_pool_args {
+        node_config = node_config.with_txpool(tx_pool_args);
+    }
 
     // discv5 ports seem to be clashing
     node_config.network.discovery.disable_discovery = true;
@@ -447,17 +480,19 @@ where
             )
         };
         let mut config = config;
+        config.args.rollup.sequencer.clone_from(&sequencer_url);
         config.args.preconfirmed_logs = preconfirmed_logs;
         config.args.flashblock_evidence = flashblock_evidence;
         config.args.flashblock_receipt_proofs = flashblock_receipt_proofs;
+        if let Some(capacity) = verified_blockspace_capacity {
+            config.args.pbh.verified_blockspace_capacity = capacity;
+        }
         config.args.unsafe_block_evidence_url = unsafe_block_evidence_url.clone();
         config.args.builder.block_uncompressed_size_limit = block_uncompressed_size_limit;
-        if ws_rpc && !shared_rpc_port {
-            // Reth combines HTTP and WS when both configured socket addresses use port zero.
-            let listener = TcpListener::bind((node_config.rpc.ws_addr, 0))?;
-            node_config.rpc.ws_port = listener.local_addr()?.port();
+        node_config.network.disable_tx_gossip = disable_tx_gossip;
+        if let Some(gas_limit) = builder_gas_limit {
+            node_config.builder.gas_limit = Some(gas_limit);
         }
-
         let node = WorldChainNode::<T>::new(config.args.clone().into_config(&mut node_config)?);
 
         let ext_context = node.ext_context::<FullNodeTypesAdapter<
@@ -465,13 +500,25 @@ where
             TmpDB,
             BlockchainProvider<NodeTypesWithDBAdapter<WorldChainNode<T>, TmpDB>>,
         >>();
+        let (local_tx, local_rx) = if local_engine {
+            let (send, recv) = tokio::sync::oneshot::channel();
+            (Some(send), Some(recv))
+        } else {
+            (None, None)
+        };
 
+        let builder = NodeBuilder::new(node_config.clone());
+        let builder = match &data_dir {
+            Some(root) => {
+                builder.testing_node_with_datadir(exec.clone(), root.join(idx.to_string()))
+            }
+            None => builder.testing_node(exec.clone()),
+        };
         let NodeHandle {
             node,
             node_exit_future: _,
         } =
-            NodeBuilder::new(node_config.clone())
-                .testing_node(exec.clone())
+            builder
                 .with_types_and_provider::<WorldChainNode<T>, BlockchainProvider<
                     NodeTypesWithDBAdapter<WorldChainNode<T>, TmpDB>,
                 >>()
@@ -483,6 +530,17 @@ where
                     let sequencer_client = config.args.rollup.sequencer.map(SequencerClient::new);
                     let eth_api_ext = WorldChainEthApiExt::new(pool, provider, sequencer_client);
                     ctx.modules.replace_configured(eth_api_ext.into_rpc())?;
+                    Ok(())
+                })
+                .on_rpc_started(move |ctx, _| {
+                    if let Some(tx) = local_tx {
+                        let client = LocalEngine::client(
+                            ctx.auth_module.module_mut().clone().into(),
+                            Duration::from_secs(2),
+                        );
+                        tx.send(RootProvider::new(client))
+                            .map_err(|_| eyre!("local test Engine client receiver closed"))?;
+                    }
                     Ok(())
                 })
                 .launch_with_fn(|builder| {
@@ -519,6 +577,10 @@ where
             node,
             ext_context,
             beacon_engine_handle,
+            local_engine: match local_rx {
+                Some(recv) => Some(recv.await?),
+                None => None,
+            },
         };
 
         node_contexts.push(world_chain_test_node);

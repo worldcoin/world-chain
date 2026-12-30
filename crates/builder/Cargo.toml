@@ -23,13 +23,13 @@ reth-payload-primitives.workspace = true
 reth-payload-util.workspace = true
 reth-evm.workspace = true
 reth-node-api.workspace = true
-reth-revm.workspace = true
 reth-primitives-traits.workspace = true
 reth-tasks.workspace = true
 
 # op-reth
 reth-optimism-forks.workspace = true
 reth-optimism-node.workspace = true
+reth-optimism-evm.workspace = true
 reth-optimism-payload-builder.workspace = true
 reth-optimism-primitives.workspace = true
 
@@ -41,6 +41,8 @@ alloy-network.workspace = true
 op-alloy-consensus.workspace = true
 op-alloy-rpc-types.workspace = true
 alloy-op-evm.workspace = true
+evm2.workspace = true
+op-evm2.workspace = true
 alloy-rpc-types-engine.workspace = true
 
 # revm

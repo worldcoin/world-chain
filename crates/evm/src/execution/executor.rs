@@ -1,147 +1,165 @@
+use std::sync::Arc;
+
+use alloy_eip7928::{BlockAccessIndex, BlockAccessList};
 use crossbeam_channel::Sender;
-use reth_evm::{
-    Evm,
-    block::{BlockExecutionError, BlockExecutionResult, BlockExecutor, ExecutableTx},
+use evm2::{
+    TxResult, TxStateChanges,
+    block::{BundleSource, BundleState},
+    evm::{Bal, CacheDB},
 };
-use reth_revm::State;
-use revm::context::Block;
-use revm_database::{EmptyDB, states::bundle_state::BundleRetention};
+use reth_evm::{
+    BlockExecutionError, BlockExecutionOutput, BlockExecutor, CommitChanges, ExecutorTx, GasOutput,
+    StateUpdate,
+};
+use reth_optimism_evm::{OpBlockExecutor, OpRethEvmTypes};
 use tracing::error;
 
 use crate::BlockExecutionWitness;
 
-/// A [`BlockExecutor`] that delegates to an inner executor and, on
+/// Captures execution state after the OP executor successfully finishes a block.
 #[derive(Debug)]
-pub struct WorldChainBlockExecutor<E> {
-    /// The wrapped block executor.
-    pub(crate) inner: E,
-    /// Optional channel that receives the captured block on `finish`.
+pub struct WorldChainBlockExecutor<'a> {
+    pub(crate) inner: OpBlockExecutor<'a>,
     pub(crate) sender: Option<Sender<BlockExecutionWitness>>,
 }
 
-/// Snapshots execution state from a database when it is a [`State`] cache.
-trait MaybeWitness {
-    /// Returns a state snapshot if `self` is backed by a [`State`] cache.
-    fn witness(&self) -> Option<State<EmptyDB>>;
-}
+impl<'a> BlockExecutor for WorldChainBlockExecutor<'a> {
+    type Transaction = <OpBlockExecutor<'a> as BlockExecutor>::Transaction;
+    type Receipt = <OpBlockExecutor<'a> as BlockExecutor>::Receipt;
+    type Evm = <OpBlockExecutor<'a> as BlockExecutor>::Evm;
+    type TransactionResultWithState =
+        <OpBlockExecutor<'a> as BlockExecutor>::TransactionResultWithState;
+    type BlockAccessList = Bal;
 
-impl<T> MaybeWitness for T {
-    default fn witness(&self) -> Option<State<EmptyDB>> {
-        None
-    }
-}
-
-impl<DB> MaybeWitness for &mut State<DB> {
-    fn witness(&self) -> Option<State<EmptyDB>> {
-        let mut snapshot = State::builder()
-            .with_cached_prestate(self.cache.clone())
-            .with_block_hashes(self.block_hashes.clone())
-            .build();
-        snapshot.bundle_state = self.bundle_state.clone();
-        snapshot.transition_state = self.transition_state.clone();
-        snapshot.merge_transitions(BundleRetention::PlainState);
-        Some(snapshot)
-    }
-}
-
-impl<E> BlockExecutor for WorldChainBlockExecutor<E>
-where
-    E: BlockExecutor,
-{
-    type Transaction = E::Transaction;
-    type Receipt = E::Receipt;
-    type Evm = E::Evm;
-    type Result = E::Result;
-
-    fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
-        self.inner.apply_pre_execution_changes()
-    }
-
-    fn execute_transaction_without_commit(
-        &mut self,
-        tx: impl ExecutableTx<Self>,
-    ) -> Result<Self::Result, BlockExecutionError> {
-        self.inner.execute_transaction_without_commit(tx)
-    }
-
-    fn commit_transaction(&mut self, output: Self::Result) -> reth_evm::block::GasOutput {
-        self.inner.commit_transaction(output)
-    }
-
-    fn finish(
-        self,
-    ) -> Result<(Self::Evm, BlockExecutionResult<Self::Receipt>), BlockExecutionError> {
-        let (evm, result) = self.inner.finish()?;
-        if let Some(sender) = self.sender
-            && let Some(record) = evm.db().witness()
-        {
-            let block_number = evm.block().number();
-
-            let captured = BlockExecutionWitness {
-                block_number: block_number.to(),
-                record,
-            };
-
-            let _ = sender.try_send(captured).inspect_err(|e| {
-                error!(target: "world_chain::witness", %block_number, %e, "failed to send captured witness");
-            });
-        }
-
-        Ok((evm, result))
+    fn evm(&self) -> &Self::Evm {
+        self.inner.evm()
     }
 
     fn evm_mut(&mut self) -> &mut Self::Evm {
         self.inner.evm_mut()
     }
 
-    fn evm(&self) -> &Self::Evm {
-        self.inner.evm()
+    fn set_state_hook(&mut self, hook: impl FnMut(StateUpdate) + Send + 'static) -> bool {
+        self.inner.set_state_hook(hook)
+    }
+
+    fn convert_block_access_list(bal: &BlockAccessList) -> Result<Bal, BlockExecutionError> {
+        OpBlockExecutor::convert_block_access_list(bal)
+    }
+
+    fn set_block_access_list(&mut self, bal: Arc<Bal>) {
+        self.inner
+            .evm_mut()
+            .overlay_db_mut()
+            .bal_context
+            .set_bal(bal);
+    }
+
+    fn set_block_access_index(&mut self, index: BlockAccessIndex) {
+        self.inner
+            .evm_mut()
+            .overlay_db_mut()
+            .bal_context
+            .set_bal_index(index);
+    }
+
+    fn enable_block_access_list_builder(&mut self) {
+        self.inner
+            .evm_mut()
+            .overlay_db_mut()
+            .bal_context
+            .enable_bal_builder();
+    }
+
+    fn take_block_access_list(&mut self) -> Option<BlockAccessList> {
+        self.inner
+            .evm_mut()
+            .overlay_db_mut()
+            .bal_context
+            .take_bal_builder()
+            .map(Into::into)
+    }
+
+    fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
+        self.inner.apply_pre_execution_changes()
+    }
+
+    fn into_state(self) -> BundleState {
+        self.inner.into_state()
+    }
+
+    fn validate_transaction_gas_limit(
+        &mut self,
+        gas_limit: u64,
+    ) -> Result<(), BlockExecutionError> {
+        self.inner.validate_transaction_gas_limit(gas_limit)
+    }
+
+    fn execute_transaction_with_commit_condition(
+        &mut self,
+        tx: impl ExecutorTx<Self>,
+        condition: impl FnOnce(&TxResult<OpRethEvmTypes>, TxStateChanges<'_>) -> CommitChanges,
+    ) -> Result<Option<GasOutput>, BlockExecutionError> {
+        self.inner
+            .execute_transaction_with_commit_condition(tx, condition)
+    }
+
+    fn execute_transaction_without_commit(
+        &mut self,
+        tx: impl ExecutorTx<Self>,
+    ) -> Result<Self::TransactionResultWithState, BlockExecutionError> {
+        self.inner.execute_transaction_without_commit(tx)
+    }
+
+    fn commit_transaction(
+        &mut self,
+        output: Self::TransactionResultWithState,
+    ) -> Result<GasOutput, BlockExecutionError> {
+        self.inner.commit_transaction(output)
     }
 
     fn receipts(&self) -> &[Self::Receipt] {
         self.inner.receipts()
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::MaybeWitness;
-    use alloy_primitives::{Address, B256, U256};
-    use reth_revm::State;
-    use revm::{
-        DatabaseCommit,
-        state::{Account, AccountInfo},
-    };
+    fn finish_with_block_access_list(
+        self,
+    ) -> Result<(BlockExecutionOutput<Self::Receipt>, Option<BlockAccessList>), BlockExecutionError>
+    {
+        let (output, bal) = self.finish_with_prepared_block_access_list()?;
+        Ok((output, bal.map(Into::into)))
+    }
 
-    #[test]
-    fn witness_snapshot_preserves_pending_destruction_and_block_hash_reads() {
-        let address = Address::with_last_byte(1);
-        let mut state = State::builder().with_bundle_update().build();
-        state.insert_account(
-            address,
-            AccountInfo {
-                balance: U256::from(1),
+    fn finish_with_prepared_block_access_list(
+        mut self,
+    ) -> Result<(BlockExecutionOutput<Self::Receipt>, Option<Bal>), BlockExecutionError> {
+        let captured_bal = self
+            .inner
+            .evm_mut()
+            .overlay_db_mut()
+            .bal_context
+            .take_bal_builder();
+        let capture = self.sender.map(|sender| {
+            let evm = self.inner.evm();
+            let block_number = evm.block().number.saturating_to();
+            let record = CacheDB {
+                cache: evm.overlay_db().cache.clone(),
                 ..Default::default()
-            },
-        );
-        let mut destroyed = Account::default();
-        destroyed.mark_touch();
-        destroyed.mark_selfdestruct();
-        state.commit([(address, destroyed)].into_iter().collect());
-        state.block_hashes.insert(42, B256::with_last_byte(2));
-
-        let state_ref = &mut state;
-        let snapshot = state_ref
-            .witness()
-            .expect("state cache produces a witness snapshot");
-        assert!(snapshot.bundle_state.state[&address].was_destroyed());
-        assert_eq!(snapshot.block_hashes.get(42), Some(B256::with_last_byte(2)));
-        assert!(state.bundle_state.state.is_empty());
-        assert!(
-            state
-                .transition_state
-                .as_ref()
-                .is_some_and(|transitions| !transitions.transitions.is_empty())
-        );
+            };
+            (sender, block_number, record)
+        });
+        let (output, bal) = self.inner.finish_with_prepared_block_access_list()?;
+        if let Some((sender, block_number, mut record)) = capture {
+            // Commit the block output so the witness retains storage wipes and deployed code.
+            record.commit_source(&BundleSource(&output.state));
+            let captured = BlockExecutionWitness {
+                block_number,
+                record,
+            };
+            if let Err(err) = sender.try_send(captured) {
+                error!(target: "world_chain::witness", %block_number, %err, "failed to send captured witness");
+            }
+        }
+        Ok((output, captured_bal.or(bal)))
     }
 }

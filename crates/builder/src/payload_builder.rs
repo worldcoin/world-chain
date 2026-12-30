@@ -4,65 +4,49 @@ use crate::{
     },
     payload_txns::BestPayloadTxns,
     traits::{
-        context::PayloadBuilderCtx, context_builder::PayloadBuilderCtxBuilder,
-        payload_builder::FlashblockPayloadBuilder,
+        context::PayloadBuilderCtx,
+        context_builder::PayloadBuilderCtxBuilder,
+        payload_builder::{FlashblockPayloadBuilder, RevertedPbhJobs, RevertedPbhTransactions},
     },
 };
 use alloy_eips::Encodable2718;
-use alloy_primitives::TxHash;
-use op_revm::OpSpecId;
+use evm2::evm::Db;
+use op_alloy_consensus::OpTxEnvelope;
 use reth_evm::{
-    Evm, EvmFactory,
-    block::{BlockExecutor, BlockExecutorFactory},
+    BlockBuilder, BlockExecutorFactory, ConfigureEvm, Database, RecoveredTx,
+    database::StateProviderDatabase, execute::BlockBuilderOutcome,
 };
+use reth_optimism_evm::OpBlockExecutorFactory;
 use world_chain_evm::{
     BlockBuilderExt, PayloadBuildStage, WorldChainEvmConfig,
-    execution::{
-        bal::{BalBlockBuilder, CommittedState},
-        basic::FlashblocksBlockBuilder,
-    },
+    execution::{bal::CommittedState, basic::FlashblocksBlockBuilder},
     utils::{cache_prestate_from_bundle, estimated_da_size_bytes},
 };
 
 use alloy_consensus::{BlockHeader, Header};
 
-use alloy_op_evm::{
-    OpBlockExecutionCtx, OpBlockExecutor, OpBlockExecutorFactory, OpEvm, OpEvmFactory,
-    block::receipt_builder::OpReceiptBuilder,
-};
-use op_alloy_consensus::OpTxEnvelope;
-
 use reth_basic_payload_builder::{
     BuildArguments, BuildOutcome, BuildOutcomeKind, MissingPayloadBehaviour, PayloadBuilder,
     PayloadConfig,
 };
-use reth_evm::{
-    ConfigureEvm, Database, EvmEnv, RecoveredTx, execute::BlockBuilderOutcome,
-    precompiles::PrecompilesMap,
-};
-use reth_node_api::{BuiltPayloadExecutedBlock, NodePrimitives, PayloadBuilderError};
+use reth_node_api::{BuiltPayloadExecutedBlock, PayloadBuilderError};
 use reth_payload_primitives::BuildNextEnv;
-use reth_revm::database::StateProviderDatabase;
-use revm_database::State;
 use tracing::trace;
 use world_chain_primitives::access_list::FlashblockAccessList;
 
-use reth_optimism_node::{OpNextBlockEnvAttributes, OpRethReceiptBuilder, txpool::OpPooledTx};
+use reth_optimism_node::{OpNextBlockEnvAttributes, txpool::OpPooledTx};
 use reth_optimism_payload_builder::{
     builder::ExecutionInfo,
     config::OpBuilderConfig,
     payload::{OpBuiltPayload, OpPayloadAttrs, OpPayloadBuilderAttributes},
 };
-use reth_optimism_primitives::{
-    OpPrimitives, OpReceipt, OpTransactionSigned, transaction::OpTransaction,
-};
+use reth_optimism_primitives::OpPrimitives;
 use reth_payload_util::{BestPayloadTransactions, NoopPayloadTransactions, PayloadTransactions};
 use reth_provider::{
     BlockExecutionOutput, ChainSpecProvider, ProviderError, StateProvider, StateProviderFactory,
 };
 
-use reth_transaction_pool::{BestTransactionsAttributes, PoolTransaction, TransactionPool};
-use revm::{context::BlockEnv, inspector::NoOpInspector};
+use reth_transaction_pool::{BestTransactionsAttributes, TransactionPool};
 use std::{fmt::Debug, sync::Arc, time::Instant};
 use tracing::span;
 use world_chain_chainspec::WorldChainSpec;
@@ -86,6 +70,8 @@ pub struct FlashblocksPayloadBuilder<Pool, Client, CtxBuilder> {
     pub ctx_builder: CtxBuilder,
     /// Metrics recorder for the payload build pipeline.
     pub metrics: Arc<PayloadBuildMetrics>,
+    /// Rejection state registered by the basic payload generator.
+    pub basic_pbh_jobs: RevertedPbhJobs,
 }
 
 impl<Pool, Client, CtxBuilder> FlashblocksPayloadBuilder<Pool, Client, CtxBuilder>
@@ -112,6 +98,8 @@ where
         args: BuildArguments<OpPayloadBuilderAttributes, OpBuiltPayload>,
         best: impl Fn(BestTransactionsAttributes) -> T + Send + Sync + 'a,
         committed_payload: Option<&OpBuiltPayload>,
+        reverted_pbh: &RevertedPbhTransactions,
+        allow_optional_finalization: bool,
     ) -> Result<(BuildOutcome<OpBuiltPayload>, Option<FlashblockAccessList>), PayloadBuilderError>
     where
         T: PayloadTransactions<Transaction = <Pool as TransactionPool>::Transaction>,
@@ -150,6 +138,8 @@ where
             committed_payload,
             &mut attempt_metrics,
             self.bal_enabled,
+            reverted_pbh,
+            allow_optional_finalization,
         );
 
         attempt_metrics.record_stage_duration(PayloadBuildStage::Total, build_started.elapsed());
@@ -189,6 +179,10 @@ where
         &self,
         args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> Result<BuildOutcome<Self::BuiltPayload>, PayloadBuilderError> {
+        let reverted_pbh = self
+            .basic_pbh_jobs
+            .get(args.config.payload_id())
+            .unwrap_or_default();
         let converted_args = convert_build_args(args)?;
         self.build_payload(
             converted_args,
@@ -196,6 +190,8 @@ where
                 BestPayloadTransactions::new(self.pool.best_transactions_with_attributes(attrs))
             },
             None,
+            &reverted_pbh,
+            false,
         )
         .map(|(outcome, _access_list)| outcome)
     }
@@ -204,8 +200,6 @@ where
         &self,
         _args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> MissingPayloadBehaviour<Self::BuiltPayload> {
-        // we want to await the job that's already in progress because that should be returned as
-        // is, there's no benefit in racing another job
         MissingPayloadBehaviour::AwaitInProgress
     }
 
@@ -226,6 +220,8 @@ where
             converted_args,
             |_| NoopPayloadTransactions::<Pool::Transaction>::default(),
             None,
+            &RevertedPbhTransactions::default(),
+            false,
         )?
         .0
         .into_payload()
@@ -249,6 +245,10 @@ where
         self.metrics.clone()
     }
 
+    fn basic_pbh_jobs(&self) -> RevertedPbhJobs {
+        self.basic_pbh_jobs.clone()
+    }
+
     fn try_build_with_precommit(
         &self,
         args: BuildArguments<
@@ -256,6 +256,7 @@ where
             <Self as PayloadBuilder>::BuiltPayload,
         >,
         committed_payload: Option<&<Self as PayloadBuilder>::BuiltPayload>,
+        reverted_pbh: &RevertedPbhTransactions,
     ) -> Result<
         (
             BuildOutcome<<Self as PayloadBuilder>::BuiltPayload>,
@@ -270,6 +271,8 @@ where
                 BestPayloadTransactions::new(self.pool.best_transactions_with_attributes(attrs))
             },
             committed_payload,
+            reverted_pbh,
+            true,
         )
     }
 }
@@ -317,6 +320,8 @@ pub fn build<'a, Txs, Ctx, Pool>(
     committed_payload: Option<&OpBuiltPayload>,
     attempt_metrics: &mut PayloadBuildAttemptMetrics,
     bal_enabled: bool,
+    reverted_pbh: &RevertedPbhTransactions,
+    allow_optional_finalization: bool,
 ) -> Result<
     (
         BuildOutcomeKind<OpBuiltPayload>,
@@ -356,8 +361,8 @@ where
         .context_for_next_block(ctx.parent(), attributes.clone())
         .map_err(PayloadBuilderError::other)?;
 
-    let committed_state = CommittedState::<OpRethReceiptBuilder>::try_from(committed_payload)
-        .map_err(PayloadBuilderError::other)?;
+    let committed_state =
+        CommittedState::try_from(committed_payload).map_err(PayloadBuilderError::other)?;
 
     let effective_gas_limit = ctx
         .effective_gas_limit()
@@ -373,82 +378,46 @@ where
         "building new payload"
     );
 
-    let bundle_state = committed_state.bundle.clone();
-
-    let visited_transactions = committed_state
-        .transaction_hashes_iter()
-        .collect::<Vec<_>>();
-
     let cumulative_uncompressed_bytes: u64 = committed_state
         .transactions
         .iter()
         .map(|(_, tx)| tx.encode_2718_len() as u64)
         .sum();
 
-    if bal_enabled {
-        let mut state = State::builder()
-            .with_database(db)
-            .with_cached_prestate(cache_prestate_from_bundle(&bundle_state))
-            .with_bundle_update()
-            .with_bal_builder()
-            .build();
-
-        // 2. Create the block builder
-        let (tx, access_list_rx) = crossbeam_channel::bounded(1);
-
-        let builder = bal_block_builder(
-            &mut state,
-            execution_conext,
-            evm_env,
-            &committed_state,
-            ctx,
-            tx.clone(),
-        )?;
-
-        build_inner(
-            client,
-            committed_payload,
-            visited_transactions,
-            effective_gas_limit,
-            best,
-            pool,
-            ctx,
-            builder,
-            attempt_metrics,
-            &committed_state,
-            Some(access_list_rx),
-            cumulative_uncompressed_bytes,
-        )
+    let db = cache_prestate_from_bundle(Db::new(db), &committed_state.bundle);
+    let factory = OpBlockExecutorFactory::new(Arc::new(ctx.spec().clone()));
+    let evm = factory.evm_with_env(db, evm_env);
+    let executor = factory.create_executor(evm, execution_conext.clone());
+    let (access_list_tx, access_list_rx) = if bal_enabled {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        (Some(tx), Some(rx))
     } else {
-        let mut state = State::builder()
-            .with_database(db)
-            .with_cached_prestate(cache_prestate_from_bundle(&bundle_state))
-            .with_bundle_update()
-            .build();
-
-        let builder = flashblocks_block_builder(
-            &mut state,
-            execution_conext,
-            evm_env,
-            &committed_state,
-            ctx,
-        )?;
-
-        build_inner(
-            client,
-            committed_payload,
-            visited_transactions,
-            effective_gas_limit,
-            best,
-            pool,
-            ctx,
-            builder,
-            attempt_metrics,
-            &committed_state,
-            None,
-            cumulative_uncompressed_bytes,
-        )
-    }
+        (None, None)
+    };
+    let builder = FlashblocksBlockBuilder::new(
+        evm_env,
+        execution_conext,
+        ctx.parent(),
+        executor,
+        Arc::new(ctx.spec().clone()),
+        committed_state.clone(),
+        access_list_tx,
+    )?;
+    build_inner(
+        client,
+        committed_payload,
+        effective_gas_limit,
+        best,
+        pool,
+        ctx,
+        builder,
+        attempt_metrics,
+        &committed_state,
+        access_list_rx,
+        cumulative_uncompressed_bytes,
+        reverted_pbh,
+        allow_optional_finalization,
+    )
 }
 
 fn payload_build_outcome<P>(outcome: &BuildOutcomeKind<P>) -> PayloadBuildOutcome {
@@ -460,27 +429,20 @@ fn payload_build_outcome<P>(outcome: &BuildOutcomeKind<P>) -> PayloadBuildOutcom
     }
 }
 
-fn build_inner<'a, Txs, Ctx, Pool, R>(
+fn build_inner<'a, Txs, Ctx, Pool>(
     client: impl StateProviderFactory + Clone,
     committed_payload: Option<&OpBuiltPayload>,
-    visited_transactions: Vec<TxHash>,
     effective_gas_limit: u64,
     best: impl Fn(BestTransactionsAttributes) -> Txs + Send + Sync + 'a,
     pool: Option<Pool>,
     ctx: &Ctx,
-    mut builder: impl BlockBuilderExt<
-        Primitives = OpPrimitives,
-        Executor: BlockExecutor<
-            Evm: Evm<DB: reth_evm::block::StateDB + Database + 'a, BlockEnv = BlockEnv>,
-            Receipt = R::Receipt,
-            Transaction = R::Transaction,
-            Result: alloy_op_evm::block::PreRefundGasUsed,
-        >,
-    >,
+    mut builder: FlashblocksBlockBuilder<'_>,
     mut attempt_metrics: &mut PayloadBuildAttemptMetrics,
-    committed_state: &CommittedState<R>,
+    committed_state: &CommittedState,
     access_list_rx: Option<crossbeam_channel::Receiver<FlashblockAccessList>>,
     mut cumulative_uncompressed_bytes: u64,
+    reverted_pbh: &RevertedPbhTransactions,
+    allow_optional_finalization: bool,
 ) -> Result<
     (
         BuildOutcomeKind<OpBuiltPayload>,
@@ -489,8 +451,6 @@ fn build_inner<'a, Txs, Ctx, Pool, R>(
     PayloadBuilderError,
 >
 where
-    R: OpReceiptBuilder + Default,
-    R::Transaction: Encodable2718 + OpTransaction,
     Pool: TransactionPool,
     Txs: PayloadTransactions,
     Txs::Transaction: OpPooledTx,
@@ -553,8 +513,8 @@ where
         && !ctx.attributes().no_tx_pool
     {
         let txpool_fetch_started = Instant::now();
-        let best_txs = best(ctx.best_transaction_attributes(builder.evm_mut().block()));
-        let mut best_txns = BestPayloadTxns::new(best_txs).with_prev(visited_transactions);
+        let best_txs = best(ctx.best_transaction_attributes(builder.evm_env()));
+        let mut best_txns = BestPayloadTxns::new(best_txs).with_committed(committed_state);
         attempt_metrics.record_stage_duration(
             PayloadBuildStage::TxPoolFetch,
             txpool_fetch_started.elapsed(),
@@ -569,6 +529,9 @@ where
             attempt_metrics,
             effective_gas_limit,
             cumulative_uncompressed_bytes,
+            reverted_pbh,
+            committed_payload.map(|payload| payload.block().hash()),
+            allow_optional_finalization,
         );
         attempt_metrics.record_stage_duration(
             PayloadBuildStage::BestTxExecution,
@@ -586,7 +549,9 @@ where
         }
 
         // check if the new payload is even more valuable
-        if !ctx.is_better_payload(info.total_fees) {
+        if !(allow_optional_finalization && ctx.is_finalization_requested())
+            && !ctx.is_better_payload(info.total_fees)
+        {
             // can skip building the block
             return Ok((
                 BuildOutcomeKind::Aborted {
@@ -610,7 +575,7 @@ where
         block,
         hashed_state,
         trie_updates,
-        block_access_list: _,
+        ..
     } = build_outcome;
 
     let sealed_block = Arc::new(block.sealed_block().clone());
@@ -650,108 +615,4 @@ where
         // always better since we are re-using built payloads
         Ok((BuildOutcomeKind::Better { payload }, access_list))
     }
-}
-
-pub fn bal_block_builder<'a, Ctx, DB, R, N, Tx>(
-    state: &'a mut State<DB>,
-    execution_context: OpBlockExecutionCtx,
-    evm_env: EvmEnv<OpSpecId>,
-    committed_state: &CommittedState<R>,
-    ctx: &'a Ctx,
-    tx: crossbeam_channel::Sender<FlashblockAccessList>,
-) -> Result<
-    BalBlockBuilder<'a, R, N, OpEvm<&'a mut State<DB>, NoOpInspector, PrecompilesMap>>,
-    PayloadBuilderError,
->
-where
-    Tx: PoolTransaction + OpPooledTx,
-    N: NodePrimitives<
-            Block = alloy_consensus::Block<OpTransactionSigned>,
-            BlockHeader = alloy_consensus::Header,
-            Receipt = OpReceipt,
-            SignedTx = OpTransactionSigned,
-        >,
-    DB: Database<Error: Send + Sync + 'a> + 'a,
-    R: OpReceiptBuilder<Transaction = OpTransactionSigned, Receipt = OpReceipt> + Default,
-    Ctx: PayloadBuilderCtx<Evm = WorldChainEvmConfig, Transaction = Tx, ChainSpec = WorldChainSpec>,
-{
-    let evm = OpEvmFactory::default().create_evm(state, evm_env);
-
-    let mut executor = OpBlockExecutor::<
-        OpEvm<&'a mut State<DB>, NoOpInspector, PrecompilesMap>,
-        R,
-        Arc<WorldChainSpec>,
-    >::new(
-        evm,
-        execution_context.clone(),
-        ctx.spec().clone().into(),
-        R::default(),
-    );
-
-    executor.gas_used = committed_state.gas_used;
-    executor.evm_gas_used = committed_state.evm_gas_used;
-    executor.da_footprint_used = committed_state.blob_gas_used;
-    executor.receipts = committed_state.receipts_iter().cloned().collect();
-
-    let builder = BalBlockBuilder::new(
-        execution_context,
-        ctx.parent(),
-        executor,
-        committed_state.transactions_iter().cloned().collect(),
-        ctx.spec().clone().into(),
-        tx,
-        committed_state.bundle.clone(),
-    );
-
-    Ok(builder)
-}
-
-pub fn flashblocks_block_builder<'a, Ctx, DB, Tx>(
-    state: &'a mut State<DB>,
-    execution_context: OpBlockExecutionCtx,
-    evm_env: EvmEnv<OpSpecId>,
-    committed_state: &CommittedState<OpRethReceiptBuilder>,
-    ctx: &'a Ctx,
-) -> Result<
-    impl BlockBuilderExt<
-        Primitives = OpPrimitives,
-        Executor = OpBlockExecutor<
-            OpEvm<&'a mut State<DB>, NoOpInspector, PrecompilesMap>,
-            OpRethReceiptBuilder,
-            WorldChainSpec,
-        >,
-    > + 'a,
-    PayloadBuilderError,
->
-where
-    OpBlockExecutorFactory<OpRethReceiptBuilder>:
-        BlockExecutorFactory<Receipt = OpReceipt, Transaction = OpTransactionSigned>,
-    Tx: PoolTransaction + OpPooledTx,
-    DB: reth_evm::Database<Error: Send + Sync + 'a> + 'a,
-    Ctx: PayloadBuilderCtx<Evm = WorldChainEvmConfig, Transaction = Tx, ChainSpec = WorldChainSpec>,
-{
-    let evm = OpEvmFactory::default().create_evm(state, evm_env);
-
-    let mut executor = OpBlockExecutor::new(
-        evm,
-        execution_context.clone(),
-        ctx.spec().clone(),
-        OpRethReceiptBuilder::default(),
-    );
-
-    executor.gas_used = committed_state.gas_used;
-    executor.evm_gas_used = committed_state.evm_gas_used;
-    executor.da_footprint_used = committed_state.blob_gas_used;
-    executor.receipts = committed_state.receipts_iter().cloned().collect();
-
-    let builder = FlashblocksBlockBuilder::new(
-        execution_context,
-        ctx.parent(),
-        executor,
-        committed_state.transactions_iter().cloned().collect(),
-        ctx.spec().clone().into(),
-        committed_state.bundle.clone(),
-    );
-
-    Ok(builder)
 }

@@ -15,6 +15,8 @@
 </p>
 
 <p align="center">
+  <a href="#getting-started">Getting started</a> •
+  <a href="#run-modes">Run modes</a> •
   <a href="#crates">Crates</a> •
   <a href="#versioning">Versioning</a> •
   <a href="#development">Development</a> •
@@ -25,7 +27,37 @@
 
 ## Overview
 
-World Chain is a blockchain designed for humans. It prioritizes scalability and accessibility for real users, providing the rails for a frictionless onchain UX. World Chain is built on the [OP Stack](https://stack.optimism.io/) and powered by [reth](https://github.com/paradigmxyz/reth).
+The `integration` branch runs Kona rollup derivation and Reth execution with `evm2` inside one `world-chain` binary. On a local devnet, the same process can sequence blocks, build signed Flashblocks with block access lists (BAL), and submit batches to L1. In a high-availability fleet, Raft elects one member to do that work and the other members follow the chain. Proposing and challenging remain separate services.
+
+## Getting started
+
+Build from the repository root. The recipe prepares and verifies the pinned Optimism source.
+
+```sh
+just build-world-chain-bin
+```
+
+Create a matching L2 genesis and `world-chain-rollup.json` in your node's working directory using the [node guide](docs/support/embedded-kona-devnet.md). The `node` command starts a follower by default.
+
+```sh
+world_chain_bin="$PWD/target/debug/world-chain"
+cd /fixtures
+"$world_chain_bin" node --chain l2-genesis.json \
+  --datadir follower-data --http --http.addr 127.0.0.1 --http.port 18545
+```
+
+## Run modes
+
+| Mode | Where to run it | Configuration |
+|---|---|---|
+| Embedded follower | Local devnet or World Chain Sepolia | Use `world-chain-rollup.json` in the working directory. Pass `--rollup.config <FILE>` to use a different file. |
+| Embedded sequencer | Local devnet | Add `sequencer` to the embedded configuration. Add `batcher` to submit L1 batches from the same process. |
+| Embedded HA fleet | Local devnet | Add `ha` to each member's sequencer and batcher configuration. Bootstrap with three voters or add two learners to a running one-voter fleet. |
+| Standalone execution | World Chain or a compatible custom chain | Use `--execution-only` for a separate rollup node. |
+
+Embedded mode is experimental. The `evm2` integration has passed a single-node devnet run with signed Flashblocks, calldata batching, restart, and matching finalized output on an independent OP follower. Live fleet expansion with `evm2` and Lagoon activation are still pending qualification. Keep any Lagoon activation timestamp unset in embedded configurations.
+
+See the [embedded node guide](docs/support/embedded-kona-devnet.md), [batcher guide](docs/support/embedded-kona-batcher.md), and [fleet runbook](docs/support/embedded-kona-ha.md).
 
 ## Crates
 
@@ -35,7 +67,7 @@ World Chain is a blockchain designed for humans. It prioritizes scalability and 
 | [`world-chain-chainspec`](./crates/chainspec) | World Chain specification and genesis configuration. |
 | [`world-chain-cli`](./crates/cli) | World Chain CLI |
 | [`world-chain-devnet`](./crates/devnet) | Local devnet setup and tooling. |
-| [`world-chain-evm`](./crates/evm) | Custom EVM configuration and execution logic. |
+| [`world-chain-evm`](./crates/evm) | World Chain execution adapters for `evm2`, including Flashblock building and BAL capture. |
 | [`world-chain-node`](./crates/node) | World Chain node components builder |
 | [`world-chain-p2p`](./crates/p2p) | RLPX Satellite Protocol Components |
 | [`world-chain-payload`](./crates/payload) | Payload job lifecycle management, and continuous block building |
@@ -49,13 +81,19 @@ World Chain is a blockchain designed for humans. It prioritizes scalability and 
 
 World Chain's major and minor version numbers are aligned with the upstream op-reth release line. For a World Chain `X.Y.Z` release, `X.Y` must match op-reth's `X.Y`. World Chain patch versions are released independently and do not need to match the op-reth patch version.
 
-The planned World Chain, OP-only and combined distributions for builders and RPC operators follow the [distribution input and asset contract](docs/distribution.md). OP components retain their own upstream-based versions.
+The [distribution input and asset contract](docs/distribution.md) covers the World Chain, OP-only, and combined release distributions. OP components retain their own upstream-based versions. This integration branch uses the exact source revisions in `Cargo.lock` and [the Optimism preparation script](scripts/embedded-kona/prepare.sh).
 
 See the [v2.12.0 upgrade notes](docs/upgrading-v2.12.0.md) for RPC compatibility, resource defaults and rollout checks.
 
 ## Development
 
-See the [Development Guide](docs/development.md) for building and running World Chain locally.
+After preparing the pinned Optimism source, run the workspace tests.
+
+```sh
+just test --profile ci --locked
+```
+
+See the [development guide](docs/development.md) for tooling, checks, and local devnets.
 
 ## Specs
 

@@ -9,6 +9,12 @@ on:
       - "**/Cargo.lock"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - "scripts/embedded-kona/**"
+      - "scripts/fuzz-flashblock-ingress.sh"
+      - "fuzz/seeds/**"
+      - "scripts/test-quint-models.sh"
+      - "specs/models/**"
+      - "crates/payload/src/derived_retry/tests/replays.json"
       - ".config/nextest.toml"
       - "clippy.toml"
       - "rustfmt.toml"
@@ -19,6 +25,8 @@ on:
       - "crates/**/res/**"
       - ".github/workflows/rust-ci.yml"
   merge_group:
+  schedule:
+    - cron: '41 3 * * *'
   pull_request:
     paths:
       - "**/*.rs"
@@ -26,6 +34,12 @@ on:
       - "**/Cargo.lock"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - "scripts/embedded-kona/**"
+      - "scripts/fuzz-flashblock-ingress.sh"
+      - "fuzz/seeds/**"
+      - "scripts/test-quint-models.sh"
+      - "specs/models/**"
+      - "crates/payload/src/derived_retry/tests/replays.json"
       - ".config/nextest.toml"
       - "clippy.toml"
       - "rustfmt.toml"
@@ -147,7 +161,7 @@ jobs:
           retention-days: 7
 
   cargo-tests:
-    if: github.event_name != 'workflow_dispatch' || inputs.qualification_commit == ''
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.qualification_commit == '')
     runs-on: arc-public-8xlarge-amd64-runner
     environment:
       name: dev
@@ -157,6 +171,8 @@ jobs:
       SCCACHE_REGION: us-east-1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Prepare embedded Kona source
+        run: ./scripts/embedded-kona/prepare.sh
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
         with:
@@ -194,8 +210,89 @@ jobs:
       - name: tests
         run: mold -run just test --profile ci --locked
 
+  quint-models:
+    if: (github.event_name != 'schedule' || github.repository == 'worldcoin/world-chain') && (github.event_name != 'workflow_dispatch' || inputs.qualification_commit == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      WORLDCHAIN_PROVIDER: ""
+      RUSTC_WRAPPER: ""
+      SCCACHE_BUCKET: ""
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Run Quint with the verified Rust evaluator
+        shell: bash
+        run: |
+          export QUINT_HOME="$RUNNER_TEMP/world-chain-quint"
+          tools="$RUNNER_TEMP/quint-tooling"
+          mkdir -p "$tools" "$QUINT_HOME/rust-evaluator-v0.8.0"
+          cp specs/models/tooling/package*.json "$tools/"
+          npm ci --prefix "$tools" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+          export QUINT_BIN="$tools/node_modules/.bin/quint"
+          test "$("$QUINT_BIN" --version)" = 0.35.1
+
+          archive="$RUNNER_TEMP/quint-evaluator.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 2 --connect-timeout 10 --max-time 60 \
+            https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' '774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$QUINT_HOME/rust-evaluator-v0.8.0" quint_evaluator
+          test -x "$QUINT_HOME/rust-evaluator-v0.8.0/quint_evaluator"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            export QUINT_EXTRA_SEED="$GITHUB_RUN_ID" QUINT_MAX_STEPS=60 QUINT_MAX_SAMPLES=60000
+          fi
+          bash scripts/test-quint-models.sh
+
+  flashblock-ingress-fuzz:
+    if: github.event_name == 'schedule' && github.repository == 'worldcoin/world-chain'
+    runs-on: arc-public-8xlarge-amd64-runner
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      WORLDCHAIN_PROVIDER: ""
+      RUSTC_WRAPPER: ""
+      SCCACHE_BUCKET: ""
+      CARGO_BUILD_JOBS: "8"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare embedded Kona source
+        run: ./scripts/embedded-kona/prepare.sh
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+        with:
+          toolchain: nightly-2026-10-10
+      - name: Install pinned cargo-fuzz
+        run: |
+          cargo install cargo-fuzz --version 0.13.2 --locked --root "$RUNNER_TEMP/cargo-fuzz"
+          echo "$RUNNER_TEMP/cargo-fuzz/bin" >> "$GITHUB_PATH"
+      - name: Fuzz Flashblock ingress with AddressSanitizer
+        shell: bash
+        run: |
+          bash scripts/fuzz-flashblock-ingress.sh "$RUNNER_TEMP/flashblock-fuzz" 300 \
+            2>&1 | tee "$RUNNER_TEMP/flashblock-fuzz.log"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: failure()
+        with:
+          name: flashblock-fuzz-failure
+          path: |
+            ${{ runner.temp }}/flashblock-fuzz.log
+            ${{ runner.temp }}/flashblock-fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
   cargo-clippy:
-    if: github.event_name != 'workflow_dispatch' || inputs.qualification_commit == ''
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.qualification_commit == '')
     runs-on: arc-public-8xlarge-amd64-runner
     environment:
       name: dev
@@ -207,6 +304,8 @@ jobs:
       SCCACHE_REGION: us-east-1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Prepare embedded Kona source
+        run: ./scripts/embedded-kona/prepare.sh
       - uses: taiki-e/install-action@18b1216eba7f8039b0f8d131d5473787f0edce68 # v2.85.3
         with:
           tool: just
@@ -242,7 +341,7 @@ jobs:
         run: cargo +nightly-2026-10-10 clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   cargo-docs:
-    if: github.event_name != 'workflow_dispatch' || inputs.qualification_commit == ''
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.qualification_commit == '')
     runs-on: arc-public-8xlarge-amd64-runner
     environment:
       name: dev
@@ -254,6 +353,8 @@ jobs:
       SCCACHE_REGION: us-east-1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Prepare embedded Kona source
+        run: ./scripts/embedded-kona/prepare.sh
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
         with:

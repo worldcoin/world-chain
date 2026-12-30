@@ -26,7 +26,6 @@ pub use reth_optimism_node::{
     OpEngineTypes as WorldEngineTypes, OpExecutorBuilder as WorldExecutorBuilder,
 };
 pub use reth_optimism_primitives::OpPrimitives as WorldPrimitives;
-pub use world_chain_evm::OpRethReceiptBuilder as WorldReceiptBuilder;
 
 /// World Chain e2e context that launches a world chain node.
 #[derive(Clone, Debug)]
@@ -148,12 +147,6 @@ where
             flashblocks_handle: self.components_context.as_ref().map(
                 |flashblocks_components_ctx| flashblocks_components_ctx.flashblocks_handle.clone(),
             ),
-            to_jobs_generator: self
-                .components_context
-                .as_ref()
-                .map(|flashblocks_components_ctx| {
-                    flashblocks_components_ctx.to_jobs_generator.clone()
-                }),
             authorizer_vk: self
                 .components_context
                 .as_ref()

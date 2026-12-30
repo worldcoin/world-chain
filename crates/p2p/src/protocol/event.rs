@@ -5,7 +5,7 @@
 //! the current canonical tip, and [`ChainEvent::Canon`] whenever the tip
 //! changes.
 
-use crate::protocol::metrics::FlashblocksP2PMetrics;
+use crate::protocol::{handler::MAX_FLASHBLOCK_INDEX, metrics::FlashblocksP2PMetrics};
 use alloy_eips::BlockNumHash;
 use alloy_rpc_types_engine::PayloadId;
 use futures::{
@@ -136,7 +136,7 @@ impl<S: Stream<Item = ChainEvent>> Stream for BufferedStream<S> {
 // ---------------------------------------------------------------------------
 
 /// Maximum number of flashblocks per epoch.
-pub(crate) const MAX_FLASHBLOCKS: usize = 12;
+const MAX_FLASHBLOCKS: usize = MAX_FLASHBLOCK_INDEX + 1;
 
 /// State for a single flashblock epoch: the parent block it builds on,
 /// its payload identifier, and a fixed-size buffer of received flashblocks.
@@ -148,7 +148,6 @@ pub(crate) struct BlockEpochState {
     /// Drain watermark — next index to yield.
     cursor: usize,
     /// Fixed-size sparse buffer indexed by flashblock sequence number.
-    /// 96 bytes inline — no heap allocation.
     buffer: [Option<Arc<FlashblocksPayloadV1>>; MAX_FLASHBLOCKS],
 }
 
@@ -185,7 +184,7 @@ impl BlockEpochState {
             parent,
             payload_id: fb.payload_id,
             cursor: 0,
-            buffer: Default::default(),
+            buffer: [const { None }; MAX_FLASHBLOCKS],
         };
         epoch.insert(fb);
         Some(epoch)
@@ -451,6 +450,21 @@ mod tests {
         // Index 1 fills the gap — both 1 and 2 should drain
         buf.step(delta_fb(pid(1), 1));
         assert_eq!(collect_pending(&mut buf), vec![1, 2]);
+    }
+
+    #[test]
+    fn accepted_flashblock_indices_are_drained_in_order() {
+        let mut buf = BufferedFlashblocks::default();
+        let id = pid(1);
+        let last = MAX_FLASHBLOCK_INDEX as u64;
+        buf.step(base_fb(id, 0, hash(0), 1));
+        for index in (1..=last + 1).rev() {
+            buf.step(delta_fb(id, index));
+        }
+        assert!(collect_pending(&mut buf).is_empty());
+
+        buf.step(canon(0, hash(0)));
+        assert_eq!(collect_pending(&mut buf), (0..=last).collect::<Vec<_>>());
     }
 
     #[test]

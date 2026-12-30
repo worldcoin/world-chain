@@ -37,7 +37,7 @@ use world_chain_p2p::{
         recorder::FlashblocksRecorderConfig,
     },
 };
-use world_chain_primitives::p2p::Authorization;
+use world_chain_payload::derived_retry::DerivedPayloadControls;
 use world_chain_rpc::eth::FlashblocksEthApiBuilder;
 
 use crossbeam_channel::{Receiver, Sender};
@@ -249,7 +249,7 @@ where
             );
         }
         let mut network_config = ctx.build_network_config(builder);
-        network_config.tx_gossip_disabled = op_network_builder.disable_txpool_gossip;
+        network_config.tx_gossip_disabled |= op_network_builder.disable_txpool_gossip;
         add_flashblock_sentry_bootnodes(&mut network_config.boot_nodes, &flashblock_sentries);
         let local_peer_id = network_config.hello_message.id;
         network_config
@@ -348,6 +348,19 @@ pub struct WorldChainDefaultContext {
     config: WorldChainNodeConfig,
     components_context: Option<FlashblocksComponentsContext>,
     witness: Option<WitnessChannels>,
+    derived_payloads: DerivedPayloadControls,
+}
+
+impl WorldChainDefaultContext {
+    pub(crate) fn derived_payloads(&self) -> DerivedPayloadControls {
+        self.derived_payloads.clone()
+    }
+
+    pub(crate) fn flashblocks_handle(&self) -> Option<FlashblocksHandle> {
+        self.components_context
+            .as_ref()
+            .map(|ctx| ctx.flashblocks_handle.clone())
+    }
 }
 
 impl WorldChainNodePrimitiveTypes for WorldChainDefaultContext {
@@ -400,12 +413,15 @@ where
                 },
             components_context,
             witness,
+            derived_payloads,
         } = self.clone();
 
         let RollupArgs {
             disable_txpool_gossip,
             compute_pending_block: _,
             discovery_v4,
+            max_uncompressed_block_size,
+            sequencer,
             ..
         } = rollup;
 
@@ -456,16 +472,21 @@ where
             pbh_signature_aggregator: pbh.signature_aggregator,
             builder_wallet: self.config.pbh_wallet.clone(),
             signing_deadlines: signing_deadlines.clone(),
-            block_uncompressed_size_limit: builder.block_uncompressed_size_limit,
+            block_uncompressed_size_limit: Some(
+                builder.effective_block_uncompressed_size_limit(max_uncompressed_block_size),
+            ),
         };
 
+        let mut pool_builder =
+            WorldChainPoolBuilder::new(pbh.entrypoint, pbh.signature_aggregator, pbh.world_id);
+        if sequencer.is_none() {
+            pool_builder = pool_builder
+                .with_gas_limit_config(builder_config.inner.gas_limit_config.clone())
+                .with_pbh_admission(pbh.verified_blockspace_capacity != 0);
+        }
         ComponentsBuilder::default()
             .node_types::<N>()
-            .pool(WorldChainPoolBuilder::new(
-                pbh.entrypoint,
-                pbh.signature_aggregator,
-                pbh.world_id,
-            ))
+            .pool(pool_builder)
             .executor(WorldChainExecutorBuilder::new(
                 witness.as_ref().map(|w| w.sender.clone()),
             ))
@@ -490,21 +511,14 @@ where
                         .map(|flashblocks_components_ctx| {
                             flashblocks_components_ctx.flashblocks_state.clone()
                         }),
-                    components_context
-                        .as_ref()
-                        .map(|flashblocks_components_ctx| {
-                            flashblocks_components_ctx
-                                .to_jobs_generator
-                                .clone()
-                                .subscribe()
-                        }),
                     override_authorizer_sk,
                     force_publish,
                     Duration::from_millis(flashblocks_interval),
                     Duration::from_millis(flashblocks_recommit_interval),
                 )
                 .with_signing_deadlines(signing_deadlines)
-                .with_grant_signer(self.config.grant_signer.clone()),
+                .with_grant_signer(self.config.grant_signer.clone())
+                .with_derived_payloads(derived_payloads),
             )
             .network(wc_network_builder)
             .consensus(OpConsensusBuilder::default())
@@ -516,12 +530,6 @@ where
             flashblocks_handle: self.components_context.as_ref().map(
                 |flashblocks_components_ctx| flashblocks_components_ctx.flashblocks_handle.clone(),
             ),
-            to_jobs_generator: self
-                .components_context
-                .as_ref()
-                .map(|flashblocks_components_ctx| {
-                    flashblocks_components_ctx.to_jobs_generator.clone()
-                }),
             authorizer_vk: self
                 .components_context
                 .as_ref()
@@ -592,17 +600,23 @@ where
 pub struct FlashblocksComponentsContext {
     pub flashblocks_handle: FlashblocksHandle,
     pub flashblocks_state: FlashblocksExecutionCoordinator,
-    pub to_jobs_generator: tokio::sync::watch::Sender<Option<Authorization>>,
     pub authorizer_vk: VerifyingKey,
 }
 
 impl From<WorldChainNodeConfig> for WorldChainDefaultContext {
     fn from(value: WorldChainNodeConfig) -> Self {
-        let components_context = value
-            .args
-            .flashblocks
-            .as_ref()
-            .map(|_flashblocks_args| value.clone().into());
+        Self::with_local_publication_fence(value, None)
+    }
+}
+
+impl WorldChainDefaultContext {
+    pub(crate) fn with_local_publication_fence(
+        value: WorldChainNodeConfig,
+        fence: Option<world_chain_p2p::protocol::handler::LocalPublicationFence>,
+    ) -> Self {
+        let components_context = value.args.flashblocks.as_ref().map(|_| {
+            FlashblocksComponentsContext::with_local_publication_fence(value.clone(), fence)
+        });
 
         let witness = value.args.witness.collect.then(|| {
             let cache = Arc::new(WitnessCache::with_depth(value.args.witness.depth));
@@ -620,12 +634,22 @@ impl From<WorldChainNodeConfig> for WorldChainDefaultContext {
             config: value,
             components_context,
             witness,
+            derived_payloads: DerivedPayloadControls::default(),
         }
     }
 }
 
 impl From<WorldChainNodeConfig> for FlashblocksComponentsContext {
     fn from(value: WorldChainNodeConfig) -> Self {
+        Self::with_local_publication_fence(value, None)
+    }
+}
+
+impl FlashblocksComponentsContext {
+    fn with_local_publication_fence(
+        value: WorldChainNodeConfig,
+        fence: Option<world_chain_p2p::protocol::handler::LocalPublicationFence>,
+    ) -> Self {
         let flashblocks = value
             .args
             .flashblocks
@@ -661,7 +685,8 @@ impl From<WorldChainNodeConfig> for FlashblocksComponentsContext {
             publisher,
             flashblocks.fanout.clone(),
             recorder_config,
-        );
+        )
+        .with_local_publication_fence(fence);
         if value.args.flashblock_evidence {
             flashblocks_handle = flashblocks_handle.with_evidence_store(Default::default());
         }
@@ -671,12 +696,9 @@ impl From<WorldChainNodeConfig> for FlashblocksComponentsContext {
         let flashblocks_state =
             FlashblocksExecutionCoordinator::new(flashblocks_handle.clone(), pending_block);
 
-        let (to_jobs_generator, _) = tokio::sync::watch::channel(None);
-
         Self {
             flashblocks_state,
             flashblocks_handle,
-            to_jobs_generator,
             authorizer_vk,
         }
     }

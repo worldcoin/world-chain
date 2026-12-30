@@ -182,6 +182,9 @@ test('CI requires the current PR workflow and successful individual jobs, not sk
 
 test('CI is selected from both rename paths and shared build inputs', () => {
   for (const path of ['Cargo.toml', 'Cargo.lock', 'justfiles/rust.just', 'rust-toolchain.toml']) assert(p.requiredCi([path], config).some((group) => group.id === 'rust'));
+  for (const path of ['scripts/test-quint-models.sh', 'scripts/fuzz-flashblock-ingress.sh', 'fuzz/seeds/flashblock_ingress/request', 'fuzz/fuzz_targets/flashblock_ingress.rs', 'specs/models/flashblock_publication.qnt', 'specs/models/tooling/package-lock.json', 'crates/payload/src/derived_retry/tests/replays.json']) {
+    assert(p.requiredCi([path], config).some((group) => group.id === 'rust' && group.jobs.includes('quint-models')));
+  }
   for (const path of ['Justfile', 'justfiles/contracts.just', '.gitmodules']) assert(p.requiredCi([path], config).some((group) => group.id === 'contracts'));
   assert.deepEqual(p.requiredCi(['README.md'], config).map((group) => group.id), ['policy', 'large-files']);
 });

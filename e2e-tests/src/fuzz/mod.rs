@@ -1,5 +1,4 @@
-#[cfg(test)]
-pub mod fixtures;
+#![cfg(test)]
 
-#[cfg(test)]
-mod proptest;
+mod bal;
+mod fixtures;

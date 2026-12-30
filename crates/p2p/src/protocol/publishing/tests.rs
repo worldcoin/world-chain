@@ -1,7 +1,7 @@
 use super::*;
-use crate::protocol::connection::FlashblocksPeerState;
+use crate::protocol::connection::{FlashblocksPeerState, OutboundMessage};
 use alloy_primitives::Bytes;
-use alloy_rlp::{BytesMut, Decodable};
+use alloy_rlp::Decodable;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 use world_chain_primitives::{p2p::AuthorizedPayload, primitives::FlashblocksPayloadV1};
@@ -12,6 +12,49 @@ use world_chain_primitives::{p2p::AuthorizedPayload, primitives::FlashblocksPayl
 )]
 #[path = "../../../../signer/tests/common/runtime.rs"]
 mod runtime;
+
+#[tokio::test]
+async fn overlapping_build_authorizations_are_scoped_and_consumed_independently() {
+    let handle = handle();
+    let authorizer = SigningKey::from_bytes(&[7; 32]);
+    let builder = handle.builder_sk().expect("builder key").verifying_key();
+    let first_id = PayloadId::new([3, 1, 0, 0, 0, 0, 0, 0]);
+    let second_id = PayloadId::new([4, 2, 0, 0, 0, 0, 0, 0]);
+    let first = Authorization::new(first_id, 10, &authorizer, builder);
+    let second = Authorization::new(second_id, 12, &authorizer, builder);
+
+    assert!(
+        handle
+            .hold_build_authorization(first_id, 10, second)
+            .is_none()
+    );
+    assert!(
+        handle
+            .hold_build_authorization(second_id, 10, second)
+            .is_none()
+    );
+    let _first_request = handle
+        .hold_build_authorization(first_id, 10, first)
+        .expect("first grant");
+    let second_request = handle
+        .hold_build_authorization(second_id, 12, second)
+        .expect("second grant");
+
+    assert_eq!(handle.take_build_authorization(second_id, 10), None);
+    assert_eq!(handle.take_build_authorization(first_id, 10), Some(first));
+    assert_eq!(handle.take_build_authorization(first_id, 10), None);
+    assert_eq!(
+        handle.take_build_authorization(force_op_payload_id_v3(second_id), 12),
+        Some(second)
+    );
+
+    drop(second_request);
+    let cancelled = handle
+        .hold_build_authorization(second_id, 12, second)
+        .expect("new request");
+    drop(cancelled);
+    assert_eq!(handle.take_build_authorization(second_id, 12), None);
+}
 
 #[test]
 fn complete_frame_preflight_rejects_limit_plus_one_and_length_overflow() {
@@ -66,6 +109,113 @@ async fn local_outdated_publication_retains_its_noop_result() {
     let state = handle.state.lock();
     assert_eq!(state.payload_id, current.payload_id);
     assert_eq!(state.payload_timestamp, current.timestamp);
+}
+
+#[tokio::test]
+async fn delayed_publication_checks_the_wire_predecessor_at_completion() {
+    use alloy_primitives::B256;
+    use world_chain_primitives::primitives::ExecutionPayloadBaseV1;
+
+    let handle = handle();
+    let mut outbound = peer(&handle);
+    for peer in handle.state.lock().peers.values_mut() {
+        peer.send_enabled = true;
+    }
+    let grant = authorization(11);
+    let lease = handle
+        .start_publishing_until(grant, runtime::deadline())
+        .expect("publishing lease");
+    outbound.try_recv().expect("start frame");
+
+    let sign = |index, hash| {
+        let mut frame = FlashblocksPayloadV1 {
+            payload_id: grant.payload_id,
+            index,
+            base: (index == 0).then(|| ExecutionPayloadBaseV1 {
+                timestamp: grant.timestamp,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        frame.diff.block_hash = hash;
+        AuthorizedPayload::new(handle.builder_sk().expect("builder"), grant, frame)
+    };
+    let stale_base = sign(0, B256::repeat_byte(1));
+    let received_hash = B256::repeat_byte(2);
+    // Feed the wire head through the same acceptance path used after peer verification.
+    handle
+        .ctx
+        .publish_frame(&mut handle.state.lock(), sign(0, received_hash), None);
+    outbound.try_recv().expect("accepted base frame");
+
+    assert_eq!(
+        handle.publish_after_received_prefix(stale_base, Some(&lease), None),
+        Err(FlashblocksP2PError::StaleControlMessage)
+    );
+    assert_eq!(
+        handle.received_prefix_head(grant.payload_id, grant.timestamp),
+        Some((0, received_hash))
+    );
+    assert!(outbound.try_recv().is_err());
+
+    let next_hash = B256::repeat_byte(3);
+    let successor = sign(1, next_hash);
+    assert_eq!(
+        handle.publish_after_received_prefix(
+            successor.clone(),
+            Some(&lease),
+            Some(B256::repeat_byte(1)),
+        ),
+        Err(FlashblocksP2PError::StaleControlMessage)
+    );
+    assert!(outbound.try_recv().is_err());
+    handle
+        .publish_after_received_prefix(successor, Some(&lease), Some(received_hash))
+        .expect("current predecessor permits publication");
+    assert_eq!(
+        handle.received_prefix_head(grant.payload_id, grant.timestamp),
+        Some((1, next_hash))
+    );
+    outbound.try_recv().expect("successor frame");
+}
+
+#[tokio::test]
+async fn discarded_local_slot_rejects_late_publication_and_restart() {
+    let handle = handle();
+    let abandoned = authorization(10);
+    handle
+        .start_publishing(abandoned)
+        .expect("start abandoned slot");
+    handle
+        .abandon_local_slot(abandoned.timestamp)
+        .expect("discard local slot");
+    assert!(matches!(
+        handle.publishing_status(),
+        PublishingStatus::NotPublishing { .. }
+    ));
+    assert_eq!(
+        handle
+            .start_publishing_until(abandoned, runtime::deadline())
+            .err(),
+        Some(FlashblocksP2PError::StaleControlMessage)
+    );
+    assert_eq!(
+        handle.publish_new(AuthorizedPayload::new(
+            handle.builder_sk().expect("key"),
+            abandoned,
+            FlashblocksPayloadV1 {
+                payload_id: abandoned.payload_id,
+                ..Default::default()
+            },
+        )),
+        Err(FlashblocksP2PError::NotClearedToPublish)
+    );
+    let next = authorization(11);
+    handle.start_publishing(next).expect("start following slot");
+    handle
+        .abandon_local_slot(abandoned.timestamp)
+        .expect("retry discard");
+    assert_publishing(&handle, next);
 }
 
 #[tokio::test]
@@ -680,7 +830,7 @@ fn peer_authorization(timestamp: u64, key: u8) -> Authorization {
     )
 }
 
-fn peer(handle: &FlashblocksHandle) -> mpsc::Receiver<BytesMut> {
+fn peer(handle: &FlashblocksHandle) -> mpsc::Receiver<OutboundMessage> {
     let peer_id = PeerId::random();
     let mut state = FlashblocksPeerState::new(peer_id);
     let (tx, rx) = mpsc::channel(8);
@@ -888,7 +1038,7 @@ async fn handover_fences_publication_before_signing_its_stop() {
     assert!(matches!(
         handle.publishing_status(),
         PublishingStatus::NotPublishing { active_publishers }
-            if active_publishers == vec![(theirs.builder_vk, theirs.timestamp)]
+            if active_publishers.iter().map(|p| (p.builder_vk, p.timestamp)).eq([(theirs.builder_vk, theirs.timestamp)])
     ));
     assert!(rx.try_recv().is_err(), "no frame before signing");
     complete(&handle, pending).expect("stop result");
@@ -898,7 +1048,10 @@ async fn handover_fences_publication_before_signing_its_stop() {
         StopPublish.into(),
     ))
     .encode();
-    assert_eq!(rx.try_recv().expect("stop frame"), expected);
+    assert_eq!(
+        rx.try_recv().expect("stop frame").as_ref(),
+        expected.as_ref()
+    );
 }
 
 #[tokio::test]
@@ -954,7 +1107,8 @@ async fn repeated_peer_start_does_not_cancel_the_handover_stop() {
         .expect("repeated peer start");
     complete(&handle, pending).expect("handover stop remains valid");
     assert!(
-        matches!(handle.publishing_status(), PublishingStatus::NotPublishing { active_publishers } if active_publishers == vec![(theirs.builder_vk, theirs.timestamp)])
+        matches!(handle.publishing_status(), PublishingStatus::NotPublishing { active_publishers }
+            if active_publishers.iter().map(|p| (p.builder_vk, p.timestamp)).eq([(theirs.builder_vk, theirs.timestamp)]))
     );
 }
 
@@ -1034,7 +1188,12 @@ async fn older_peer_start_preserves_publishing_and_waiting_local_grants() {
                 active_publishers,
             } if waiting => {
                 assert_eq!(*authorization, current);
-                assert_eq!(active_publishers, &vec![(previous.builder_vk, 11)]);
+                assert!(
+                    active_publishers
+                        .iter()
+                        .map(|publisher| (publisher.builder_vk, publisher.timestamp))
+                        .eq([(previous.builder_vk, 11)])
+                );
             }
             PublishingStatus::Publishing { authorization } if !waiting => {
                 assert_eq!(*authorization, current);
@@ -1068,7 +1227,7 @@ async fn same_timestamp_and_newer_peer_starts_still_handover() {
             assert!(matches!(
                 handle.publishing_status(),
                 PublishingStatus::NotPublishing { active_publishers }
-                    if active_publishers == vec![(theirs.builder_vk, timestamp)]
+                    if active_publishers.iter().map(|p| (p.builder_vk, p.timestamp)).eq([(theirs.builder_vk, timestamp)])
             ));
             if let Some(pending) = pending {
                 assert_eq!(
@@ -1096,7 +1255,8 @@ async fn peer_start_cancels_a_delayed_local_start() {
         Err(FlashblocksP2PError::StaleControlMessage)
     );
     assert!(
-        matches!(handle.publishing_status(), PublishingStatus::NotPublishing { active_publishers } if active_publishers == vec![(theirs.builder_vk, theirs.timestamp)])
+        matches!(handle.publishing_status(), PublishingStatus::NotPublishing { active_publishers }
+            if active_publishers.iter().map(|p| (p.builder_vk, p.timestamp)).eq([(theirs.builder_vk, theirs.timestamp)]))
     );
 }
 
@@ -1274,6 +1434,52 @@ async fn waiting_retains_the_existing_two_second_failover() {
         .start_publishing(authorization(12))
         .expect("failover");
     assert_publishing(&handle, authorization(12));
+}
+
+#[tokio::test]
+async fn expired_future_publisher_does_not_block_a_rolled_back_slot() {
+    for restart in [false, true] {
+        let handle = handle();
+        let future = peer_authorization(100, 9);
+        handle
+            .peer_start_publishing(PeerId::random(), future)
+            .unwrap();
+        handle.start_publishing(authorization(10)).unwrap();
+        assert!(matches!(
+            handle.publishing_status(),
+            PublishingStatus::WaitingToPublish { .. }
+        ));
+
+        handle.state.lock().publishing_status.send_modify(|status| {
+            let PublishingStatus::WaitingToPublish {
+                active_publishers, ..
+            } = status
+            else {
+                panic!("expected publisher handover");
+            };
+            active_publishers[0].observed_at -= Duration::from_secs(MAX_PUBLISH_WAIT_SEC);
+        });
+        handle
+            .peer_start_publishing(PeerId::random(), future)
+            .unwrap();
+        handle
+            .peer_start_publishing(PeerId::random(), peer_authorization(11, 9))
+            .unwrap();
+        if restart {
+            handle.stop_publishing().unwrap();
+        }
+        let next = authorization(12);
+        handle.start_publishing(next).unwrap();
+        assert_publishing(&handle, next);
+    }
+}
+
+#[test]
+fn cached_future_payload_still_blocks_older_handover() {
+    let mut publisher = ActivePublisher::new(peer_authorization(100, 9).builder_vk, 100);
+    publisher.observed_at -= Duration::from_secs(MAX_PUBLISH_WAIT_SEC);
+    assert!(publisher_blocks_handover(&publisher, 12, 100));
+    assert!(!publisher_blocks_handover(&publisher, 12, 10));
 }
 
 #[tokio::test]

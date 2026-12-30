@@ -42,10 +42,10 @@ reth-optimism-rpc.workspace = true
 reth-optimism-node.workspace = true
 reth-optimism-forks.workspace = true
 reth-optimism-primitives.workspace = true
-reth-revm.workspace = true
 
 # alloy
 alloy-op-evm.workspace = true
+alloy-evm.workspace = true
 alloy-primitives.workspace = true
 alloy-eips.workspace = true
 alloy-consensus.workspace = true
@@ -60,7 +60,13 @@ op-alloy-network.workspace = true
 op-alloy-rpc-types-engine.workspace = true
 
 # revm
-revm.workspace = true
+revm = { workspace = true, features = [
+    "optional_balance_check",
+    "optional_block_gas_limit",
+    "optional_eip3607",
+    "optional_fee_charge",
+    "optional_no_base_fee",
+] }
 revm-inspectors.workspace = true
 revm-primitives.workspace = true
 op-revm.workspace = true
@@ -85,6 +91,7 @@ rand.workspace = true
 metrics.workspace = true
 
 [dev-dependencies]
+evm2.workspace = true
 op-alloy-consensus.workspace = true
 world-chain-test-utils.workspace = true
 world-chain-node.workspace = true

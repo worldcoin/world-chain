@@ -1,13 +1,16 @@
 use super::*;
 use alloy_consensus::{Block, BlockBody, Header};
 use alloy_rpc_types_engine::PayloadId;
+use reth_basic_payload_builder::MissingPayloadBehaviour;
 use reth_optimism_primitives::OpTransactionSigned;
 use reth_primitives_traits::{SealedBlock, SealedHeader};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use world_chain_builder::payload_builder_metrics::PayloadBuildMetrics;
+use world_chain_builder::{
+    payload_builder_metrics::PayloadBuildMetrics, traits::payload_builder::RevertedPbhJobs,
+};
 use world_chain_p2p::protocol::handler::{Publisher, PublishingStatus};
 use world_chain_primitives::ed25519_dalek::SigningKey;
 
@@ -22,6 +25,9 @@ mod runtime;
 struct Builder {
     payload: OpBuiltPayload,
     empty_builds: Arc<AtomicUsize>,
+    build_attempts: Arc<AtomicUsize>,
+    fallback_succeeds: bool,
+    next_build_succeeds: bool,
 }
 
 impl PayloadBuilder for Builder {
@@ -32,6 +38,10 @@ impl PayloadBuilder for Builder {
         &self,
         _args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> Result<BuildOutcome<Self::BuiltPayload>, PayloadBuilderError> {
+        self.build_attempts.fetch_add(1, Ordering::SeqCst);
+        if self.next_build_succeeds {
+            return Ok(BuildOutcome::Freeze(self.payload.clone()));
+        }
         Ok(BuildOutcome::Aborted {
             fees: U256::ZERO,
             cached_reads: Default::default(),
@@ -43,16 +53,20 @@ impl PayloadBuilder for Builder {
         _config: PayloadConfig<Self::Attributes, HeaderForPayload<Self::BuiltPayload>>,
     ) -> Result<Self::BuiltPayload, PayloadBuilderError> {
         self.empty_builds.fetch_add(1, Ordering::SeqCst);
-        Err(PayloadBuilderError::other(std::io::Error::other(
-            "completed execution must not fall back to an empty build",
-        )))
+        if self.fallback_succeeds {
+            Ok(self.payload.clone())
+        } else {
+            Err(PayloadBuilderError::other(std::io::Error::other(
+                "fallback unavailable",
+            )))
+        }
     }
 
     fn on_missing_payload(
         &self,
         _args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
     ) -> MissingPayloadBehaviour<Self::BuiltPayload> {
-        MissingPayloadBehaviour::AwaitInProgress
+        MissingPayloadBehaviour::RaceEmptyPayload
     }
 }
 
@@ -61,10 +75,15 @@ impl FlashblockPayloadBuilder for Builder {
         Arc::new(PayloadBuildMetrics::default())
     }
 
+    fn basic_pbh_jobs(&self) -> RevertedPbhJobs {
+        RevertedPbhJobs::default()
+    }
+
     fn try_build_with_precommit(
         &self,
         args: BuildArguments<Self::Attributes, Self::BuiltPayload>,
         _committed: Option<&Self::BuiltPayload>,
+        _reverted_pbh: &RevertedPbhTransactions,
     ) -> Result<
         (
             BuildOutcome<Self::BuiltPayload>,
@@ -78,8 +97,10 @@ impl FlashblockPayloadBuilder for Builder {
 
 fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
     let id = PayloadId::new([1; 8]);
+    let parent_header = Arc::new(SealedHeader::seal_slow(Header::default()));
     let block = SealedBlock::seal_slow(Block {
         header: Header {
+            parent_hash: parent_header.hash(),
             number: 1,
             timestamp: 1,
             ..Default::default()
@@ -100,7 +121,7 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
     let (pending_block, _) = tokio::sync::watch::channel(None);
     let coordinator = FlashblocksExecutionCoordinator::new(handle.clone(), pending_block);
     let config = PayloadConfig::new(
-        Arc::new(SealedHeader::seal_slow(Header::default())),
+        parent_header,
         OpPayloadAttrs::from(alloy_rpc_types_engine::PayloadAttributes {
             timestamp: 1,
             ..Default::default()
@@ -108,6 +129,8 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         id,
     );
     FlashblocksPayloadJob {
+        pending_prefix: None,
+        prefix_wait_until: None,
         pending_grant: None,
         pending_publication: None,
         publishing_clearance: None,
@@ -118,6 +141,8 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         committed_payload: CommittedPayloadState::Empty,
         pending_block: None,
         payload_task_guard: PayloadTaskGuard::new(1),
+        reverted_pbh: Default::default(),
+        fallback_build_slot: Arc::new(Semaphore::new(1)),
         cached_reads: None,
         execution_cache: None,
         state_root_handle: None,
@@ -125,18 +150,442 @@ fn job(handle: FlashblocksHandle) -> FlashblocksPayloadJob<Builder> {
         builder: Builder {
             payload,
             empty_builds: Arc::new(AtomicUsize::new(0)),
+            build_attempts: Arc::new(AtomicUsize::new(0)),
+            fallback_succeeds: false,
+            next_build_succeeds: false,
         },
         authorization: Some(authorization),
         deadline: Box::pin(tokio::time::sleep_until(until)),
         flashblock_deadline: Box::pin(tokio::time::sleep_until(
             tokio::time::Instant::now() - Duration::from_secs(1),
         )),
+        publication_due: false,
         flashblock_interval: Duration::from_millis(200),
         recommit_interval: tokio::time::interval_at(until, Duration::from_secs(60)),
         p2p_handler: handle,
         flashblocks_state: coordinator,
         block_index: 0,
     }
+}
+
+#[tokio::test]
+async fn a_frame_received_after_job_creation_starts_bounded_catch_up() {
+    use world_chain_primitives::primitives::ExecutionPayloadBaseV1;
+
+    let builder_key = SigningKey::from_bytes(&[8; 32]);
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(builder_key.clone()),
+    );
+    let mut job = job(handle.clone());
+    job.flashblock_deadline
+        .as_mut()
+        .reset(Instant::now() + Duration::from_secs(1));
+    assert!(futures::poll!(&mut job).is_pending());
+    assert!(job.pending_prefix.is_none());
+    let authorization = job.authorization.unwrap();
+    let mut flashblock = FlashblocksPayloadV1 {
+        payload_id: job.config.payload_id(),
+        base: Some(ExecutionPayloadBaseV1 {
+            parent_hash: job.config.parent_header.hash(),
+            timestamp: authorization.timestamp,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    flashblock.diff.block_hash = B256::repeat_byte(3);
+    handle
+        .publish_new(AuthorizedPayload::new(
+            &builder_key,
+            authorization,
+            flashblock,
+        ))
+        .unwrap();
+
+    assert!(futures::poll!(&mut job).is_pending());
+    assert!(job.pending_prefix.is_some());
+    let until = job.prefix_wait_until.unwrap();
+    assert!(until <= job.deadline.deadline());
+    assert!(job.refresh_prefix_catchup());
+    assert_eq!(job.prefix_wait_until, Some(until));
+}
+
+#[tokio::test]
+async fn resolving_a_handover_prefers_the_caught_up_prefix() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    let fallback_hash = job.builder.payload.block().hash();
+    let prefix = OpBuiltPayload::new(
+        job.config.payload_id(),
+        Arc::new(SealedBlock::seal_slow(Block {
+            header: Header {
+                parent_hash: job.config.parent_header.hash(),
+                number: 1,
+                timestamp: 1,
+                extra_data: vec![1].into(),
+                ..Default::default()
+            },
+            body: BlockBody::<OpTransactionSigned>::default(),
+        })),
+        U256::ZERO,
+        None,
+    );
+    let expected_hash = prefix.block().hash();
+    assert_ne!(expected_hash, fallback_hash);
+    let (built, waiting) = oneshot::channel();
+    job.pending_prefix = Some(async move { Ok(waiting.await.ok()) }.boxed());
+
+    let (mut resolve, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(futures::poll!(&mut resolve).is_pending());
+    built.send((prefix, 2, None)).unwrap();
+    assert_eq!(resolve.await.unwrap().block().hash(), expected_hash);
+}
+
+#[tokio::test]
+async fn resolution_falls_back_to_execution_after_the_prefix_grace() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.flashblock_interval = Duration::from_millis(20);
+    job.pending_prefix = Some(futures::future::pending().boxed());
+    let expected_hash = job.builder.payload.block().hash();
+    let before = Instant::now();
+
+    let (mut resolve, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(futures::poll!(&mut resolve).is_pending());
+    let result = timeout_at(before + Duration::from_secs(1), resolve)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.block().hash(), expected_hash);
+    assert!(before.elapsed() >= job.flashblock_interval);
+}
+
+#[tokio::test]
+async fn publication_resumes_from_the_executed_prefix_after_catch_up() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    let ready_interval = job.flashblock_deadline.deadline();
+    assert!(ready_interval < Instant::now());
+    let prefix = job.builder.payload.clone();
+    let expected_hash = prefix.block().hash();
+    let (built, waiting) = oneshot::channel();
+    job.pending_prefix = Some(async move { Ok(waiting.await.ok()) }.boxed());
+    assert!(futures::poll!(&mut job).is_pending());
+    assert!(job.committed_payload.is_empty());
+    built.send((prefix, 2, None)).unwrap();
+    assert!(futures::poll!(&mut job).is_pending());
+    assert_eq!(job.block_index, 2);
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert!(job.pending_prefix.is_none());
+    assert_eq!(job.flashblock_deadline.deadline(), ready_interval);
+    assert!(job.publication_due);
+}
+
+#[tokio::test]
+async fn an_aborted_continuation_can_rebuild_from_the_caught_up_prefix() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    let prefix = job.builder.payload.clone();
+    let expected_hash = prefix.block().hash();
+    job.flashblock_deadline
+        .as_mut()
+        .reset(Instant::now() + Duration::from_secs(5));
+    job.pending_prefix = Some(async move { Ok(Some((prefix, 2, None))) }.boxed());
+
+    timeout_at(Instant::now() + Duration::from_secs(1), async {
+        loop {
+            assert!(futures::poll!(&mut job).is_pending());
+            if job.pending_block.is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first continuation must finish");
+
+    assert_eq!(job.builder.build_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert_eq!(job.block_index, 2);
+    job.recommit_interval.reset_immediately();
+    timeout_at(Instant::now() + Duration::from_secs(1), async {
+        while job.builder.build_attempts.load(Ordering::SeqCst) < 2 {
+            assert!(futures::poll!(&mut job).is_pending());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("recommit must retry the aborted continuation");
+
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert_eq!(job.block_index, 2);
+}
+
+#[tokio::test]
+async fn a_ready_interval_retries_an_idle_continuation_without_consuming_publication() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.flashblock_interval = Duration::from_secs(5);
+    job.recommit_interval = tokio::time::interval_at(
+        Instant::now() + Duration::from_secs(20),
+        Duration::from_secs(20),
+    );
+    let prefix = job.builder.payload.clone();
+    let expected_hash = prefix.block().hash();
+    job.pending_prefix = Some(async move { Ok(Some((prefix, 2, None))) }.boxed());
+
+    timeout_at(Instant::now() + Duration::from_secs(1), async {
+        while job.builder.build_attempts.load(Ordering::SeqCst) < 2 {
+            assert!(futures::poll!(&mut job).is_pending());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("ready interval must retry without waiting for recommit");
+
+    assert_eq!(job.committed_payload.block_hash(), Some(expected_hash));
+    assert_eq!(job.block_index, 2);
+    assert!(job.publication_due);
+    assert!(job.flashblock_deadline.deadline() > Instant::now());
+}
+
+#[tokio::test]
+async fn derived_flashblock_build_survives_a_timed_out_get_payload() {
+    check_derived_flashblock_retry(false).await;
+}
+
+#[tokio::test]
+async fn derived_flashblock_retries_a_failed_attempt_after_get_payload_times_out() {
+    check_derived_flashblock_retry(true).await;
+}
+
+async fn check_derived_flashblock_retry(first_fails: bool) {
+    use crate::derived_retry::{DerivedPayloadControls, DerivedPayloadGenerator};
+    use reth_optimism_node::OpEngineTypes;
+    use reth_optimism_primitives::OpPrimitives;
+    use reth_payload_builder::{BuildNewPayload, PayloadBuilderService, PayloadJobGenerator};
+    use reth_provider::CanonStateNotification;
+    use std::sync::Mutex;
+
+    struct Fixture(Mutex<Option<FlashblocksPayloadJob<Builder>>>);
+
+    impl PayloadJobGenerator for Fixture {
+        type Job = FlashblocksPayloadJob<Builder>;
+
+        fn new_payload_job(
+            &self,
+            input: BuildNewPayload<OpPayloadAttrs>,
+            id: PayloadId,
+        ) -> Result<Self::Job, PayloadBuilderError> {
+            let mut job = self.0.lock().unwrap().take().unwrap();
+            job.config.attributes = input.attributes;
+            job.config.payload_id = id;
+            Ok(job)
+        }
+    }
+
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.authorization = None;
+    job.best_payload = (PayloadState::Missing, None);
+    job.builder.next_build_succeeds = first_fails;
+    let cancel = CancelOnDrop::default();
+    let (built, receiver) = oneshot::channel();
+    let (_access_list, access_list_receiver) = oneshot::channel();
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        cancel.clone(),
+        receiver,
+        access_list_receiver,
+    ));
+
+    let parent = job.config.parent_header.hash();
+    let payload = job.builder.payload.clone();
+    let mut attributes = job.config.attributes.clone();
+    attributes.0.no_tx_pool = Some(true);
+    let generator = DerivedPayloadGenerator::new(
+        Fixture(Mutex::new(Some(job))),
+        Duration::from_secs(2),
+        Duration::from_millis(30),
+        DerivedPayloadControls::default(),
+    );
+    let (service, handle) = PayloadBuilderService::<_, _, OpEngineTypes>::new(
+        generator,
+        futures::stream::pending::<CanonStateNotification<OpPrimitives>>(),
+    );
+    let service = tokio::spawn(service);
+    let id = handle
+        .send_new_payload(BuildNewPayload {
+            attributes,
+            parent_hash: parent,
+            resources: Default::default(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let first = tokio::time::timeout(
+        Duration::from_millis(20),
+        handle.resolve_kind(id, PayloadKind::Earliest),
+    )
+    .await;
+    assert!(first.is_err());
+    assert!(!cancel.is_cancelled());
+
+    let retry = handle.resolve_kind(id, PayloadKind::Earliest);
+    let first_result = if first_fails {
+        Err(PayloadBuilderError::other(std::io::Error::other(
+            "injected build attempt failure",
+        )))
+    } else {
+        Ok(BuildOutcome::Freeze(payload.clone()))
+    };
+    built.send(first_result).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), retry)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .block()
+            .hash(),
+        payload.block().hash()
+    );
+    service.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn earliest_resolution_uses_completed_execution_before_first_publication() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    assert!(job.authorization.is_some());
+    assert!(job.committed_payload.is_empty());
+    let (resolved, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert_eq!(
+        resolved.await.unwrap().block().hash(),
+        job.builder.payload.block().hash()
+    );
+    assert_eq!(job.builder.empty_builds.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn earliest_resolution_can_return_fallback_while_selection_is_busy() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.best_payload = (PayloadState::Missing, None);
+    job.builder.fallback_succeeds = true;
+    let cancel = CancelOnDrop::default();
+    let (_outcome_tx, outcome_rx) = oneshot::channel();
+    let (_access_tx, access_rx) = oneshot::channel();
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        cancel.clone(),
+        outcome_rx,
+        access_rx,
+    ));
+
+    let (resolved, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(!cancel.is_interrupted());
+    let payload = tokio::time::timeout(Duration::from_secs(2), resolved)
+        .await
+        .expect("fallback must not wait on the running selection")
+        .unwrap();
+    assert_eq!(payload.block().hash(), job.builder.payload.block().hash());
+    assert_eq!(job.builder.empty_builds.load(Ordering::SeqCst), 1);
+    assert!(cancel.is_cancelled());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fallback_error_leaves_primary_resolution_available() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.best_payload = (PayloadState::Missing, None);
+    let (outcome_tx, outcome_rx) = oneshot::channel();
+    let (_access_tx, access_rx) = oneshot::channel();
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        CancelOnDrop::default(),
+        outcome_rx,
+        access_rx,
+    ));
+
+    let (mut resolved, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(
+        tokio::time::timeout(
+            MAX_SEALING_GRACE + Duration::from_millis(100),
+            &mut resolved
+        )
+        .await
+        .is_err()
+    );
+    let permit = tokio::time::timeout(Duration::from_secs(2), job.fallback_build_slot.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.builder.empty_builds.load(Ordering::SeqCst), 1);
+    assert!(futures::poll!(&mut resolved).is_pending());
+    outcome_tx
+        .send(Ok(BuildOutcome::Freeze(job.builder.payload.clone())))
+        .unwrap();
+    assert_eq!(
+        resolved.await.unwrap().block().hash(),
+        job.builder.payload.block().hash()
+    );
+    drop(permit);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deterministic_resolution_waits_for_the_original_build() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.config.attributes.0.no_tx_pool = Some(true);
+    job.best_payload = (PayloadState::Missing, None);
+    let cancel = CancelOnDrop::default();
+    let (outcome_tx, outcome_rx) = oneshot::channel();
+    let (_access_tx, access_rx) = oneshot::channel();
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        cancel.clone(),
+        outcome_rx,
+        access_rx,
+    ));
+
+    let (mut resolved, _) = job.resolve_kind(PayloadKind::Earliest);
+    assert!(futures::poll!(&mut resolved).is_pending());
+    assert!(!cancel.is_interrupted());
+    outcome_tx
+        .send(Ok(BuildOutcome::Freeze(job.builder.payload.clone())))
+        .unwrap();
+    assert_eq!(
+        resolved.await.unwrap().block().hash(),
+        job.builder.payload.block().hash()
+    );
+    assert_eq!(job.builder.empty_builds.load(Ordering::SeqCst), 0);
 }
 
 fn remote_handle(harness: &runtime::Harness, denied: bool) -> FlashblocksHandle {
@@ -300,6 +749,136 @@ fn waiting_job() -> FlashblocksPayloadJob<Builder> {
         },
     );
     job
+}
+
+#[tokio::test]
+async fn publication_ticks_keep_the_build_for_the_unchanged_prefix() {
+    let handle = FlashblocksHandle::new(
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        Some(SigningKey::from_bytes(&[8; 32])),
+    );
+    let mut job = job(handle);
+    job.publish_payload(
+        &job.builder.payload,
+        None,
+        &None,
+        job.authorization.expect("grant"),
+    )
+    .expect("publish the initial prefix");
+    job.committed_payload = CommittedPayloadState::from(job.best_payload.clone());
+    job.block_index = 1;
+    let committed = job.builder.payload.block().hash();
+    let (built_tx, built_rx) = oneshot::channel();
+    let (access_tx, access_rx) = oneshot::channel();
+    drop(access_tx);
+    let cancel = CancelOnDrop::default();
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        cancel.clone(),
+        built_rx,
+        access_rx,
+    ));
+
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    for _ in 0..3 {
+        job.flashblock_deadline
+            .as_mut()
+            .reset(tokio::time::Instant::now() - Duration::from_secs(1));
+        assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
+        assert!(!cancel.is_cancelled());
+        assert_eq!(job.block_index, 1);
+    }
+
+    let block = SealedBlock::seal_slow(Block {
+        header: Header {
+            parent_hash: job.config.parent_header.hash(),
+            number: 1,
+            timestamp: 1,
+            extra_data: vec![1].into(),
+            ..Default::default()
+        },
+        body: Default::default(),
+    });
+    let updated = block.hash();
+    assert_ne!(committed, updated);
+    let payload = OpBuiltPayload::new(job.config.payload_id(), Arc::new(block), U256::ZERO, None);
+    assert!(
+        built_tx
+            .send(Ok(BuildOutcome::Better {
+                payload,
+                cached_reads: Default::default(),
+            }))
+            .is_ok()
+    );
+    job.flashblock_deadline
+        .as_mut()
+        .reset(tokio::time::Instant::now() - Duration::from_secs(1));
+    assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
+    assert_eq!(
+        job.best_payload.0.payload().unwrap().block().hash(),
+        updated
+    );
+    job.flashblock_deadline
+        .as_mut()
+        .reset(tokio::time::Instant::now() - Duration::from_secs(1));
+    assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
+    assert_eq!(
+        job.committed_payload.payload().unwrap().block().hash(),
+        updated
+    );
+    assert_eq!(job.block_index, 2);
+}
+
+#[tokio::test]
+async fn completed_build_wakes_overdue_publication() {
+    let mut job = waiting_job();
+    job.p2p_handler
+        .state
+        .lock()
+        .publishing_status
+        .send_replace(PublishingStatus::Publishing {
+            authorization: job.authorization.expect("grant"),
+        });
+    job.best_payload = (PayloadState::Missing, None);
+    let elapsed = tokio::time::Instant::now() - Duration::from_secs(1);
+    job.recommit_interval = tokio::time::interval_at(elapsed, Duration::from_secs(60));
+
+    let (built_tx, built_rx) = oneshot::channel();
+    let (access_tx, access_rx) = oneshot::channel();
+    drop(access_tx);
+    assert!(
+        built_tx
+            .send(Ok(BuildOutcome::Better {
+                payload: job.builder.payload.clone(),
+                cached_reads: Default::default(),
+            }))
+            .is_ok()
+    );
+    job.pending_block = Some(FlashblocksPendingPayload::new(
+        CancelOnDrop::default(),
+        built_rx,
+        access_rx,
+    ));
+
+    let wakes = Arc::new(WakeCounter::default());
+    let waker = futures::task::waker(wakes.clone());
+    assert!(
+        Pin::new(&mut job)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    assert!(job.pending_block.is_none());
+    assert_eq!(job.block_index, 0);
+    tokio::time::timeout(Duration::from_secs(1), wakes.notified.notified())
+        .await
+        .expect("completed build must wake overdue publication");
+
+    assert!(
+        Pin::new(&mut job)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    assert_eq!(job.block_index, 1);
+    assert!(job.flashblocks_state.snapshot().latest_payload.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

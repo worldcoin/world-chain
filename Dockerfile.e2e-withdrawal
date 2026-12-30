@@ -5,16 +5,21 @@ FROM public.ecr.aws/docker/library/rust:1.99.0-bookworm AS base
 
 # cmake is required to build aws-lc-sys (TLS via rustls / AWS SDK).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends cmake \
+  && apt-get install -y --no-install-recommends cmake git \
   && rm -rf /var/lib/apt/lists/*
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
   --mount=type=cache,target=/usr/local/cargo/git \
   cargo install --locked cargo-chef --version ^0.1
 
+FROM base AS embedded-kona-source
+WORKDIR /app
+COPY scripts/embedded-kona/ ./scripts/embedded-kona/
+RUN ./scripts/embedded-kona/prepare.sh
+
 FROM base AS planner
 WORKDIR /app
-
+COPY --from=embedded-kona-source /app/.embedded-kona/ ./.embedded-kona/
 COPY . .
 
 RUN cargo chef prepare --recipe-path recipe.json
@@ -23,6 +28,7 @@ FROM base AS builder
 WORKDIR /app
 
 COPY --from=planner /app/recipe.json recipe.json
+COPY --from=embedded-kona-source /app/.embedded-kona/ ./.embedded-kona/
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

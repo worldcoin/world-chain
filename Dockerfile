@@ -7,7 +7,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
   && cargo install --locked cargo-chef --version ^0.1
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends clang libclang-dev gcc curl \
+  && apt-get install -y --no-install-recommends clang libclang-dev gcc curl git \
   && rm -rf /var/lib/apt/lists/*
 
 ENV CARGO_HOME=/usr/local/cargo \
@@ -19,8 +19,12 @@ WORKDIR /app
 COPY rust-toolchain.toml ./
 RUN rustc -Vv
 
-FROM base AS planner
+FROM base AS embedded-kona-source
+COPY scripts/embedded-kona/ ./scripts/embedded-kona/
+RUN ./scripts/embedded-kona/prepare.sh
 
+FROM base AS planner
+COPY --from=embedded-kona-source /app/.embedded-kona/ ./.embedded-kona/
 COPY . .
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -43,6 +47,7 @@ ARG SCCACHE_REGION
 ARG SCCACHE_S3_KEY_PREFIX
 
 COPY --from=planner /app/recipe.json recipe.json
+COPY --from=embedded-kona-source /app/.embedded-kona/ ./.embedded-kona/
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

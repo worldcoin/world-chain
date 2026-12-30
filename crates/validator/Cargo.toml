@@ -19,13 +19,14 @@ reth-trie-common.workspace = true
 reth-evm.workspace = true
 reth-node-api.workspace = true
 reth-node-builder.workspace = true
-reth-revm.workspace = true
 reth-primitives-traits.workspace = true
 
 # op-reth
 reth-optimism-node.workspace = true
 reth-optimism-primitives.workspace = true
 reth-optimism-evm.workspace = true
+reth-optimism-forks.workspace = true
+op-evm2.workspace = true
 
 # alloy
 alloy-eips.workspace = true
@@ -46,6 +47,7 @@ tokio-stream.workspace = true
 
 # misc
 crossbeam-channel.workspace = true
+evm2.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
 futures.workspace = true

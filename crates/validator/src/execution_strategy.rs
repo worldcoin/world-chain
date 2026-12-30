@@ -2,28 +2,29 @@ use std::{io::Error, sync::Arc, time::Instant};
 
 use alloy_consensus::{Header, Transaction};
 use alloy_eip7928::BlockAccessIndex;
-use alloy_op_evm::{
-    OpBlockExecutionCtx, OpBlockExecutor, OpBlockExecutorFactory, OpEvmFactory, OpTx,
-    block::OpBlockExecutionError,
-};
-use alloy_primitives::{B256, U256};
+use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_engine::PayloadId;
+use evm2::{
+    block::BundleState,
+    bytecode::Bytecode,
+    evm::{AccountInfo, Bal, Cache, CacheDB, Db, DbResult, DynDatabase, EmptyDB},
+};
+use op_evm2::OpBlockExecutionError;
 use rayon::prelude::*;
 use reth_evm::{
-    ConfigureEvm, Evm, EvmEnvFor, EvmFactory,
-    block::{BlockExecutionError, BlockValidationError, CommitChanges},
-    execute::{BlockAssemblerInput, BlockBuilder, BlockExecutor, BlockExecutorFactory},
+    BlockAssemblerInput, BlockBuilder, BlockExecutionError, BlockExecutor, BlockExecutorFactory,
+    ConfigureEvm, EvmEnv, EvmEnvFor, database::StateProviderDatabase,
 };
 use reth_node_api::BuiltPayloadExecutedBlock;
-use reth_optimism_evm::{OpBlockAssembler, OpRethReceiptBuilder};
+use reth_optimism_evm::{
+    OpBlockAssembler, OpBlockExecutionCtx, OpBlockExecutorFactory, OpTransactionResultWithState,
+    OpTxEnv,
+};
 use reth_optimism_node::OpBuiltPayload;
 use reth_optimism_primitives::{OpPrimitives, OpTransactionSigned};
 use reth_primitives_traits::{Recovered, RecoveredBlock, SealedHeader};
 use reth_provider::{BlockExecutionOutput, StateProvider, StateProviderFactory};
-use reth_revm::database::StateProviderDatabase;
 use reth_trie_common::{HashedPostState, KeccakKeyHasher, updates::TrieUpdates};
-use revm::{database::states::bundle_state::BundleRetention, state::bal::Bal};
-use revm_database::State;
 use tracing::error;
 use world_chain_primitives::{
     access_list::{FlashblockAccessList, FlashblockAccessListData, access_list_hash},
@@ -35,20 +36,67 @@ use crate::{
     state_root_strategy::{StateRootHandle, StateRootStrategy},
     validator::decode_transactions_with_indices,
 };
-use world_chain_chainspec::{WorldChainHardforks, WorldChainSpec};
+use reth_optimism_forks::OpHardforks;
+use world_chain_chainspec::WorldChainSpec;
 use world_chain_evm::{
     PayloadBuildStage, WorldChainEvmConfig,
     execution::{
         bal::{BalExecutorError, BalValidationError, CommittedState, record_op_l1_block_bal_reads},
         basic::FlashblocksBlockBuilder,
     },
-    utils::{cache_prestate_from_bundle, extend_flashblock_bundle, flatten_reverts},
+    utils::{cache_prestate_from_bundle, extend_flashblock_bundle},
 };
 
-struct BalWorkerOutput<F: BlockExecutorFactory> {
+struct BalWorkerOutput {
     index: u64,
-    transaction: Recovered<F::Transaction>,
-    result: F::TxExecutionResult,
+    transaction: Recovered<OpTransactionSigned>,
+    result: OpTransactionResultWithState<OpTxEnv>,
+}
+
+/// Reads the committed Flashblock prefix without copying it into each worker's cache.
+struct BalPrefix<'a, DB> {
+    cache: &'a Cache,
+    parent: DB,
+}
+
+impl<DB: DynDatabase> DynDatabase for BalPrefix<'_, DB> {
+    fn get_account(&mut self, address: &Address) -> DbResult<Option<AccountInfo>> {
+        match self.cache.accounts.get(address) {
+            Some(account) => Ok(account.clone()),
+            None => self.parent.get_account(address),
+        }
+    }
+
+    fn get_code_by_hash(&mut self, code_hash: &B256) -> DbResult<Bytecode> {
+        match self.cache.contracts.get(code_hash) {
+            Some(code) => Ok(code.clone()),
+            None => self.parent.get_code_by_hash(code_hash),
+        }
+    }
+
+    fn get_storage(&mut self, address: &Address, key: &U256) -> DbResult<U256> {
+        if let Some(storage) = self.cache.storage.get(address) {
+            if let Some(value) = storage.slots.get(key) {
+                return Ok(*value);
+            }
+            if storage.wiped {
+                return Ok(U256::ZERO);
+            }
+        }
+        if self
+            .cache
+            .accounts
+            .get(address)
+            .is_some_and(Option::is_none)
+        {
+            return Ok(U256::ZERO);
+        }
+        self.parent.get_storage(address, key)
+    }
+
+    fn get_block_hash(&mut self, number: &U256) -> DbResult<B256> {
+        self.parent.get_block_hash(number)
+    }
 }
 
 /// Result of computing the state root from a bundle state.
@@ -79,7 +127,7 @@ pub trait ExecutionStrategy<Evm: ConfigureEvm, S: StateRootStrategy>: Send + Syn
         ctx: ValidationCtx<'_, Evm, S>,
         client: impl StateProviderFactory + Clone + Sync + 'static,
         diff: ExecutionPayloadFlashblockDeltaV1,
-        committed_state: CommittedState<OpRethReceiptBuilder>,
+        committed_state: CommittedState,
         payload_id: PayloadId,
     ) -> Result<OpBuiltPayload, BalExecutorError>;
 }
@@ -95,7 +143,7 @@ impl<S: StateRootStrategy> ExecutionStrategy<WorldChainEvmConfig, S>
         ctx: ValidationCtx<'_, WorldChainEvmConfig, S>,
         client: impl StateProviderFactory + Clone + Sync + 'static,
         diff: ExecutionPayloadFlashblockDeltaV1,
-        committed_state: CommittedState<OpRethReceiptBuilder>,
+        committed_state: CommittedState,
         payload_id: PayloadId,
     ) -> Result<OpBuiltPayload, BalExecutorError> {
         BalBlockValidator::new(ctx).execute_block(client, diff, committed_state, payload_id)
@@ -112,21 +160,15 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
         Self { ctx }
     }
 
-    fn executor_factory(
-        &self,
-    ) -> OpBlockExecutorFactory<OpRethReceiptBuilder, Arc<WorldChainSpec>> {
-        OpBlockExecutorFactory::new(
-            OpRethReceiptBuilder::default(),
-            self.ctx.chain_spec.clone(),
-            OpEvmFactory::<OpTx>::default(),
-        )
+    fn executor_factory(&self) -> OpBlockExecutorFactory {
+        OpBlockExecutorFactory::new(self.ctx.chain_spec.clone())
     }
 
     fn validate_min_tx_index(
         &self,
         min_tx_index: u64,
         transactions_offset: u64,
-        committed_state: &CommittedState<OpRethReceiptBuilder>,
+        committed_state: &CommittedState,
     ) -> Result<(), BalExecutorError> {
         let expected_min_tx_index = if committed_state.is_first {
             0
@@ -177,18 +219,15 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
         parent_hash: B256,
         transactions: &[(u64, Recovered<OpTransactionSigned>)],
         received_bal: Arc<Bal>,
-        committed_bundle: &revm_database::BundleState,
-    ) -> Result<
-        Vec<BalWorkerOutput<OpBlockExecutorFactory<OpRethReceiptBuilder, Arc<WorldChainSpec>>>>,
-        BalExecutorError,
-    >
+        committed_bundle: &BundleState,
+    ) -> Result<Vec<BalWorkerOutput>, BalExecutorError>
     where
         C: StateProviderFactory + Clone + Sync + 'static,
     {
         let spec = self.ctx.chain_spec.clone();
         let execution_context = self.ctx.execution_context.clone();
-        let evm_env = self.ctx.evm_env.clone();
-        let fallback_bundle_state = Arc::new(committed_bundle.clone());
+        let evm_env = self.ctx.evm_env;
+        let prefix = cache_prestate_from_bundle(EmptyDB::default(), committed_bundle).cache;
 
         let txs_execution_started = Instant::now();
         let mut worker_outputs = transactions
@@ -203,26 +242,21 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
                         )))
                     })?;
 
-                    let mut worker_state = State::builder()
-                        .with_database(StateProviderDatabase::new(
-                            state_provider.as_ref().into_evm_state_provider(),
-                        ))
-                        .with_cached_prestate(cache_prestate_from_bundle(&fallback_bundle_state))
-                        .with_bundle_update()
-                        .with_bal(received_bal.clone())
-                        .build();
-                    worker_state.set_bal_index(BlockAccessIndex::new(index));
-
-                    let executor_factory = OpBlockExecutorFactory::new(
-                        OpRethReceiptBuilder::default(),
-                        spec.clone(),
-                        OpEvmFactory::<OpTx>::default(),
-                    );
-                    let evm = executor_factory
-                        .evm_factory()
-                        .create_evm(&mut worker_state, evm_env.clone());
+                    let db = Db::new(StateProviderDatabase::new(
+                        state_provider.as_ref().into_evm_state_provider(),
+                    ));
+                    let worker_state = CacheDB::new(BalPrefix {
+                        cache: &prefix,
+                        parent: db,
+                    });
+                    let factory = OpBlockExecutorFactory::new(spec.clone());
+                    let evm = factory.evm_with_env(worker_state, evm_env);
                     let mut worker_executor =
-                        executor_factory.create_executor(evm, execution_context.clone());
+                        factory.create_executor(evm, execution_context.clone());
+                    worker_executor.resume_at_tx_index(index - 1)?;
+                    let bal = &mut worker_executor.evm_mut().overlay_db_mut().bal_context;
+                    bal.set_bal(received_bal.clone());
+                    bal.set_bal_index(BlockAccessIndex::new(index));
 
                     let result = worker_executor
                         .execute_transaction_without_commit(tx.clone())
@@ -251,7 +285,7 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
         mut self,
         client: C,
         diff: ExecutionPayloadFlashblockDeltaV1,
-        committed_state: CommittedState<OpRethReceiptBuilder>,
+        committed_state: CommittedState,
         payload_id: PayloadId,
     ) -> Result<OpBuiltPayload, BalExecutorError>
     where
@@ -286,7 +320,7 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
         self.validate_max_tx_index(max_tx_index, transactions_offset, &transactions)?;
 
         let received_bal = Arc::new(
-            Bal::try_from(access_list.as_block_access_list()).map_err(BalExecutorError::other)?,
+            Bal::try_from(access_list.changes.as_slice()).map_err(BalExecutorError::other)?,
         );
 
         let parent_hash = self.ctx.parent.hash();
@@ -310,42 +344,34 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
             predicted_hashed_state,
         )?;
 
-        let mut db = State::builder()
-            .with_database(StateProviderDatabase::new(
-                finish_state_provider.as_ref().into_evm_state_provider(),
-            ))
-            .with_cached_prestate(cache_prestate_from_bundle(&committed_state.bundle))
-            .with_bundle_update()
-            .with_bal_builder()
-            .build();
-        db.set_bal_index(BlockAccessIndex::new(min_tx_index));
-
+        let db = Db::new(StateProviderDatabase::new(
+            finish_state_provider.as_ref().into_evm_state_provider(),
+        ));
+        let db = cache_prestate_from_bundle(db, &committed_state.bundle);
         let executor_factory = self.executor_factory();
-        let evm = executor_factory
-            .evm_factory()
-            .create_evm(&mut db, self.ctx.evm_env.clone());
+        let evm = executor_factory.evm_with_env(db, self.ctx.evm_env);
         let mut canonical_executor =
             executor_factory.create_executor(evm, self.ctx.execution_context.clone());
-
-        canonical_executor.gas_used = committed_state.gas_used;
-        canonical_executor.evm_gas_used = committed_state.evm_gas_used;
-        canonical_executor.da_footprint_used = committed_state.blob_gas_used;
-        canonical_executor.receipts = committed_state.receipts_iter().cloned().collect();
-
+        let bal = &mut canonical_executor.evm_mut().overlay_db_mut().bal_context;
+        bal.enable_bal_builder();
+        bal.set_bal_index(BlockAccessIndex::new(min_tx_index));
         let mut canonical_transactions: Vec<_> =
             committed_state.transactions_iter().cloned().collect();
 
         if committed_state.is_first {
             let pre_execution_changes_started = Instant::now();
-            canonical_executor
-                .evm_mut()
-                .db_mut()
-                .set_bal_index(BlockAccessIndex::new(0));
             canonical_executor.apply_pre_execution_changes()?;
             self.ctx.attempt_metrics.record_stage_duration(
                 PayloadBuildStage::PreExecutionChanges,
                 pre_execution_changes_started.elapsed(),
             );
+        } else {
+            canonical_executor.inner.resume_with_gas_totals(
+                transactions_offset - 1,
+                committed_state.gas_used,
+                committed_state.evm_gas_used,
+                committed_state.blob_gas_used,
+            )?;
         }
 
         let worker_outputs = self.execute_workers(
@@ -356,77 +382,70 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
             &committed_state.bundle,
         )?;
 
-        let basefee = self.ctx.evm_env.block_env.basefee;
-        let block_gas_limit = self.ctx.evm_env.block_env.gas_limit;
-        let is_jovian = self
+        let basefee = self.ctx.evm_env.block_base_fee();
+        let block_gas_limit: u64 = self.ctx.evm_env.block.gas_limit.saturating_to();
+        let is_regolith = self
             .ctx
             .chain_spec
-            .is_jovian_active_at_timestamp(self.ctx.evm_env.block_env.timestamp.saturating_to());
+            .is_regolith_active_at_timestamp(self.ctx.evm_env.block.timestamp.saturating_to());
         let mut fees = U256::ZERO;
+        let mut includes_l1_fee_reads = false;
         for output in worker_outputs {
-            // Mirror OP admission checks because workers start with zero cumulative block usage.
-            let block_available_gas =
-                block_gas_limit.saturating_sub(canonical_executor.evm_gas_used);
-            let transaction_gas_limit = output.transaction.gas_limit();
-            if (canonical_executor.is_regolith || !output.result.is_deposit)
-                && transaction_gas_limit > block_available_gas
-            {
-                return Err(BlockExecutionError::Validation(
-                    BlockValidationError::TransactionGasLimitMoreThanAvailableBlockGas {
-                        transaction_gas_limit,
-                        block_available_gas,
+            // Worker isolation does not include usage from the preceding transactions.
+            if is_regolith || !output.result.is_deposit() {
+                canonical_executor
+                    .validate_transaction_gas_limit(output.transaction.gas_limit())?;
+            }
+            let transaction_da_footprint = output.result.da_footprint();
+            let available_block_da_footprint =
+                block_gas_limit.saturating_sub(canonical_executor.inner.da_footprint_used());
+            if transaction_da_footprint > available_block_da_footprint {
+                return Err(BlockExecutionError::from(
+                    OpBlockExecutionError::TransactionDaFootprintAboveGasLimit {
+                        transaction_da_footprint,
+                        available_block_da_footprint,
                     },
                 )
                 .into());
             }
-            if is_jovian && !output.result.is_deposit && !output.result.is_post_exec {
-                let transaction_da_footprint = output.result.inner.blob_gas_used;
-                let available_block_da_footprint =
-                    block_gas_limit.saturating_sub(canonical_executor.da_footprint_used);
-                if transaction_da_footprint > available_block_da_footprint {
-                    return Err(BlockExecutionError::Validation(BlockValidationError::Other(
-                        Box::new(OpBlockExecutionError::TransactionDaFootprintAboveGasLimit {
-                            transaction_da_footprint,
-                            available_block_da_footprint,
-                        }),
-                    ))
-                    .into());
-                }
-            }
             canonical_executor
                 .evm_mut()
-                .db_mut()
+                .overlay_db_mut()
+                .bal_context
                 .set_bal_index(BlockAccessIndex::new(output.index));
+            let gas_output = canonical_executor.commit_transaction(output.result)?;
             if !output.transaction.is_deposit() {
-                record_op_l1_block_bal_reads(canonical_executor.evm_mut().db_mut())?;
-            }
-            let gas_output = canonical_executor.commit_transaction(output.result);
-
-            if !output.transaction.is_deposit() {
+                includes_l1_fee_reads = true;
                 let miner_fee = output
                     .transaction
                     .effective_tip_per_gas(basefee)
                     .expect("fee is always valid; execution succeeded");
                 fees += U256::from(gas_output.tx_gas_used()) * U256::from(miner_fee);
             }
-
             canonical_transactions.push(output.transaction);
         }
-
         canonical_executor
             .evm_mut()
-            .db_mut()
+            .overlay_db_mut()
+            .bal_context
             .set_bal_index(BlockAccessIndex::new(max_tx_index));
-
         let finalize_started = Instant::now();
-        let (evm, execution_result) = canonical_executor.finish()?;
-        let (db, evm_env) = evm.finish();
-
-        let built_block_access_list = db
-            .take_built_alloy_bal()
+        let mut bal = canonical_executor
+            .evm_mut()
+            .overlay_db_mut()
+            .bal_context
+            .take_bal_builder()
             .ok_or_else(|| BlockExecutionError::msg("missing BAL builder state"))?;
+        if includes_l1_fee_reads {
+            record_op_l1_block_bal_reads(&mut bal);
+        }
+        let output = canonical_executor.finish()?;
+        let mut execution_result = output.result;
+        let mut receipts = committed_state.receipts_iter().cloned().collect::<Vec<_>>();
+        receipts.extend(execution_result.receipts);
+        execution_result.receipts = receipts;
         let computed_access_list = FlashblockAccessList::from_block_access_list(
-            built_block_access_list,
+            bal.to_alloy_bal(),
             (min_tx_index, max_tx_index),
         );
         let computed_access_list_hash = access_list_hash(&computed_access_list);
@@ -453,14 +472,10 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
         }
 
         let merge_started = Instant::now();
-        db.merge_transitions(BundleRetention::Reverts);
+        let bundle = extend_flashblock_bundle(&committed_state.bundle, output.state);
         self.ctx
             .attempt_metrics
             .record_stage_duration(PayloadBuildStage::MergeTransitions, merge_started.elapsed());
-
-        let flattened = flatten_reverts(&db.bundle_state.reverts);
-        db.bundle_state.reverts = flattened;
-        let bundle = extend_flashblock_bundle(&committed_state.bundle, db.take_bundle());
 
         // Block on the background trie walk kicked off before execution. The result is derived from
         // the received access list and validated against `diff.state_root` during block assembly.
@@ -480,21 +495,18 @@ impl<'a, S: StateRootStrategy> BalBlockValidator<'a, S> {
 
         let block_assembly_started = Instant::now();
         let assembler = OpBlockAssembler::new(self.ctx.chain_spec.clone());
-        let block = assembler.assemble_block(BlockAssemblerInput::<
-            '_,
-            '_,
-            OpBlockExecutorFactory<OpRethReceiptBuilder, Arc<WorldChainSpec>>,
-        >::new(
-            evm_env,
-            self.ctx.execution_context,
-            self.ctx.parent,
-            transactions,
-            &execution_result,
-            &bundle,
-            finish_state_provider.as_ref(),
-            state_root,
-            None,
-        ))?;
+        let block =
+            assembler.assemble_block(BlockAssemblerInput::<OpBlockExecutorFactory>::new(
+                self.ctx.evm_env,
+                self.ctx.execution_context,
+                self.ctx.parent,
+                transactions,
+                &execution_result,
+                &bundle,
+                finish_state_provider.as_ref(),
+                state_root,
+                None,
+            ))?;
         self.ctx.attempt_metrics.record_stage_duration(
             PayloadBuildStage::BlockAssembly,
             block_assembly_started.elapsed(),
@@ -586,45 +598,28 @@ impl<S: StateRootStrategy> ExecutionStrategy<WorldChainEvmConfig, S>
         ctx: ValidationCtx<'_, WorldChainEvmConfig, S>,
         client: impl StateProviderFactory + Clone + Sync + 'static,
         diff: ExecutionPayloadFlashblockDeltaV1,
-        committed_state: CommittedState<OpRethReceiptBuilder>,
+        committed_state: CommittedState,
         payload_id: PayloadId,
     ) -> Result<OpBuiltPayload, BalExecutorError> {
-        let bundle_state = committed_state.bundle.clone();
-
         let state_provider = client
             .state_by_block_hash(ctx.parent.hash())
             .map_err(BalExecutorError::other)?;
-
-        let mut db = State::builder()
-            .with_database(StateProviderDatabase::new(
-                state_provider.as_ref().into_evm_state_provider(),
-            ))
-            .with_cached_prestate(cache_prestate_from_bundle(&bundle_state))
-            .with_bundle_update()
-            .build();
-
-        let evm = OpEvmFactory::<OpTx>::default().create_evm(&mut db, ctx.evm_env.clone());
-
-        let mut executor = OpBlockExecutor::new(
-            evm,
-            ctx.execution_context.clone(),
-            (*ctx.chain_spec).clone(),
-            OpRethReceiptBuilder::default(),
-        );
-
-        executor.gas_used = committed_state.gas_used;
-        executor.evm_gas_used = committed_state.evm_gas_used;
-        executor.da_footprint_used = committed_state.blob_gas_used;
-        executor.receipts = committed_state.receipts_iter().cloned().collect();
-
-        let mut builder = FlashblocksBlockBuilder::<OpPrimitives, _>::new(
-            ctx.execution_context.clone(),
+        let db = Db::new(StateProviderDatabase::new(
+            state_provider.as_ref().into_evm_state_provider(),
+        ));
+        let db = cache_prestate_from_bundle(db, &committed_state.bundle);
+        let factory = OpBlockExecutorFactory::new(ctx.chain_spec.clone());
+        let evm = factory.evm_with_env(db, ctx.evm_env);
+        let executor = factory.create_executor(evm, ctx.execution_context.clone());
+        let mut builder = FlashblocksBlockBuilder::new(
+            ctx.evm_env,
+            ctx.execution_context,
             ctx.parent,
             executor,
-            committed_state.transactions_iter().cloned().collect(),
-            ctx.chain_spec.clone(),
-            bundle_state,
-        );
+            ctx.chain_spec,
+            committed_state.clone(),
+            None,
+        )?;
 
         // Apply pre-execution changes on the first flashblock (no prior committed state).
         if committed_state.is_first {
@@ -636,7 +631,7 @@ impl<S: StateRootStrategy> ExecutionStrategy<WorldChainEvmConfig, S>
             );
         }
 
-        let basefee = ctx.evm_env.block_env.basefee;
+        let basefee = ctx.evm_env.block_base_fee();
         let transactions = decode_transactions_with_indices(
             &diff.transactions,
             committed_state.transactions_iter().count() as u64,
@@ -645,12 +640,8 @@ impl<S: StateRootStrategy> ExecutionStrategy<WorldChainEvmConfig, S>
         let mut fees = U256::ZERO;
         let txs_execution_started = Instant::now();
         for (_, tx) in &transactions {
-            let gas_used = builder
-                .execute_transaction_with_commit_condition(tx.clone(), |_| CommitChanges::Yes)?;
-
-            if !tx.is_deposit()
-                && let Some(gas_used) = gas_used
-            {
+            let gas_used = builder.execute_transaction(tx.clone())?;
+            if !tx.is_deposit() {
                 let miner_fee = tx
                     .effective_tip_per_gas(basefee)
                     .expect("fee is always valid; execution succeeded");
@@ -662,80 +653,27 @@ impl<S: StateRootStrategy> ExecutionStrategy<WorldChainEvmConfig, S>
             txs_execution_started.elapsed(),
         );
 
-        // Extract state root strategy from ctx; bundle state is only available after
-        // merging transitions, so prepare() cannot be called until then.
-        let state_root_strategy = ctx.state_root_strategy;
-        let parent_hash = ctx.parent.hash();
-
-        let finish_state_provider = client
-            .state_by_block_hash(parent_hash)
-            .map_err(BalExecutorError::other)?;
-
         let finalize_started = Instant::now();
-
-        let (evm, execution_result) = builder.inner.executor.finish()?;
-        let (db, evm_env) = evm.finish();
-
-        let merge_started = Instant::now();
-        db.merge_transitions(BundleRetention::Reverts);
-        ctx.attempt_metrics
-            .record_stage_duration(PayloadBuildStage::MergeTransitions, merge_started.elapsed());
-
-        let bundle = extend_flashblock_bundle(&committed_state.bundle, db.take_bundle());
-
-        let state_root_started = Instant::now();
-        let hashed_state =
-            HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state.iter());
-        let state_root_handle = state_root_strategy.prepare(client, parent_hash, hashed_state)?;
-        let StateRootResult {
-            state_root,
-            trie_updates,
-            hashed_state,
-        } = state_root_handle.finish()?;
-        ctx.attempt_metrics
-            .record_stage_duration(PayloadBuildStage::StateRoot, state_root_started.elapsed());
-
-        let (transactions, senders) = builder
-            .inner
-            .transactions
-            .into_iter()
-            .map(|tx| tx.into_parts())
-            .unzip();
-
-        let block_assembly_started = Instant::now();
-        let block = builder
-            .inner
-            .assembler
-            .assemble_block(BlockAssemblerInput::<
-                '_,
-                '_,
-                OpBlockExecutorFactory<OpRethReceiptBuilder>,
-            >::new(
-                evm_env,
-                builder.inner.ctx,
-                builder.inner.parent,
-                transactions,
-                &execution_result,
-                &bundle,
-                finish_state_provider.as_ref(),
-                state_root,
-                None,
-            ))?;
-        ctx.attempt_metrics.record_stage_duration(
-            PayloadBuildStage::BlockAssembly,
-            block_assembly_started.elapsed(),
-        );
-
-        let block = RecoveredBlock::new_unhashed(block, senders);
-
+        let parent_hash = ctx.parent.hash();
+        let outcome = builder.finish_with_state_root(state_provider.as_ref(), |output| {
+            let hashed_state =
+                HashedPostState::from_bundle_state::<KeccakKeyHasher>(output.state.state.iter());
+            let result = ctx
+                .state_root_strategy
+                .prepare(client, parent_hash, hashed_state)?
+                .finish()?;
+            Ok(Some((result.state_root, result.trie_updates)))
+        })?;
         ctx.attempt_metrics
             .record_stage_duration(PayloadBuildStage::Finalize, finalize_started.elapsed());
-
+        let block = outcome.block;
         let sealed_block = Arc::new(block.sealed_block().clone());
         let execution_output = BlockExecutionOutput {
-            state: bundle,
-            result: execution_result,
+            state: outcome.execution_state,
+            result: outcome.execution_result,
         };
+        let hashed_state = outcome.hashed_state;
+        let trie_updates = outcome.trie_updates;
         let executed_block: BuiltPayloadExecutedBlock<OpPrimitives> = BuiltPayloadExecutedBlock {
             recovered_block: Arc::new(block),
             execution_output: Arc::new(execution_output),
@@ -749,5 +687,61 @@ impl<S: StateRootStrategy> ExecutionStrategy<WorldChainEvmConfig, S>
             committed_state.fees + fees,
             Some(executed_block),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_prefix_matches_a_seeded_worker_cache() {
+        let updated = Address::with_last_byte(1);
+        let wiped = Address::with_last_byte(2);
+        let removed = Address::with_last_byte(3);
+        let key = U256::from(1);
+        let other_key = U256::from(2);
+        let mut parent = CacheDB::new(EmptyDB::default());
+        for address in [updated, wiped, removed] {
+            parent
+                .cache
+                .accounts
+                .insert(address, Some(AccountInfo::default().with_nonce(1)));
+            let slots = &mut parent.cache.storage.entry(address).or_default().slots;
+            slots.insert(key, U256::from(7));
+            slots.insert(other_key, U256::from(8));
+        }
+
+        let mut prefix = Cache::default();
+        let updated_info = AccountInfo::default().with_nonce(2);
+        prefix.accounts.insert(updated, Some(updated_info.clone()));
+        prefix.accounts.insert(removed, None);
+        prefix
+            .storage
+            .entry(updated)
+            .or_default()
+            .slots
+            .insert(key, U256::from(9));
+        let recreated = prefix.storage.entry(wiped).or_default();
+        recreated.wipe();
+        recreated.slots.insert(key, U256::from(10));
+
+        let mut prefix_db = CacheDB::new(BalPrefix {
+            cache: &prefix,
+            parent: parent.clone(),
+        });
+        let mut seeded_db = CacheDB::new(parent);
+        seeded_db.cache = prefix.clone();
+        for (address, expected) in [(updated, [9, 8]), (wiped, [10, 0]), (removed, [0, 0])] {
+            assert_eq!(
+                prefix_db.get_account(&address).unwrap(),
+                seeded_db.get_account(&address).unwrap()
+            );
+            for (slot, expected) in [(key, expected[0]), (other_key, expected[1])] {
+                let actual = prefix_db.get_storage(&address, &slot).unwrap();
+                assert_eq!(actual, U256::from(expected));
+                assert_eq!(actual, seeded_db.get_storage(&address, &slot).unwrap());
+            }
+        }
     }
 }
