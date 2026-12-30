@@ -296,9 +296,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-eip7928"
-version = "0.4.11"
+version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a12e1dc70236cfb8e79b96dd8544aed47c39e2f45dc6b51c3703e969e052faa"
+checksum = "c5bda4a02ce2a7f47ff72c57a2eb673b01cecc3186f3f7b7234c4fd33354d9fc"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -1064,6 +1064,7 @@ dependencies = [
  "smallvec",
  "thiserror 2.0.21",
  "tracing",
+ "triomphe",
 ]
 
 [[package]]
@@ -4078,7 +4079,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4439,7 +4440,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4525,8 +4526,8 @@ dependencies = [
 
 [[package]]
 name = "evm2"
-version = "0.1.0"
-source = "git+https://github.com/DaniPopes/evm2?rev=66687c18b34d3bdbb899f5eb7605070615c03475#66687c18b34d3bdbb899f5eb7605070615c03475"
+version = "1.0.0"
+source = "git+https://github.com/DaniPopes/evm2?rev=6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69#6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -4564,8 +4565,8 @@ dependencies = [
 
 [[package]]
 name = "evm2-inspectors"
-version = "0.1.0"
-source = "git+https://github.com/DaniPopes/evm2?rev=66687c18b34d3bdbb899f5eb7605070615c03475#66687c18b34d3bdbb899f5eb7605070615c03475"
+version = "1.0.0"
+source = "git+https://github.com/DaniPopes/evm2?rev=6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69#6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69"
 dependencies = [
  "alloy-consensus",
  "alloy-eip2930",
@@ -4574,6 +4575,7 @@ dependencies = [
  "alloy-rpc-types-eth",
  "alloy-rpc-types-trace",
  "alloy-sol-types",
+ "alloy-trie",
  "anstyle",
  "colorchoice",
  "evm2",
@@ -4585,8 +4587,8 @@ dependencies = [
 
 [[package]]
 name = "evm2-macros"
-version = "0.1.0"
-source = "git+https://github.com/DaniPopes/evm2?rev=66687c18b34d3bdbb899f5eb7605070615c03475#66687c18b34d3bdbb899f5eb7605070615c03475"
+version = "1.0.0"
+source = "git+https://github.com/DaniPopes/evm2?rev=6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69#6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7936,7 +7938,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -9172,7 +9174,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9630,7 +9632,7 @@ checksum = "1e061d1b48cb8d38042de4ae0a7a6401009d6143dc80d2e2d6f31f0bdd6470c7"
 [[package]]
 name = "reth-basic-payload-builder"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -9657,7 +9659,7 @@ dependencies = [
 [[package]]
 name = "reth-chain-state"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -9686,7 +9688,7 @@ dependencies = [
 [[package]]
 name = "reth-chainspec"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-chains",
  "alloy-consensus",
@@ -9705,7 +9707,7 @@ dependencies = [
 [[package]]
 name = "reth-cli"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-genesis",
  "clap",
@@ -9718,7 +9720,7 @@ dependencies = [
 [[package]]
 name = "reth-cli-commands"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-chains",
  "alloy-consensus",
@@ -9802,7 +9804,7 @@ dependencies = [
 [[package]]
 name = "reth-cli-runner"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "reth-tasks",
  "tokio",
@@ -9812,7 +9814,7 @@ dependencies = [
 [[package]]
 name = "reth-cli-util"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -9858,7 +9860,7 @@ dependencies = [
 [[package]]
 name = "reth-config"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "eyre",
  "humantime-serde",
@@ -9875,7 +9877,7 @@ dependencies = [
 [[package]]
 name = "reth-consensus"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -9889,7 +9891,7 @@ dependencies = [
 [[package]]
 name = "reth-consensus-common"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -9902,7 +9904,7 @@ dependencies = [
 [[package]]
 name = "reth-consensus-debug-client"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -9927,7 +9929,7 @@ dependencies = [
 [[package]]
 name = "reth-db"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "derive_more 2.1.1",
@@ -9955,7 +9957,7 @@ dependencies = [
 [[package]]
 name = "reth-db-api"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -9982,7 +9984,7 @@ dependencies = [
 [[package]]
 name = "reth-db-common"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-genesis",
@@ -10012,7 +10014,7 @@ dependencies = [
 [[package]]
 name = "reth-db-models"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -10027,7 +10029,7 @@ dependencies = [
 [[package]]
 name = "reth-discv4"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -10052,7 +10054,7 @@ dependencies = [
 [[package]]
 name = "reth-discv5"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -10078,7 +10080,7 @@ dependencies = [
 [[package]]
 name = "reth-dns-discovery"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "dashmap",
@@ -10102,7 +10104,7 @@ dependencies = [
 [[package]]
 name = "reth-downloaders"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10138,7 +10140,7 @@ dependencies = [
 [[package]]
 name = "reth-e2e-test-utils"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10201,7 +10203,7 @@ dependencies = [
 [[package]]
 name = "reth-ecies"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "aes 0.8.4",
  "alloy-primitives",
@@ -10228,7 +10230,7 @@ dependencies = [
 [[package]]
 name = "reth-engine-local"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -10251,7 +10253,7 @@ dependencies = [
 [[package]]
 name = "reth-engine-primitives"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10279,7 +10281,7 @@ dependencies = [
 [[package]]
 name = "reth-engine-tree"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -10333,7 +10335,7 @@ dependencies = [
 [[package]]
 name = "reth-engine-util"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -10361,7 +10363,7 @@ dependencies = [
 [[package]]
 name = "reth-era"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10379,7 +10381,7 @@ dependencies = [
 [[package]]
 name = "reth-era-downloader"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -10395,7 +10397,7 @@ dependencies = [
 [[package]]
 name = "reth-era-utils"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -10419,7 +10421,7 @@ dependencies = [
 [[package]]
 name = "reth-errors"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "reth-consensus",
  "reth-execution-errors",
@@ -10430,7 +10432,7 @@ dependencies = [
 [[package]]
 name = "reth-eth-wire"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-chains",
  "alloy-primitives",
@@ -10458,7 +10460,7 @@ dependencies = [
 [[package]]
 name = "reth-eth-wire-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-chains",
  "alloy-consensus",
@@ -10481,7 +10483,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "reth-chainspec",
  "reth-eth-wire",
@@ -10495,7 +10497,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-consensus"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10511,7 +10513,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-engine-primitives"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -10527,7 +10529,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-forks"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eip2124",
  "alloy-hardforks",
@@ -10540,7 +10542,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-payload-builder"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10569,7 +10571,7 @@ dependencies = [
 [[package]]
 name = "reth-ethereum-primitives"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10582,7 +10584,7 @@ dependencies = [
 [[package]]
 name = "reth-etl"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "rayon",
  "reth-db-api",
@@ -10592,7 +10594,7 @@ dependencies = [
 [[package]]
 name = "reth-evm"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -10620,7 +10622,7 @@ dependencies = [
 [[package]]
 name = "reth-evm-ethereum"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -10641,7 +10643,7 @@ dependencies = [
 [[package]]
 name = "reth-execution-cache"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "fixed-cache",
@@ -10659,7 +10661,7 @@ dependencies = [
 [[package]]
 name = "reth-execution-errors"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -10672,7 +10674,7 @@ dependencies = [
 [[package]]
 name = "reth-execution-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -10691,7 +10693,7 @@ dependencies = [
 [[package]]
 name = "reth-exex"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10727,7 +10729,7 @@ dependencies = [
 [[package]]
 name = "reth-exex-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -10741,7 +10743,7 @@ dependencies = [
 [[package]]
 name = "reth-fs-util"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "serde",
  "serde_json",
@@ -10751,7 +10753,7 @@ dependencies = [
 [[package]]
 name = "reth-invalid-block-hooks"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -10780,7 +10782,7 @@ dependencies = [
 [[package]]
 name = "reth-ipc"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "bytes",
  "futures",
@@ -10800,7 +10802,7 @@ dependencies = [
 [[package]]
 name = "reth-libmdbx"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "bitflags 2.13.1",
  "byteorder",
@@ -10817,7 +10819,7 @@ dependencies = [
 [[package]]
 name = "reth-lru"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "hashbrown 0.17.1",
@@ -10826,7 +10828,7 @@ dependencies = [
 [[package]]
 name = "reth-mdbx-sys"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "bindgen",
  "cc",
@@ -10835,7 +10837,7 @@ dependencies = [
 [[package]]
 name = "reth-metrics"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "futures",
  "libc",
@@ -10849,7 +10851,7 @@ dependencies = [
 [[package]]
 name = "reth-net-banlist"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "ipnet",
@@ -10858,7 +10860,7 @@ dependencies = [
 [[package]]
 name = "reth-net-nat"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "futures-util",
  "if-addrs 0.14.0",
@@ -10872,7 +10874,7 @@ dependencies = [
 [[package]]
 name = "reth-network"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -10931,7 +10933,7 @@ dependencies = [
 [[package]]
 name = "reth-network-api"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -10956,7 +10958,7 @@ dependencies = [
 [[package]]
 name = "reth-network-p2p"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -10980,7 +10982,7 @@ dependencies = [
 [[package]]
 name = "reth-network-peers"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -10995,7 +10997,7 @@ dependencies = [
 [[package]]
 name = "reth-network-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eip2124",
  "humantime-serde",
@@ -11009,7 +11011,7 @@ dependencies = [
 [[package]]
 name = "reth-nippy-jar"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "anyhow",
  "bincode",
@@ -11027,7 +11029,7 @@ dependencies = [
 [[package]]
 name = "reth-node-api"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-rpc-types-engine",
  "eyre",
@@ -11051,7 +11053,7 @@ dependencies = [
 [[package]]
 name = "reth-node-builder"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11121,7 +11123,7 @@ dependencies = [
 [[package]]
 name = "reth-node-core"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11175,7 +11177,7 @@ dependencies = [
 [[package]]
 name = "reth-node-ethereum"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11233,7 +11235,7 @@ dependencies = [
 [[package]]
 name = "reth-node-ethstats"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -11257,7 +11259,7 @@ dependencies = [
 [[package]]
 name = "reth-node-events"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11281,7 +11283,7 @@ dependencies = [
 [[package]]
 name = "reth-node-metrics"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "bytes",
  "eyre",
@@ -11306,7 +11308,7 @@ dependencies = [
 [[package]]
 name = "reth-node-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "reth-chainspec",
  "reth-db-api",
@@ -11757,7 +11759,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-builder"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -11781,7 +11783,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-builder-primitives"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "pin-project",
  "reth-payload-primitives",
@@ -11793,7 +11795,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-primitives"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11816,7 +11818,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-util"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -11826,7 +11828,7 @@ dependencies = [
 [[package]]
 name = "reth-payload-validator"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-rpc-types-engine",
@@ -11867,7 +11869,7 @@ dependencies = [
 [[package]]
 name = "reth-provider"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -11916,7 +11918,7 @@ dependencies = [
 [[package]]
 name = "reth-prune"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -11942,7 +11944,7 @@ dependencies = [
 [[package]]
 name = "reth-prune-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "arbitrary",
@@ -11958,7 +11960,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-dyn-abi",
@@ -12031,7 +12033,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-api"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eips",
  "alloy-genesis",
@@ -12061,7 +12063,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-builder"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-network",
  "alloy-provider",
@@ -12104,7 +12106,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-convert"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-json-rpc",
@@ -12124,7 +12126,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-engine-api"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -12155,7 +12157,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-eth-api"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-dyn-abi",
@@ -12201,7 +12203,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-eth-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-chains",
  "alloy-consensus",
@@ -12250,7 +12252,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-layer"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-rpc-types-engine",
  "http 1.5.0",
@@ -12266,7 +12268,7 @@ dependencies = [
 [[package]]
 name = "reth-rpc-server-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "alloy-rpc-types-engine",
@@ -12295,7 +12297,7 @@ dependencies = [
 [[package]]
 name = "reth-snap-sync"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eip7928",
  "alloy-eips",
@@ -12326,7 +12328,7 @@ dependencies = [
 [[package]]
 name = "reth-stages"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -12377,7 +12379,7 @@ dependencies = [
 [[package]]
 name = "reth-stages-api"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -12405,7 +12407,7 @@ dependencies = [
 [[package]]
 name = "reth-stages-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "arbitrary",
@@ -12420,7 +12422,7 @@ dependencies = [
 [[package]]
 name = "reth-static-file"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "parking_lot",
@@ -12440,7 +12442,7 @@ dependencies = [
 [[package]]
 name = "reth-static-file-types"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "clap",
@@ -12455,7 +12457,7 @@ dependencies = [
 [[package]]
 name = "reth-storage-api"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -12481,7 +12483,7 @@ dependencies = [
 [[package]]
 name = "reth-storage-errors"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -12497,7 +12499,7 @@ dependencies = [
 [[package]]
 name = "reth-storage-overlay"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -12525,7 +12527,7 @@ dependencies = [
 [[package]]
 name = "reth-tasks"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "crossbeam-utils",
  "dashmap",
@@ -12546,7 +12548,7 @@ dependencies = [
 [[package]]
 name = "reth-testing-utils"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -12561,7 +12563,7 @@ dependencies = [
 [[package]]
 name = "reth-tokio-util"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "tokio",
  "tokio-stream",
@@ -12571,7 +12573,7 @@ dependencies = [
 [[package]]
 name = "reth-tracing"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "clap",
  "eyre",
@@ -12588,7 +12590,7 @@ dependencies = [
 [[package]]
 name = "reth-tracing-otlp"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "clap",
  "eyre",
@@ -12598,7 +12600,7 @@ dependencies = [
 [[package]]
 name = "reth-transaction-pool"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -12640,7 +12642,7 @@ dependencies = [
 [[package]]
 name = "reth-trie"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -12667,7 +12669,7 @@ dependencies = [
 [[package]]
 name = "reth-trie-common"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -12695,7 +12697,7 @@ dependencies = [
 [[package]]
 name = "reth-trie-db"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "reth-db-api",
@@ -12711,7 +12713,7 @@ dependencies = [
 [[package]]
 name = "reth-trie-parallel"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "crossbeam-channel",
@@ -12731,7 +12733,7 @@ dependencies = [
 [[package]]
 name = "reth-trie-sparse"
 version = "2.11.0"
-source = "git+https://github.com/worldcoin/reth?rev=c774034ae8dadcb58cac62dc3bd28a6e03ed210c#c774034ae8dadcb58cac62dc3bd28a6e03ed210c"
+source = "git+https://github.com/worldcoin/reth?rev=987d0f4f6164d0866a34990313dbd9866bee406b#987d0f4f6164d0866a34990313dbd9866bee406b"
 dependencies = [
  "alloy-primitives",
  "alloy-trie",
@@ -13226,7 +13228,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -13285,7 +13287,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs 0.26.11",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -13306,7 +13308,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs 1.0.10",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -14499,7 +14501,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -15758,7 +15760,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -17441,5 +17443,5 @@ version = "2.0.0"
 
 [[patch.unused]]
 name = "evm2-jit"
-version = "0.1.0"
-source = "git+https://github.com/DaniPopes/evm2?rev=66687c18b34d3bdbb899f5eb7605070615c03475#66687c18b34d3bdbb899f5eb7605070615c03475"
+version = "1.0.0"
+source = "git+https://github.com/DaniPopes/evm2?rev=6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69#6ebb43443d0c93853dd94d1b9cfd6a5ee6a97e69"
