@@ -6,7 +6,7 @@
   },
   "overrides": {
     "@informalsystems/quint": {
-      "tar": "8.0.2"
+      "tar": "8.2.3"
     }
   }
 }
