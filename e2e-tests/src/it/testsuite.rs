@@ -1708,6 +1708,51 @@ async fn test_op_api_supported_capabilities_call() -> eyre::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_debug_trace_call_prestate_keeps_code_hash_with_code_disabled() -> eyre::Result<()> {
+    use jsonrpsee::{core::client::ClientT, rpc_params};
+    use serde_json::{Value, json};
+
+    let (_, nodes, _tasks, _, _) = WorldChainTestBuilder::builder()
+        .flashblocks(false)
+        .http_api("debug".parse()?)
+        .build()
+        .setup::<WorldChainDefaultContext>()
+        .await?;
+    let rpc = nodes[0]
+        .node
+        .rpc_client()
+        .ok_or_else(|| eyre!("missing loopback RPC"))?;
+    let target = Address::with_last_byte(0x71);
+    let address = format!("{target:#x}");
+    let code = Bytes::from_static(&[0x00]);
+    let call = TransactionRequest::default()
+        .from(account(0))
+        .to(target)
+        .gas_limit(100_000);
+
+    for disable_code in [false, true] {
+        let options = json!({
+            "tracer": "prestateTracer",
+            "tracerConfig": { "disableCode": disable_code },
+            "stateOverrides": { (&address): { "code": &code } },
+        });
+        let prestate: Value = rpc
+            .request("debug_traceCall", rpc_params![&call, "latest", options])
+            .await?;
+        let account = &prestate[&address];
+        assert_eq!(
+            account["codeHash"],
+            json!(alloy_primitives::keccak256(&code))
+        );
+        assert_eq!(
+            account.get("code"),
+            (!disable_code).then(|| json!(code)).as_ref()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_eth_block_by_hash_pending() -> eyre::Result<()> {
     reth_tracing::init_test_tracing();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
