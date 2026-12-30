@@ -17,6 +17,7 @@ use super::types::*;
 
 const MAX_CURSOR_BYTES: usize = 1_024;
 const MIN_RETAINED_BYTES: usize = 2_048;
+const PARTIAL_PAGE_JSON_SAVINGS: usize = "false".len() - "true".len();
 
 #[derive(Clone, Debug)]
 pub struct PreconfirmedLogStore {
@@ -511,7 +512,6 @@ impl PreconfirmedLogStore {
             let event_bytes = serialized_size(&event)?;
             let partial = Cursor {
                 snapshot: Some(snapshot.as_ref().map_or(u64::MAX, |snapshot| snapshot.id)),
-                offset: logs.len().saturating_sub(1),
                 ..next.clone()
             };
             let reserve = envelope_bytes.saturating_add(event_bytes);
@@ -525,7 +525,7 @@ impl PreconfirmedLogStore {
                     .checked_sub(reserve + next.encode()?.len()),
                 self.limits
                     .max_page_bytes
-                    .checked_sub(reserve + partial.encode()?.len()),
+                    .checked_sub(reserve + partial.encode()?.len() - PARTIAL_PAGE_JSON_SAVINGS),
             )?
             .ok_or(FeedError::LimitExceeded(
                 "one log exceeds the response byte limit",
@@ -597,7 +597,7 @@ impl PreconfirmedLogStore {
                 };
                 let partial = Cursor {
                     sequence: event.sequence - 1,
-                    offset: logs.len().saturating_sub(1),
+                    offset: 0,
                     ..next.clone()
                 };
                 let reserve = envelope_bytes
@@ -614,7 +614,7 @@ impl PreconfirmedLogStore {
                         .checked_sub(reserve + complete.encode()?.len()),
                     self.limits
                         .max_page_bytes
-                        .checked_sub(reserve + partial.encode()?.len()),
+                        .checked_sub(reserve + partial.encode()?.len() - PARTIAL_PAGE_JSON_SAVINGS),
                 )?;
                 let page = match page {
                     Some(page) => page,
@@ -878,47 +878,49 @@ fn page_logs(
     offset: usize,
     limit: usize,
     complete_budget: Option<usize>,
-    partial_budget: Option<usize>,
+    partial_budget_at_zero: Option<usize>,
 ) -> Result<Option<LogPage>, FeedError> {
-    let Some(complete_budget) = complete_budget else {
-        return Ok(None);
-    };
     let mut bytes = 0usize;
     let mut page = Vec::new();
-    let mut resume = None;
+    let mut partial = None;
+    let mut complete = true;
     for (index, log) in logs.iter().enumerate().skip(offset) {
         if !filter.matches(&log.log.inner) {
             continue;
         }
+        // The hex cursor uses two response bytes per decimal offset digit.
+        let extra_cursor_bytes = 2 * index.checked_ilog10().unwrap_or(0) as usize;
+        let partial_budget =
+            partial_budget_at_zero.and_then(|budget| budget.checked_sub(extra_cursor_bytes));
+        if !page.is_empty() && partial_budget.is_some_and(|budget| bytes <= budget) {
+            partial = Some((page.len(), index));
+        }
         if page.len() == limit {
-            resume = Some(index);
+            complete = false;
             break;
         }
         let size = serialized_size(log)?.saturating_add(usize::from(!page.is_empty()));
-        if bytes.saturating_add(size) > complete_budget {
-            resume = Some(index);
+        if complete_budget
+            .max(partial_budget)
+            .is_none_or(|budget| bytes.saturating_add(size) > budget)
+        {
+            complete = false;
             break;
         }
         bytes += size;
-        page.push((index, log, size));
+        page.push(log);
     }
-    if resume.is_some() {
-        let Some(partial_budget) = partial_budget else {
+    let resume = if complete && complete_budget.is_some_and(|budget| bytes <= budget) {
+        None
+    } else {
+        let Some((length, offset)) = partial else {
             return Ok(None);
         };
-        while bytes > partial_budget {
-            let Some((index, _, size)) = page.pop() else {
-                return Ok(None);
-            };
-            bytes -= size;
-            resume = Some(index);
-        }
-        if page.is_empty() {
-            return Ok(None);
-        }
-    }
+        page.truncate(length);
+        Some(offset)
+    };
     Ok(Some(LogPage {
-        logs: page.into_iter().map(|(_, log, _)| log.clone()).collect(),
+        logs: page.into_iter().cloned().collect(),
         resume,
     }))
 }

@@ -159,9 +159,11 @@ impl EmbeddedConductor for Quorum {
 
     fn needs_engine_reset(&self) -> bool {
         let execution = *self.execution.borrow();
+        // The Engine must finish its local reset even if Raft leadership moved.
         execution.awaiting_engine_reset
-            && execution.reset_commit_term.is_some()
-            && execution.reset_commit_term == self.local_term()
+            && execution
+                .recheck_after
+                .is_none_or(|retry| Instant::now() >= retry)
     }
 
     fn complete_local_engine_reset(&self) {

@@ -752,6 +752,59 @@ fn event_pagination_validates_partial_offsets_and_makes_progress() {
 }
 
 #[test]
+fn live_page_uses_a_shorter_partial_cursor_at_a_sequence_boundary() {
+    let mut store = store(FeedLimits::default());
+    let filter = Filter::new().address(Address::repeat_byte(0x42));
+    let validated_at = Instant::now() + Duration::from_secs(60);
+    for index in 0..=8 {
+        store
+            .apply_validated(block(1, index, &[]), validated_at)
+            .unwrap();
+    }
+    let initial = store
+        .query(filter.clone(), QueryOptions::default())
+        .unwrap();
+    assert_eq!(Cursor::decode(&initial.cursor).unwrap().sequence, 9);
+
+    let mut view = block(1, 9, &(1..=12).collect::<Vec<_>>());
+    view.logs[0].log.inner.data.data = Bytes::from(vec![0xaa; 700]);
+    for log in &mut view.logs[2..] {
+        log.log.inner.address = Address::repeat_byte(0x43);
+    }
+    store.apply_validated(view, validated_at).unwrap();
+
+    let read = |store: &PreconfirmedLogStore, cursor: &str| {
+        store.query(
+            filter.clone(),
+            QueryOptions {
+                cursor: Some(cursor.to_owned()),
+                limit: Some(1),
+            },
+        )
+    };
+    let initial = initial.cursor;
+    let expected = read(&store, &initial).unwrap();
+    let budget = serialized_size(&expected).unwrap();
+    Arc::make_mut(&mut store.limits).max_page_bytes = budget - 1;
+    assert!(matches!(
+        read(&store, &initial),
+        Err(FeedError::LimitExceeded(_))
+    ));
+    Arc::make_mut(&mut store.limits).max_page_bytes = budget;
+    let first = read(&store, &initial).unwrap();
+    assert_eq!(ids(&first), [B256::with_last_byte(1)]);
+    let cursor = Cursor::decode(&first.cursor).unwrap();
+    assert_eq!((cursor.sequence, cursor.offset), (9, 1));
+    assert!(first.has_more);
+    assert!(serialized_size(&first).unwrap() <= budget);
+
+    let second = read(&store, &first.cursor).unwrap();
+    assert_eq!(ids(&second), [B256::with_last_byte(2)]);
+    assert_eq!(Cursor::decode(&second.cursor).unwrap().sequence, 10);
+    assert!(!second.has_more);
+}
+
+#[test]
 fn later_event_that_fits_a_fresh_byte_page_does_not_fail_current_page() {
     let store = store(FeedLimits {
         max_page_bytes: 5_000,

@@ -1454,6 +1454,58 @@ async fn leader_retries_witnessed_reset_after_engine_timeouts() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn former_leader_services_its_pending_local_reset_after_handover() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = certificates(dir.path())?;
+    let mut members = Vec::new();
+    for id in 1..=3 {
+        members.push(Member::start(dir.path(), &config, id).await?);
+    }
+    let leader = wait_for_leader(&members).await?;
+    let writer = &members
+        .iter()
+        .find(|member| member.id() == leader)
+        .unwrap()
+        .quorum;
+    let term = writer.local_term().unwrap();
+
+    // Pause before the sequencer can request the reset and let the other voters elect.
+    writer.hold_for_engine_reset(Some(term));
+    writer.raft.runtime_config().heartbeat(false);
+    assert!(writer.unsafe_replay_blocked());
+    assert!(writer.epoch().is_none());
+    assert_ne!(wait_for_leader(&members).await?, leader);
+    timeout(Duration::from_secs(4), async {
+        loop {
+            if writer.local_term().is_none()
+                && writer.execution.borrow().reset_commit_term.is_none()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
+    assert!(
+        writer.needs_engine_reset(),
+        "the standby must finish its local reset"
+    );
+    assert_eq!(writer.prepare_engine_reset().await?, None);
+    assert!(writer.unsafe_replay_blocked());
+    writer.complete_local_engine_reset();
+    assert!(!writer.needs_engine_reset());
+    assert!(!writer.unsafe_replay_blocked());
+    writer.report_execution_head(Some(GENESIS));
+    assert!(writer.execution_ready());
+    assert!(writer.epoch().is_none());
+    for member in members {
+        member.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn committed_reset_barrier_survives_leader_loss_and_resumes_from_safe() -> Result<()> {
     check_reset_barrier_handover(true).await
 }
