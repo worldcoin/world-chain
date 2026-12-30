@@ -1,6 +1,6 @@
 # World Chain models
 
-Run `just test-quint-models` with Node.js 24, Quint 0.33.1 and its Rust evaluator 0.7.1. The existing Rust CI workflow runs the same script on a Linux AMD64 runner. CI installs the locked CLI dependencies and verifies the evaluator archive's SHA-256 before running it. The review policy requires the model job for Rust and model changes.
+Run `just test-quint-models` with Node.js 24, Quint 0.35.1 and its Rust evaluator 0.8.0. The existing Rust CI workflow runs the same script on a Linux AMD64 runner. CI installs the locked CLI dependencies and verifies the evaluator archive's SHA-256 before running it. The review policy requires the model job for Rust and model changes.
 
 | Model | What it exercises |
 | --- | --- |

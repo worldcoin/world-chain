@@ -233,19 +233,19 @@ jobs:
         run: |
           export QUINT_HOME="$RUNNER_TEMP/world-chain-quint"
           tools="$RUNNER_TEMP/quint-tooling"
-          mkdir -p "$tools" "$QUINT_HOME/rust-evaluator-v0.7.1"
+          mkdir -p "$tools" "$QUINT_HOME/rust-evaluator-v0.8.0"
           cp specs/models/tooling/package*.json "$tools/"
           npm ci --prefix "$tools" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
           export QUINT_BIN="$tools/node_modules/.bin/quint"
-          test "$("$QUINT_BIN" --version)" = 0.33.1
+          test "$("$QUINT_BIN" --version)" = 0.35.1
 
           archive="$RUNNER_TEMP/quint-evaluator.tar.gz"
           curl --proto '=https' --tlsv1.2 --fail --location --retry 2 --connect-timeout 10 --max-time 60 \
-            https://github.com/quint-co/quint/releases/download/evaluator/v0.7.1/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz \
+            https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz \
             --output "$archive"
-          printf '%s  %s\n' 'ce0502bdef65dc26c242a9e56379a9bb26de6f3db38f0e3989339d46a542f5eb' "$archive" | sha256sum --check
-          tar -xzf "$archive" -C "$QUINT_HOME/rust-evaluator-v0.7.1" quint_evaluator
-          test -x "$QUINT_HOME/rust-evaluator-v0.7.1/quint_evaluator"
+          printf '%s  %s\n' '774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$QUINT_HOME/rust-evaluator-v0.8.0" quint_evaluator
+          test -x "$QUINT_HOME/rust-evaluator-v0.8.0/quint_evaluator"
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             export QUINT_EXTRA_SEED="$GITHUB_RUN_ID" QUINT_MAX_STEPS=60 QUINT_MAX_SAMPLES=60000
           fi
