@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{fs, net::TcpListener as StdTcpListener, path::Path, sync::Mutex as StdMutex};
 
 use alloy_rpc_types_eth::{Block, BlockTransactions};
 use jsonrpsee::{RpcModule, types::ErrorObjectOwned};
@@ -22,33 +22,51 @@ pub(crate) struct Member {
     runtime: JoinHandle<Result<()>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct FleetFixture {
+    config: Value,
+    listeners: Arc<StdMutex<BTreeMap<u64, StdTcpListener>>>,
+}
+
 impl Member {
     pub(crate) fn id(&self) -> u64 {
         self.quorum.id
     }
 
-    pub(crate) async fn start(root: &Path, config: &Value, id: u64) -> Result<Self> {
-        Self::start_with_head(root, config, id, Some(GENESIS)).await
+    pub(crate) async fn start(root: &Path, fixture: &FleetFixture, id: u64) -> Result<Self> {
+        Self::start_with_head(root, fixture, id, Some(GENESIS)).await
     }
 
     async fn start_with_head(
         root: &Path,
-        config: &Value,
+        fixture: &FleetFixture,
         id: u64,
         head: Option<B256>,
     ) -> Result<Self> {
-        let (quorum, runtime) = Self::prepare(root, config, id).await?;
+        let (quorum, runtime) = Self::prepare(root, fixture, id).await?;
         quorum.set_execution_head(head);
         Ok(Self::run(quorum, runtime))
     }
 
-    async fn prepare(root: &Path, config: &Value, id: u64) -> Result<(Quorum, Runtime)> {
-        let mut config = config.clone();
+    async fn prepare(root: &Path, fixture: &FleetFixture, id: u64) -> Result<(Quorum, Runtime)> {
+        let mut config = fixture.config.clone();
         config["id"] = id.into();
         config["listen"] = config["peers"][id.to_string()]["address"].clone();
         config["private_key"] = format!("node-{id}.key").into();
         config["state_directory"] = format!("state-{id}").into();
-        Quorum::prepare(serde_json::from_value(config)?, root, B256::repeat_byte(3)).await
+        let reserved = fixture
+            .listeners
+            .lock()
+            .expect("fixture listener lock")
+            .remove(&id);
+        let listener = reserved.map(TcpListener::from_std).transpose()?;
+        Quorum::prepare_with_listener(
+            serde_json::from_value(config)?,
+            root,
+            B256::repeat_byte(3),
+            listener,
+        )
+        .await
     }
 
     fn run(quorum: Quorum, runtime: Runtime) -> Self {
@@ -68,7 +86,7 @@ impl Member {
     }
 }
 
-pub(crate) fn certificates(root: &Path) -> Result<Value> {
+pub(crate) fn certificates(root: &Path) -> Result<FleetFixture> {
     let mut ca = CertificateParams::new(Vec::new())?;
     ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
@@ -76,11 +94,12 @@ pub(crate) fn certificates(root: &Path) -> Result<Value> {
     fs::write(root.join("ca.pem"), ca.self_signed(&ca_key)?.pem())?;
     let issuer = Issuer::new(ca, ca_key);
     let mut peers = serde_json::Map::new();
-    let mut ports = Vec::new();
+    let mut listeners = BTreeMap::new();
     for id in 1..=4 {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let listener = StdTcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
-        ports.push(listener);
+        listeners.insert(id, listener);
         let name = format!("node-{id}.example");
         let mut leaf = CertificateParams::new(vec![name.clone()])?;
         leaf.extended_key_usages = vec![
@@ -103,7 +122,10 @@ pub(crate) fn certificates(root: &Path) -> Result<Value> {
             }),
         );
     }
-    Ok(json!({"peers":peers,"voters":[1,2,3],"ca":"ca.pem"}))
+    Ok(FleetFixture {
+        config: json!({"peers":peers,"voters":[1,2,3],"ca":"ca.pem"}),
+        listeners: Arc::new(StdMutex::new(listeners)),
+    })
 }
 
 pub(crate) async fn wait_for_leader(members: &[Member]) -> Result<u64> {
@@ -142,9 +164,9 @@ async fn live_roster_rejects_stale_and_conflicting_revisions_without_fencing_wri
 {
     let root = tempfile::tempdir()?;
     let mut config = certificates(root.path())?;
-    config["voters"] = json!([1]);
-    config["admission_file"] = json!("roster.json");
-    let peers = config["peers"].clone();
+    config.config["voters"] = json!([1]);
+    config.config["admission_file"] = json!("roster.json");
+    let peers = config.config["peers"].clone();
     let roster = |revision, third: &str| {
         let third_id = third.parse::<u64>().expect("fixture voter ID");
         json!({
@@ -234,12 +256,20 @@ fn recovery_provider_with_fault(
     view: watch::Receiver<CanonicalView>,
     fault: RecoveryRead,
 ) -> Result<RootProvider<Optimism>> {
+    recovery_provider_with_read_control(view, watch::channel(fault).1)
+}
+
+fn recovery_provider_with_read_control(
+    view: watch::Receiver<CanonicalView>,
+    fault: watch::Receiver<RecoveryRead>,
+) -> Result<RootProvider<Optimism>> {
     let mut rpc = RpcModule::new((view, fault));
     rpc.register_async_method("eth_getBlockByNumber", |params, context, _| async move {
         let (tag, full): (String, bool) = params.parse()?;
         assert!(!full);
         let (view, fault) = &*context;
         if tag == "safe" {
+            let fault = *fault.borrow();
             match fault {
                 RecoveryRead::Error => {
                     return Err(ErrorObjectOwned::owned(
@@ -676,7 +706,7 @@ async fn derived_reorg_recovers_sequencing_after_writer_loss() -> Result<()> {
 async fn second_safe_reorg_invalidates_a_recovery_fence_during_drain() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let mut config = certificates(directory.path())?;
-    config["voters"] = json!([1]);
+    config.config["voters"] = json!([1]);
     let genesis = BlockNumHash::new(0, GENESIS);
     let original = BlockNumHash::new(1, B256::repeat_byte(0x61));
     let alternative = BlockNumHash::new(1, B256::repeat_byte(0x62));
@@ -806,9 +836,9 @@ async fn second_safe_reorg_invalidates_a_recovery_fence_during_drain() -> Result
 async fn live_expansion_waits_for_both_checkpoints_and_settled_signing() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut config = certificates(root.path())?;
-    config["peers"].as_object_mut().unwrap().remove("4");
-    config["voters"] = json!([1]);
-    config["admission_file"] = json!("roster.json");
+    config.config["peers"].as_object_mut().unwrap().remove("4");
+    config.config["voters"] = json!([1]);
+    config.config["admission_file"] = json!("roster.json");
 
     let leader = Member::start(root.path(), &config, 1).await?;
     wait_for_leader(std::slice::from_ref(&leader)).await?;
@@ -826,7 +856,7 @@ async fn live_expansion_waits_for_both_checkpoints_and_settled_signing() -> Resu
 
     let config_for = |id: u64| {
         let mut config = config.clone();
-        config["peers"]
+        config.config["peers"]
             .as_object_mut()
             .unwrap()
             .retain(|key, _| key == "1" || key == &id.to_string());
@@ -849,7 +879,7 @@ async fn live_expansion_waits_for_both_checkpoints_and_settled_signing() -> Resu
     let admission = leader.admission.as_ref().unwrap();
     let signing = leader.signing_work().await.unwrap();
 
-    let roster = json!({"revision":1,"voters":[1,2,3],"peers":config["peers"]});
+    let roster = json!({"revision":1,"voters":[1,2,3],"peers":config.config["peers"]});
     let next = root.path().join("roster.next");
     fs::write(&next, serde_json::to_vec(&roster)?)?;
     fs::rename(next, root.path().join("roster.json"))?;
@@ -915,7 +945,7 @@ async fn live_expansion_waits_for_both_checkpoints_and_settled_signing() -> Resu
 async fn one_voter_recovers_its_sealed_head_and_pending_batch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut config = certificates(root.path())?;
-    config["voters"] = json!([1]);
+    config.config["voters"] = json!([1]);
     let original = [Member::start(root.path(), &config, 1).await?];
     assert_eq!(wait_for_leader(&original).await?, 1);
     let payload = SealedPayload {
@@ -1409,15 +1439,27 @@ async fn derived_reset_below_retained_history_rebases_matching_sealed_tip() -> R
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leader_commits_witnessed_reset_before_handover() -> Result<()> {
-    check_witnessed_reset_handover(true).await
+    check_witnessed_reset_handover(ResetHandover::Commit).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leader_yields_when_engine_restores_the_witnessed_tip() -> Result<()> {
-    check_witnessed_reset_handover(false).await
+    check_witnessed_reset_handover(ResetHandover::Restored).await
 }
 
-async fn check_witnessed_reset_handover(reset_still_current: bool) -> Result<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leader_retries_witnessed_reset_after_engine_timeouts() -> Result<()> {
+    check_witnessed_reset_handover(ResetHandover::Retry).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResetHandover {
+    Commit,
+    Restored,
+    Retry,
+}
+
+async fn check_witnessed_reset_handover(outcome: ResetHandover) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let config = certificates(dir.path())?;
     let mut members = Vec::new();
@@ -1464,9 +1506,14 @@ async fn check_witnessed_reset_handover(reset_still_current: bool) -> Result<()>
         latest: tip,
         canonical: vec![safe, tip],
     });
-    writer.attach_execution(recovery_provider(view)?)?;
+    let (read_mode, fault) = watch::channel(if outcome == ResetHandover::Retry {
+        RecoveryRead::Timeout
+    } else {
+        RecoveryRead::Available
+    });
+    writer.attach_execution(recovery_provider_with_read_control(view, fault)?)?;
     let revision = writer.unsafe_reset_revision(tip).await.unwrap();
-    if reset_still_current {
+    if outcome != ResetHandover::Restored {
         observed.send_replace(CanonicalView {
             safe,
             latest: safe,
@@ -1476,7 +1523,38 @@ async fn check_witnessed_reset_handover(reset_still_current: bool) -> Result<()>
     writer.report_unsafe_reset(revision, tip, safe);
     assert!(writer.epoch().is_none());
 
-    if reset_still_current {
+    if outcome == ResetHandover::Retry {
+        let mut execution = writer.execution.subscribe();
+        let mut last_attempt = execution.borrow_and_update().recheck_after;
+        for retry in 0..2 {
+            let state = *timeout(
+                Duration::from_secs(4),
+                execution.wait_for(|state| state.recheck_after > last_attempt),
+            )
+            .await
+            .wrap_err("recovery should schedule a retry while the witness is unresolved")??;
+            assert_eq!(state.reset_commit_term, Some(fence.leader_id.term));
+            assert!(state.unsafe_reset.is_some());
+            assert_eq!(writer.local_term(), Some(fence.leader_id.term));
+            assert!(members.iter().all(|member| member.quorum.epoch().is_none()));
+            last_attempt = state.recheck_after;
+            if retry == 0 {
+                observed.send_replace(CanonicalView {
+                    safe,
+                    latest: safe,
+                    canonical: vec![],
+                });
+                read_mode.send_replace(RecoveryRead::Available);
+            }
+        }
+        observed.send_replace(CanonicalView {
+            safe,
+            latest: safe,
+            canonical: vec![safe],
+        });
+    }
+
+    if outcome != ResetHandover::Restored {
         assert!(writer.unsafe_replay_blocked());
         for member in &members {
             let checkpoint = timeout(Duration::from_secs(8), async {
@@ -1536,7 +1614,7 @@ enum ResetOutcome {
 async fn recover_unchanged_safe_reset(tip_height: u64, outcome: ResetOutcome) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut config = certificates(dir.path())?;
-    config["voters"] = json!([1]);
+    config.config["voters"] = json!([1]);
     let members = [Member::start(dir.path(), &config, 1).await?];
     let quorum = &members[0].quorum;
     wait_for_leader(&members).await?;

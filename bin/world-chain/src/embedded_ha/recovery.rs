@@ -86,32 +86,36 @@ impl RecoveryHistory {
 impl Quorum {
     async fn recovery_proof(
         &self,
-        reset: Option<UnsafeReset>,
+        mut reset: Option<UnsafeReset>,
     ) -> Result<Option<(Command, BlockNumHash)>> {
         let Some(engine) = self.execution_provider.get() else {
             return Ok(None);
         };
-        let Some(safe) = block(engine, BlockNumberOrTag::Safe).await? else {
-            return Ok(None);
-        };
         let history = self.store.recovery_history().await?;
+        if let Some(witness) = reset
+            && (history
+                .fence
+                .is_none_or(|fence| fence.index < witness.revision)
+                || history
+                    .recovery
+                    .is_some_and(|base| base.revision.index > witness.revision)
+                || history.payloads.last() != Some(&witness.tip))
+        {
+            // A rebase may be durable even if its acknowledgement timed out.
+            self.clear_unsafe_reset(witness);
+            reset = None;
+        }
         let Some(tip) = history.tip() else {
             return Ok(None);
         };
         let Some(revision) = history.fence.or(history.recovery.map(|base| base.revision)) else {
             return Ok(None);
         };
+        let Some(safe) = block(engine, BlockNumberOrTag::Safe).await? else {
+            return Ok(None);
+        };
         if let Some(reset) = reset {
-            if history
-                .fence
-                .is_none_or(|fence| fence.index < reset.revision)
-                || history
-                    .recovery
-                    .is_some_and(|base| base.revision.index > reset.revision)
-                || history.payloads.last() != Some(&reset.tip)
-            {
-                self.clear_unsafe_reset(reset);
-            } else if safe == tip && safe_is_current(engine, safe).await? {
+            if safe == tip && safe_is_current(engine, safe).await? {
                 // Derivation restored the exact sealed tip while recovery was waiting.
                 self.clear_unsafe_reset(reset);
                 return Ok(None);
@@ -173,7 +177,7 @@ impl Quorum {
     }
 
     pub(super) async fn try_recover_unsafe(&self) {
-        let execution = *self.execution.borrow();
+        let mut execution = *self.execution.borrow();
         if execution.verified_head.is_some()
             || execution
                 .recheck_after
@@ -181,10 +185,21 @@ impl Quorum {
         {
             return;
         }
-        if execution.reset_commit_term.is_some() && self.local_term() != execution.reset_commit_term
-        {
-            self.yield_for_recovery(execution.reset_commit_term);
+        let local_term = self.local_term();
+        if execution.reset_commit_term.is_some() && local_term != execution.reset_commit_term {
+            self.defer_recovery(execution.reset_commit_term);
             return;
+        }
+        if execution.unsafe_reset.is_some()
+            && execution.reset_commit_term.is_none()
+            && let Some(term) = local_term
+        {
+            self.update_execution(|state| {
+                if *state == execution {
+                    state.reset_commit_term = Some(term);
+                }
+            });
+            execution = *self.execution.borrow();
         }
         if execution.unsafe_reset.is_none()
             && let (Some(_), Some(reported)) = (execution.recheck_after, execution.reported_head)
@@ -228,6 +243,9 @@ impl Quorum {
         {
             match self.write_entry(command).await {
                 Ok(reply) if reply.data == Applied::Accepted => {
+                    if let Some(reset) = execution.unsafe_reset {
+                        self.clear_unsafe_reset(reset);
+                    }
                     metrics::counter!("worldchain.ha.recovered_unsafe_suffix").increment(1);
                     reth_tracing::tracing::info!(target: "world_chain::ha", node = self.id,
                         height = safe.number, block = %safe.hash,
@@ -240,8 +258,7 @@ impl Quorum {
         } else if execution.reset_commit_term.is_none() {
             return;
         }
-        // Replication also refreshes Raft's leader timer, even with idle heartbeats disabled.
-        self.yield_for_recovery(execution.reset_commit_term);
+        self.defer_recovery(execution.reset_commit_term);
     }
 
     async fn execution_head_is_fenceable(&self, reported: B256) -> Result<bool> {

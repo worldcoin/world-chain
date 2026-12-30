@@ -253,6 +253,15 @@ impl Quorum {
     }
 
     pub async fn prepare(config: Config, base: &Path, fleet: B256) -> Result<(Self, Runtime)> {
+        Self::prepare_with_listener(config, base, fleet, None).await
+    }
+
+    async fn prepare_with_listener(
+        config: Config,
+        base: &Path,
+        fleet: B256,
+        listener: Option<TcpListener>,
+    ) -> Result<(Self, Runtime)> {
         let network = Network::from_config(&config, base, fleet)?;
         let store = Store::open(
             &base.join(&config.state_directory),
@@ -278,9 +287,12 @@ impl Quorum {
         if let Some(admission) = &admission {
             admission.restore(&store).await?;
         }
-        let listener = TcpListener::bind(config.listen)
-            .await
-            .wrap_err("bind quorum listener")?;
+        let listener = match listener {
+            Some(listener) => listener,
+            None => TcpListener::bind(config.listen)
+                .await
+                .wrap_err("bind quorum listener")?,
+        };
         let raft_config = openraft::Config {
             cluster_name: format!("world-chain-{fleet}"),
             heartbeat_interval: 150,
@@ -380,10 +392,8 @@ impl Quorum {
     fn record_unsafe_reset(&self, reset: UnsafeReset) {
         let term = self.local_term();
         self.update_execution(|state| {
-            // Revoke sequencing immediately, while keeping leader heartbeats for one recovery attempt.
-            if state.verified_head.is_some() {
-                state.reset_commit_term = term;
-            }
+            // Revoke sequencing immediately and hold Raft leadership while the witness is pending.
+            state.reset_commit_term = term;
             state.verified_head = None;
             state.reported_head = None;
             state.recovery_eligible = false;
@@ -392,7 +402,9 @@ impl Quorum {
         });
     }
 
-    fn yield_for_recovery(&self, attempted_reset_term: Option<u64>) {
+    fn defer_recovery(&self, attempted_reset_term: Option<u64>) {
+        let holds_term =
+            attempted_reset_term.is_some() && self.local_term() == attempted_reset_term;
         let has_peer = self
             .raft
             .metrics()
@@ -407,6 +419,10 @@ impl Quorum {
             }
             state.verified_head = None;
             state.recovery_eligible = false;
+            if holds_term && state.unsafe_reset.is_some() {
+                state.recheck_after = Some(Instant::now() + RECOVERY_POLL);
+                return;
+            }
             state.reset_commit_term = None;
             let wait = if has_peer {
                 RECOVERY_HANDOFF
@@ -427,6 +443,10 @@ impl Quorum {
             let heartbeats = state.verified_head.is_some() || state.reset_commit_term.is_some();
             if heartbeats != (previous.verified_head.is_some() || previous.reset_commit_term.is_some()) {
                 self.raft.runtime_config().heartbeat(heartbeats);
+            }
+            if previous.reset_commit_term.is_some() != state.reset_commit_term.is_some() {
+                let holding = state.reset_commit_term.is_some();
+                metrics::gauge!("worldchain.ha.reset_holds_leadership").set(if holding { 1 } else { 0 });
             }
             if readiness_changed {
                 state.generation = state.generation.wrapping_add(1);
@@ -492,7 +512,7 @@ impl Quorum {
                 .lease()
                 .is_some_and(|current| current.fence == lease.fence)
         {
-            self.yield_for_recovery(None);
+            self.defer_recovery(None);
         }
         ensure!(
             result.data == Applied::Accepted,
@@ -642,7 +662,7 @@ async fn maintain_lease(
                             Applied::ExecutionBehind | Applied::RecoveryRequired
                         ) =>
                     {
-                        quorum.yield_for_recovery(None);
+                        quorum.defer_recovery(None);
                         metrics::counter!("worldchain.ha.fence_execution_behind").increment(1);
                         continue;
                     }
@@ -678,7 +698,7 @@ async fn maintain_lease(
             };
             if !matches!(proposal, Ok(Ok(Some(current))) if current == expected) {
                 fence = None;
-                quorum.yield_for_recovery(None);
+                quorum.defer_recovery(None);
                 metrics::counter!("worldchain.ha.recovery_fence_invalidated").increment(1);
                 continue;
             }
