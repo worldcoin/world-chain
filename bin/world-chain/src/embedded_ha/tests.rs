@@ -1407,8 +1407,117 @@ async fn derived_reset_below_retained_history_rebases_matching_sealed_tip() -> R
     recover_unchanged_safe_reset(MAX_PAYLOAD_HISTORY as u64 + 2, ResetOutcome::Rebase).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leader_commits_witnessed_reset_before_handover() -> Result<()> {
+    check_witnessed_reset_handover(true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leader_yields_when_engine_restores_the_witnessed_tip() -> Result<()> {
+    check_witnessed_reset_handover(false).await
+}
+
+async fn check_witnessed_reset_handover(reset_still_current: bool) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = certificates(dir.path())?;
+    let mut members = Vec::new();
+    for id in 1..=3 {
+        members.push(Member::start(dir.path(), &config, id).await?);
+    }
+    let leader = wait_for_leader(&members).await?;
+    let writer = &members
+        .iter()
+        .find(|member| member.id() == leader)
+        .unwrap()
+        .quorum;
+    let fence = writer.lease().unwrap().fence;
+    let safe = BlockNumHash::new(0, GENESIS);
+    let tip = BlockNumHash::new(1, B256::repeat_byte(0x71));
+    writer
+        .seal(SealedPayload {
+            number: tip.number,
+            hash: tip.hash,
+            parent: GENESIS,
+            envelope: to_raw_value(&json!({"fixture": tip.number}))?,
+        })
+        .await?;
+    for member in &members {
+        timeout(Duration::from_secs(4), async {
+            while member
+                .quorum
+                .store
+                .recovery_history()
+                .await?
+                .payloads
+                .last()
+                != Some(&tip)
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<_, eyre::Report>(())
+        })
+        .await??;
+        member.quorum.report_execution_head(Some(tip.hash));
+    }
+    let (observed, view) = watch::channel(CanonicalView {
+        safe,
+        latest: tip,
+        canonical: vec![safe, tip],
+    });
+    writer.attach_execution(recovery_provider(view)?)?;
+    let revision = writer.unsafe_reset_revision(tip).await.unwrap();
+    if reset_still_current {
+        observed.send_replace(CanonicalView {
+            safe,
+            latest: safe,
+            canonical: vec![safe],
+        });
+    }
+    writer.report_unsafe_reset(revision, tip, safe);
+    assert!(writer.epoch().is_none());
+
+    if reset_still_current {
+        assert!(writer.unsafe_replay_blocked());
+        for member in &members {
+            let checkpoint = timeout(Duration::from_secs(8), async {
+                loop {
+                    if let Some(checkpoint) = member.quorum.store.recovery_history().await?.recovery
+                    {
+                        return Ok::<_, eyre::Report>(checkpoint);
+                    }
+                    assert!(
+                        member.quorum.epoch().is_none(),
+                        "lease issued before reset committed"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .wrap_err("witnessed reset should reach every voter before handover")??;
+            assert_eq!(checkpoint.revision.leader_id, fence.leader_id);
+            assert_eq!(checkpoint.safe, safe);
+        }
+    } else {
+        let successor = wait_for_leader(&members).await?;
+        assert_ne!(successor, leader);
+        let quorum = &members
+            .iter()
+            .find(|member| member.id() == successor)
+            .unwrap()
+            .quorum;
+        let history = quorum.store.recovery_history().await?;
+        assert!(history.recovery.is_none());
+        assert_eq!(history.payloads.last(), Some(&tip));
+        assert!(!writer.unsafe_replay_blocked());
+    }
+    for member in members {
+        member.stop().await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
-async fn delayed_unsafe_reset_cannot_rebase_under_a_new_fence() -> Result<()> {
+async fn same_tip_fence_change_requires_a_fresh_reset_proof() -> Result<()> {
     recover_unchanged_safe_reset(2, ResetOutcome::NewFence).await
 }
 
@@ -1466,6 +1575,19 @@ async fn recover_unchanged_safe_reset(tip_height: u64, outcome: ResetOutcome) ->
             .await?;
     }
     let safe = canonical(1);
+    if outcome == ResetOutcome::NewFence {
+        assert_eq!(
+            quorum
+                .write_entry(Command::ResetUnsafe(ResetProof {
+                    revision: old_fence,
+                    tip,
+                    safe,
+                }))
+                .await?
+                .data,
+            Applied::ExecutionBehind,
+        );
+    }
     let (observed, current) = watch::channel(CanonicalView {
         safe,
         latest: safe,
@@ -1522,54 +1644,37 @@ async fn recover_unchanged_safe_reset(tip_height: u64, outcome: ResetOutcome) ->
     }
     quorum.try_recover_unsafe().await;
     let after = quorum.store.recovery_history().await?;
-    if outcome == ResetOutcome::NewFence {
-        assert_eq!(
-            quorum
-                .write_entry(Command::ResetUnsafe(ResetProof {
-                    revision: old_fence,
-                    tip,
-                    safe,
-                }))
-                .await?
-                .data,
-            Applied::ExecutionBehind,
-        );
+    let resume_from = if outcome == ResetOutcome::TipSafe {
         assert_eq!(after.payloads.last(), Some(&tip));
         assert!(after.recovery.is_none());
         assert!(!quorum.unsafe_replay_blocked());
+        tip
     } else {
-        let resume_from = if outcome == ResetOutcome::TipSafe {
-            assert_eq!(after.payloads.last(), Some(&tip));
-            assert!(after.recovery.is_none());
-            assert!(!quorum.unsafe_replay_blocked());
-            tip
-        } else {
-            assert!(after.payloads.is_empty());
-            assert_eq!(after.recovery.unwrap().safe, safe);
-            safe
-        };
-        quorum.report_execution_head(Some(resume_from.hash));
-        wait_for_leader(&members).await?;
-        let epoch = quorum.epoch().unwrap();
-        let (position, snapshot) = quorum.load_batch_checkpoint(epoch).await?.unwrap();
-        assert_eq!(position, journal);
-        assert_eq!(snapshot.get(), pending.get());
-        let next = payload(
-            BlockNumHash::new(resume_from.number + 1, B256::repeat_byte(0x66)),
-            resume_from.hash,
-        )?;
-        assert_eq!(
-            quorum
-                .write_entry(Command::Seal {
-                    fence: old_fence,
-                    payload: next.clone()
-                })
-                .await?
-                .data,
-            Applied::StaleFence,
-        );
-        quorum.seal(next).await?;
-    }
+        assert!(after.payloads.is_empty());
+        assert_eq!(after.recovery.unwrap().safe, safe);
+        safe
+    };
+    quorum.report_execution_head(Some(resume_from.hash));
+    wait_for_leader(&members).await?;
+    let epoch = quorum.epoch().unwrap();
+    let (position, snapshot) = quorum.load_batch_checkpoint(epoch).await?.unwrap();
+    assert_eq!(position, journal);
+    assert_eq!(snapshot.get(), pending.get());
+    let next = payload(
+        BlockNumHash::new(resume_from.number + 1, B256::repeat_byte(0x66)),
+        resume_from.hash,
+    )?;
+    assert_eq!(
+        quorum
+            .write_entry(Command::Seal {
+                fence: old_fence,
+                payload: next.clone()
+            })
+            .await?
+            .data,
+        Applied::StaleFence,
+    );
+    quorum.seal(next).await?;
     let [member] = members;
     member.stop().await?;
     Ok(())

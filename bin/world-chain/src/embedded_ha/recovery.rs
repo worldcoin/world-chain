@@ -102,7 +102,12 @@ impl Quorum {
             return Ok(None);
         };
         if let Some(reset) = reset {
-            if history.fence.map(|fence| fence.index) != Some(reset.revision)
+            if history
+                .fence
+                .is_none_or(|fence| fence.index < reset.revision)
+                || history
+                    .recovery
+                    .is_some_and(|base| base.revision.index > reset.revision)
                 || history.payloads.last() != Some(&reset.tip)
             {
                 self.clear_unsafe_reset(reset);
@@ -121,6 +126,7 @@ impl Quorum {
                         && block(engine, BlockNumberOrTag::Latest).await? == Some(latest)
                     {
                         if reset_head == Some(reset.head) && !tip_restored {
+                            // Revalidate the witness against the current fence on the same sealed tip.
                             let proof = ResetProof {
                                 revision,
                                 tip,
@@ -175,6 +181,11 @@ impl Quorum {
         {
             return;
         }
+        if execution.reset_commit_term.is_some() && self.local_term() != execution.reset_commit_term
+        {
+            self.yield_for_recovery(execution.reset_commit_term);
+            return;
+        }
         if execution.unsafe_reset.is_none()
             && let (Some(_), Some(reported)) = (execution.recheck_after, execution.reported_head)
         {
@@ -204,23 +215,33 @@ impl Quorum {
                 }
             };
         self.set_recovery_eligible(proof.is_some());
-        let Some((command, safe)) = proof else { return };
-        if self.local_term().is_none() || !self.execution.borrow().recovery_eligible {
+        let current = *self.execution.borrow();
+        if let Some((command, safe)) = proof
+            && current.recovery_eligible
+            && (!matches!(&command, Command::ResetUnsafe(_))
+                || current.unsafe_reset == execution.unsafe_reset)
+            && self.local_term().is_some_and(|term| {
+                execution
+                    .reset_commit_term
+                    .is_none_or(|expected| term == expected)
+            })
+        {
+            match self.write_entry(command).await {
+                Ok(reply) if reply.data == Applied::Accepted => {
+                    metrics::counter!("worldchain.ha.recovered_unsafe_suffix").increment(1);
+                    reth_tracing::tracing::info!(target: "world_chain::ha", node = self.id,
+                        height = safe.number, block = %safe.hash,
+                        "Reconciled the fleet journal against the derived L2 safe chain");
+                }
+                Ok(_) | Err(_) => {
+                    metrics::counter!("worldchain.ha.recovery_commit_failed").increment(1);
+                }
+            }
+        } else if execution.reset_commit_term.is_none() {
             return;
         }
-        match self.write_entry(command).await {
-            Ok(reply) if reply.data == Applied::Accepted => {
-                metrics::counter!("worldchain.ha.recovered_unsafe_suffix").increment(1);
-                reth_tracing::tracing::info!(target: "world_chain::ha", node = self.id,
-                    height = safe.number, block = %safe.hash,
-                    "Reconciled the fleet journal against the derived L2 safe chain");
-            }
-            Ok(_) | Err(_) => {
-                metrics::counter!("worldchain.ha.recovery_commit_failed").increment(1);
-            }
-        }
         // Replication also refreshes Raft's leader timer, even with idle heartbeats disabled.
-        self.yield_for_recovery(None);
+        self.yield_for_recovery(execution.reset_commit_term);
     }
 
     async fn execution_head_is_fenceable(&self, reported: B256) -> Result<bool> {

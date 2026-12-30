@@ -86,11 +86,11 @@ impl EmbeddedConductor for Quorum {
                 .unsafe_reset
                 .filter(|reset| reset.revision == revision && reset.head == tip)
                 .map_or(tip, |reset| reset.tip);
-            self.yield_for_recovery(Some(UnsafeReset {
+            self.record_unsafe_reset(UnsafeReset {
                 revision,
                 tip,
                 head,
-            }));
+            });
         }
     }
 

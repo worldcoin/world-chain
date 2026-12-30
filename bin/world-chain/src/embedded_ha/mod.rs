@@ -112,6 +112,7 @@ struct ExecutionState {
     recovery_eligible: bool,
     election_backoff: bool,
     unsafe_reset: Option<UnsafeReset>,
+    reset_commit_term: Option<u64>,
     // Replay reports require a fresh fencing check while this is set.
     recheck_after: Option<Instant>,
 }
@@ -376,7 +377,22 @@ impl Quorum {
         });
     }
 
-    fn yield_for_recovery(&self, reset: Option<UnsafeReset>) {
+    fn record_unsafe_reset(&self, reset: UnsafeReset) {
+        let term = self.local_term();
+        self.update_execution(|state| {
+            // Revoke sequencing immediately, while keeping leader heartbeats for one recovery attempt.
+            if state.verified_head.is_some() {
+                state.reset_commit_term = term;
+            }
+            state.verified_head = None;
+            state.reported_head = None;
+            state.recovery_eligible = false;
+            state.unsafe_reset = Some(reset);
+            state.recheck_after = Some(Instant::now());
+        });
+    }
+
+    fn yield_for_recovery(&self, attempted_reset_term: Option<u64>) {
         let has_peer = self
             .raft
             .metrics()
@@ -386,12 +402,12 @@ impl Quorum {
             .voter_ids()
             .any(|id| id != self.id);
         self.update_execution(|state| {
+            if state.reset_commit_term != attempted_reset_term {
+                return;
+            }
             state.verified_head = None;
             state.recovery_eligible = false;
-            if let Some(reset) = reset {
-                state.unsafe_reset = Some(reset);
-                state.reported_head = None;
-            }
+            state.reset_commit_term = None;
             let wait = if has_peer {
                 RECOVERY_HANDOFF
             } else {
@@ -408,14 +424,19 @@ impl Quorum {
             let ready = state.verified_head.is_some() || state.recovery_eligible;
             let readiness_changed = previous.verified_head.is_some() != state.verified_head.is_some()
                 || previous.recovery_eligible != state.recovery_eligible;
+            let heartbeats = state.verified_head.is_some() || state.reset_commit_term.is_some();
+            if heartbeats != (previous.verified_head.is_some() || previous.reset_commit_term.is_some()) {
+                self.raft.runtime_config().heartbeat(heartbeats);
+            }
             if readiness_changed {
                 state.generation = state.generation.wrapping_add(1);
-                self.raft.runtime_config().heartbeat(state.verified_head.is_some());
                 reth_tracing::tracing::info!(target: "world_chain::ha", node = self.id,
                     ready, recovery_only = state.recovery_eligible, "Changed fleet election readiness");
             }
-            if readiness_changed || previous.election_backoff != state.election_backoff {
-                self.raft.runtime_config().elect(ready && !state.election_backoff);
+            if readiness_changed || previous.election_backoff != state.election_backoff
+                || previous.reset_commit_term != state.reset_commit_term
+            {
+                self.raft.runtime_config().elect(ready && state.reset_commit_term.is_none() && !state.election_backoff);
             }
             *state != previous
         });
@@ -586,7 +607,10 @@ async fn maintain_lease(
             metrics::gauge!("worldchain.ha.lease").set(0);
         }
         let Some(leadership) = leadership else {
-            if !quorum.execution_ready() && Instant::now() >= recovery_at {
+            if !quorum.execution_ready()
+                && (quorum.execution.borrow().reset_commit_term.is_some()
+                    || Instant::now() >= recovery_at)
+            {
                 recovery_at = Instant::now() + RECOVERY_POLL;
                 tokio::select! {
                     () = shutdown.cancelled() => return Ok(()),
